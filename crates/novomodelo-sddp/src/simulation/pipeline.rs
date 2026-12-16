@@ -384,7 +384,7 @@ fn map_sim_solver_error(e: SddpError, ids: &SimStageIds) -> SimulationError {
 /// cut-free base template (the frozen cut rows are unused); the realized primal is
 /// identical at the optimum by exactness. The lazy solve seeds every active cut, so
 /// scoring finds no candidate and `dcs.violation_tolerance` is never exercised.
-pub(crate) fn solve_simulation_stage<S: SolverInterface + Send>(
+pub(crate) fn solve_simulation_stage<S: SolverInterface>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
     fcf: &FutureCostFunction,
@@ -700,7 +700,7 @@ fn advance_simulation_node(
     )
 }
 
-pub(crate) fn process_scenario_stages<S: SolverInterface + Send>(
+pub(crate) fn process_scenario_stages<S: SolverInterface>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
     fcf: &FutureCostFunction,

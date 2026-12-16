@@ -138,7 +138,7 @@ pub(crate) struct StageNodeOutputs<'o> {
 ///
 /// Propagates `SddpError::NonFiniteGenericConstraint` from the prep and
 /// `SddpError::Infeasible`/`SddpError::Solver` from the LP solve.
-pub(crate) fn solve_stage_node<S: SolverInterface + Send>(
+pub(crate) fn solve_stage_node<S: SolverInterface>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
     training_ctx: &TrainingContext<'_>,
@@ -348,7 +348,7 @@ fn record_stage(
     *out = Some(result);
 }
 
-fn prepare_stage_solve<S: SolverInterface + Send>(
+fn prepare_stage_solve<S: SolverInterface>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
     training_ctx: &TrainingContext<'_>,

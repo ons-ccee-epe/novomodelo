@@ -59,7 +59,7 @@ impl ForwardPassFamilySink {
     /// The first error stops the call.
     pub fn write_pass(
         &self,
-        iteration: u32,
+        iteration: u64,
         forward_pass: u32,
         payload: &ScenarioWritePayload,
     ) -> Result<(), OutputError> {
@@ -150,7 +150,7 @@ const METADATA_ENTITY: &str = "forward_passes/metadata";
 /// - [`OutputError::IoError`] if the directory or file cannot be written.
 pub fn write_forward_pass_paths(
     output_dir: &Path,
-    iteration: u32,
+    iteration: u64,
     rows: &mut [ForwardPassPathRow],
 ) -> Result<(), OutputError> {
     let iteration_id = int32_value(PATHS_ENTITY, "iteration", iteration)?;
@@ -213,7 +213,7 @@ pub fn write_forward_pass_paths(
 /// - [`OutputError::IoError`] if the directory or file cannot be written.
 pub fn write_forward_pass_summary(
     output_dir: &Path,
-    iteration: u32,
+    iteration: u64,
     rows: &mut [ForwardPassSummaryRow],
 ) -> Result<(), OutputError> {
     let iteration_id = int32_value(SUMMARY_ENTITY, "iteration", iteration)?;
@@ -387,7 +387,7 @@ fn is_file(path: &Path) -> Result<bool, OutputError> {
     }
 }
 
-fn iteration_table_path(output_dir: &Path, table: &str, iteration: u32) -> PathBuf {
+fn iteration_table_path(output_dir: &Path, table: &str, iteration: u64) -> PathBuf {
     export_root(output_dir)
         .join(table)
         .join(format!("iteration={iteration:04}"))
@@ -404,7 +404,8 @@ fn optional_int32_value(
         .transpose()
 }
 
-fn int32_value(entity: &str, column: &str, value: u32) -> Result<i32, OutputError> {
+fn int32_value(entity: &str, column: &str, value: impl Into<u64>) -> Result<i32, OutputError> {
+    let value = value.into();
     i32::try_from(value).map_err(|_| {
         OutputError::serialization(
             entity,
@@ -743,7 +744,7 @@ mod tests {
         let sink = ForwardPassFamilySink::new(tmp.path(), &make_test_system());
         let payload = make_scenario_payload(0, 2);
 
-        for (iteration, forward_pass) in [(3, u32::MAX), (u32::MAX, 12)] {
+        for (iteration, forward_pass) in [(3, u32::MAX), (u64::from(u32::MAX), 12)] {
             let err = sink
                 .write_pass(iteration, forward_pass, &payload)
                 .expect_err("an identity above i32::MAX must be refused");

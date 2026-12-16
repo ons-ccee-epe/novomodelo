@@ -17,6 +17,7 @@ use crate::{
 
 /// One recorded forward pass: its stage results and the sampler's draw per stage.
 #[derive(Debug)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Clone))]
 pub struct ForwardPassRecord {
     /// Training iteration (1-based) the pass belongs to.
     pub iteration: u64,
@@ -119,6 +120,8 @@ impl RecordedIterations {
 /// A send blocks while the channel is full, and a dropped receiver aborts training with
 /// [`ForwardPassExportError::ReceiverClosed`].
 #[derive(Debug, Clone)]
+// Rationale: only the test-support capture variant of a session reads a recorder.
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
 pub struct ForwardRecorder {
     iterations: RecordedIterations,
     tx: SyncSender<ForwardPassRecord>,
@@ -131,21 +134,20 @@ impl ForwardRecorder {
         Self { iterations, tx }
     }
 
-    pub(crate) fn records(&self, iteration: u64) -> bool {
-        self.iterations.records(iteration)
-    }
-
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn recording<'a>(
         &'a self,
         iteration: u64,
         extraction: &'a StageExtraction<'a>,
         transit_seed: &'a TransitSeedInputs<'a>,
     ) -> Option<ForwardRecording<'a>> {
-        self.records(iteration).then_some(ForwardRecording {
-            tx: &self.tx,
-            extraction,
-            transit_seed,
-        })
+        self.iterations
+            .records(iteration)
+            .then_some(ForwardRecording {
+                tx: &self.tx,
+                extraction,
+                transit_seed,
+            })
     }
 }
 

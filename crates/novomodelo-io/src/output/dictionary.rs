@@ -288,16 +288,16 @@ fn forward_pass_dictionary_schemas() -> Vec<(&'static str, &'static SchemaRegist
         .collect()
 }
 
-/// Write `forward_passes.csv` to `dictionaries_dir` (created if missing): the
-/// `variables.csv` layout, one row per column a forward-pass export dataset
+/// Write `training/dictionaries/forward_passes.csv` under `output_dir` (directories created
+/// if missing): the `variables.csv` layout, one row per column a forward-pass export dataset
 /// adds to the schema it takes metadata from. Every other column is already
 /// documented in `variables.csv` under the source schema's label.
 ///
 /// # Errors
 ///
 /// [`OutputError::IoError`] for directory creation or file write failures.
-pub fn write_forward_pass_dictionary(dictionaries_dir: &Path) -> Result<(), OutputError> {
-    let file_path = dictionaries_dir.join("forward_passes.csv");
+pub fn write_forward_pass_dictionary(output_dir: &Path) -> Result<(), OutputError> {
+    let file_path = output_dir.join("training/dictionaries/forward_passes.csv");
     ensure_parent_dir(&file_path)?;
     let mut wtr = csv::Writer::from_writer(Vec::new());
     write_column_header(&mut wtr, &file_path)?;
@@ -3336,9 +3336,11 @@ mod tests {
 
     fn read_forward_pass_dictionary() -> (Vec<String>, Vec<csv::StringRecord>) {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("training").join("dictionaries");
-        write_forward_pass_dictionary(&dir).expect("write_forward_pass_dictionary must succeed");
-        let content = std::fs::read_to_string(dir.join("forward_passes.csv")).unwrap();
+        write_forward_pass_dictionary(tmp.path())
+            .expect("write_forward_pass_dictionary must succeed");
+        let content =
+            std::fs::read_to_string(tmp.path().join("training/dictionaries/forward_passes.csv"))
+                .unwrap();
         let mut rdr = csv::Reader::from_reader(content.as_bytes());
         let headers = rdr.headers().unwrap().iter().map(String::from).collect();
         let rows = rdr.records().map(Result::unwrap).collect();
@@ -3428,10 +3430,11 @@ mod tests {
     #[test]
     fn forward_pass_dictionary_is_byte_stable() {
         let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("training/dictionaries/forward_passes.csv");
         write_forward_pass_dictionary(tmp.path()).unwrap();
-        let first = std::fs::read(tmp.path().join("forward_passes.csv")).unwrap();
+        let first = std::fs::read(&file).unwrap();
         write_forward_pass_dictionary(tmp.path()).unwrap();
-        let second = std::fs::read(tmp.path().join("forward_passes.csv")).unwrap();
+        let second = std::fs::read(&file).unwrap();
         assert_eq!(first, second);
     }
 
