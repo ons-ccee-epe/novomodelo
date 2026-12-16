@@ -528,6 +528,7 @@ mod tests {
                     buses_with_load: &BUS_1,
                     patched_buses: &BUS_1,
                     bus_ids: &BUS_1,
+                    ..LoadBuses::default()
                 },
             },
             &ResolvedParameters::default(),

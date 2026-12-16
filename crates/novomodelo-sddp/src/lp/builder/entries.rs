@@ -1798,6 +1798,7 @@ mod parameter_resolution_tests {
         ResolvedGenericConstraintBounds, ScalarExpr, ScalarParameter, StageId, SystemBuilder,
     };
     use novomodelo_core::{LinearTerm, VariableRef};
+    use novomodelo_stochastic::EffectiveLoadMoments;
     use novomodelo_stochastic::normal::precompute::PrecomputedNormal;
     use novomodelo_stochastic::par::precompute::PrecomputedPar;
     use std::collections::HashMap;
@@ -1806,7 +1807,9 @@ mod parameter_resolution_tests {
     use crate::energy_conversion::{EnergyConversionSet, build_hydro_energy_productivity_override};
     use crate::hydro_models::PrepareHydroModelsResult;
     use crate::inflow_method::InflowNonNegativityMethod;
-    use crate::resolved_parameters::{ResolvedParameters, build_resolved_parameters};
+    use crate::resolved_parameters::{
+        ComputedSources, ResolvedParameters, build_resolved_parameters,
+    };
     use crate::test_support::build_with_resolved_tables;
     use crate::test_support::builders::{self, BusSpec, StageSpec, ThermalSpec};
 
@@ -1952,7 +1955,12 @@ mod parameter_resolution_tests {
             &[],
             &ec,
             &override_table,
-            &[],
+            &ComputedSources {
+                hydros: &[],
+                buses: &[],
+                loads: &[],
+                load_centers: &EffectiveLoadMoments::default(),
+            },
             &stage_to_season,
             &stage_ids,
             &vec![1usize; n_stages],
@@ -1981,7 +1989,12 @@ mod parameter_resolution_tests {
             &params,
             &ec,
             &override_table,
-            &[],
+            &ComputedSources {
+                hydros: &[],
+                buses: &[],
+                loads: &[],
+                load_centers: &EffectiveLoadMoments::default(),
+            },
             &stage_to_season,
             &stage_ids,
             &vec![1usize; n_stages],
@@ -2007,7 +2020,12 @@ mod parameter_resolution_tests {
             &params,
             &ec,
             &override_table,
-            &[],
+            &ComputedSources {
+                hydros: &[],
+                buses: &[],
+                loads: &[],
+                load_centers: &EffectiveLoadMoments::default(),
+            },
             &stage_to_season,
             &stage_ids,
             &vec![1usize; n_stages],

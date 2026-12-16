@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `system/loads.json` with no series, model or external data. It warns when a
   block profile's duration-weighted mean is not 1 or a load model has zero
   standard deviation.
+- `load_value(load[, block])` reads one load in
+  `constraints/generic_constraints.json`. `computed_spec` in
+  `constraints/generic_parameters.json` adds `load_mean_mw`, `bus_load_mean_mw`
+  and `system_load_mean_mw`; an unknown load or bus is refused.
 
 ### Changed
 

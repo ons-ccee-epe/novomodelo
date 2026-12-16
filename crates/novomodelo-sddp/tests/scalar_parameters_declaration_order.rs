@@ -13,6 +13,8 @@
 use novomodelo_core::{EntityId, ParameterKind, ScalarExpr, ScalarParameter, StageId};
 use novomodelo_sddp::build_resolved_parameters;
 use novomodelo_sddp::energy_conversion::{EnergyConversionSet, HydroEnergyProductivityOverride};
+use novomodelo_sddp::resolved_parameters::ComputedSources;
+use novomodelo_stochastic::EffectiveLoadMoments;
 
 /// Return the six fixed [`ScalarParameter`] entries permuted by `order`. The
 /// fourth is a `PerStageBlock` parameter (a per-`(stage, block)` value) so the
@@ -82,7 +84,13 @@ fn scalar_parameters_resolution_is_declaration_order_invariant() {
     let n_stages = 4;
     let ec = EnergyConversionSet::new(vec![], vec![], &[], n_stages);
     let overrides = HydroEnergyProductivityOverride::default();
-    let hydros: Vec<novomodelo_core::Hydro> = Vec::new();
+    let load_centers = EffectiveLoadMoments::default();
+    let sources = ComputedSources {
+        hydros: &[],
+        buses: &[],
+        loads: &[],
+        load_centers: &load_centers,
+    };
 
     let order_a = make_params(&[0, 1, 2, 3, 4, 5]);
     let order_b = make_params(&[5, 4, 3, 1, 0, 2]);
@@ -91,7 +99,7 @@ fn scalar_parameters_resolution_is_declaration_order_invariant() {
         &order_a,
         &ec,
         &overrides,
-        &hydros,
+        &sources,
         &stage_to_season,
         &stage_ids,
         &stage_block_counts,
@@ -102,7 +110,7 @@ fn scalar_parameters_resolution_is_declaration_order_invariant() {
         &order_b,
         &ec,
         &overrides,
-        &hydros,
+        &sources,
         &stage_to_season,
         &stage_ids,
         &stage_block_counts,

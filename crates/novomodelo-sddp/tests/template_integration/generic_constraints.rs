@@ -2596,16 +2596,22 @@ fn resolved_params_single_stage(
     use novomodelo_sddp::energy_conversion::{
         EnergyConversionSet, HydroEnergyProductivityOverride,
     };
+    use novomodelo_sddp::resolved_parameters::ComputedSources;
+    use novomodelo_stochastic::EffectiveLoadMoments;
 
     let n_stages = 1_usize;
     let ec = EnergyConversionSet::new(vec![], vec![], &[], n_stages);
     let overrides = HydroEnergyProductivityOverride::default();
-    let hydros: Vec<novomodelo_core::Hydro> = Vec::new();
     build_resolved_parameters(
         params,
         &ec,
         &overrides,
-        &hydros,
+        &ComputedSources {
+            hydros: &[],
+            buses: &[],
+            loads: &[],
+            load_centers: &EffectiveLoadMoments::default(),
+        },
         &[0_i32],
         &[StageId(0)],
         &[n_blks],

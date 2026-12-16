@@ -32,9 +32,17 @@
 //! | `constant`  | `"value": <f64>` — one value for all stages                          |
 //! | `per_stage` | `"values": [[stage_id, value], ...]` — contiguous from 0, sorted     |
 //! | `seasonal`  | `"values": [[season_id, value], ...]`                                 |
-//! | `computed`  | `"computed_spec": { "tag": "<variant>", "hydro_id": <int> }`         |
+//! | `computed`  | `"computed_spec": { "tag": "<variant>", … }` with `hydro_id`, `load_id` or `bus_id` as the variant requires, or no field for `system_load_mean_mw` |
 //! | `per_stage_block` | `"block_values": [[stage_id, block_id, value], ...]` — unique `(stage_id, block_id)`, sorted |
 //! | `expression` | `"expression": "<arithmetic over @name>"` — evaluated per stage and block from the referenced parameters |
+//!
+//! The load tags give the centre (mean) in MW per block, with no draw:
+//!
+//! - `load_mean_mw` (`load_id`): the effective centre of the load in each block, the series
+//!   value or the model mean times the block factor.
+//! - `bus_load_mean_mw` (`bus_id`): the sum of the centres of the loads at the bus; 0 for a
+//!   declared bus with no load.
+//! - `system_load_mean_mw`: the sum of the per-bus means, in ascending `bus_id`.
 //!
 //! ### `expression` bodies
 //!
@@ -171,7 +179,7 @@ pub(crate) enum RawParameterKind {
     PerStage,
     /// One value per season, in `values` keyed by season id.
     Seasonal,
-    /// A quantity derived from hydro data, in `computed_spec`.
+    /// A quantity derived from system data (a hydro, a load, a bus or the whole system), in `computed_spec`.
     Computed,
     /// One value per stage and block, in `block_values`.
     PerStageBlock,

@@ -78,6 +78,12 @@ pub enum BroadcastComputedParameter {
     MaxStoredEnergyMwh(EntityId),
     /// Storage-range mean equivalent productivity in `MWh/hm³`.
     IntegratedEquivalentProductivityMwhPerHm3(EntityId),
+    /// Effective center of a load.
+    LoadMeanMw(EntityId),
+    /// Sum of the effective centers of the loads at a bus.
+    BusLoadMeanMw(EntityId),
+    /// Sum, over the declared buses, of the bus sums.
+    SystemLoadMeanMw,
 }
 
 impl From<&ScalarParameter> for BroadcastScalarParameter {
@@ -162,6 +168,9 @@ impl From<ComputedParameter> for BroadcastComputedParameter {
             ComputedParameter::IntegratedEquivalentProductivityMwhPerHm3 { hydro_id } => {
                 Self::IntegratedEquivalentProductivityMwhPerHm3(hydro_id)
             }
+            ComputedParameter::LoadMeanMw { load_id } => Self::LoadMeanMw(load_id),
+            ComputedParameter::BusLoadMeanMw { bus_id } => Self::BusLoadMeanMw(bus_id),
+            ComputedParameter::SystemLoadMeanMw => Self::SystemLoadMeanMw,
         }
     }
 }
@@ -204,6 +213,9 @@ impl From<BroadcastComputedParameter> for ComputedParameter {
             BroadcastComputedParameter::IntegratedEquivalentProductivityMwhPerHm3(hydro_id) => {
                 Self::IntegratedEquivalentProductivityMwhPerHm3 { hydro_id }
             }
+            BroadcastComputedParameter::LoadMeanMw(load_id) => Self::LoadMeanMw { load_id },
+            BroadcastComputedParameter::BusLoadMeanMw(bus_id) => Self::BusLoadMeanMw { bus_id },
+            BroadcastComputedParameter::SystemLoadMeanMw => Self::SystemLoadMeanMw,
         }
     }
 }
@@ -613,6 +625,9 @@ mod tests {
                 BroadcastComputedParameter::IntegratedEquivalentProductivityMwhPerHm3(EntityId(0)),
                 0x0C,
             ),
+            (BroadcastComputedParameter::LoadMeanMw(EntityId(0)), 0x0D),
+            (BroadcastComputedParameter::BusLoadMeanMw(EntityId(0)), 0x0E),
+            (BroadcastComputedParameter::SystemLoadMeanMw, 0x0F),
         ];
         for (variant, discriminant) in cases {
             let bytes = postcard::to_allocvec(variant).unwrap();
@@ -653,6 +668,37 @@ mod tests {
             let bytes = postcard::to_allocvec(&variant).unwrap();
             let restored: BroadcastComputedParameter = postcard::from_bytes(&bytes).unwrap();
             assert_eq!(restored, variant);
+        }
+    }
+
+    #[test]
+    fn broadcast_computed_parameter_load_tags_round_trip() {
+        let cases = [
+            (
+                ComputedParameter::LoadMeanMw {
+                    load_id: EntityId(19),
+                },
+                BroadcastComputedParameter::LoadMeanMw(EntityId(19)),
+            ),
+            (
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(23),
+                },
+                BroadcastComputedParameter::BusLoadMeanMw(EntityId(23)),
+            ),
+            (
+                ComputedParameter::SystemLoadMeanMw,
+                BroadcastComputedParameter::SystemLoadMeanMw,
+            ),
+        ];
+        for (computed, mirror) in cases {
+            let bytes = postcard::to_allocvec(&mirror).unwrap();
+            let restored: BroadcastComputedParameter = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(restored, mirror);
+
+            let converted = BroadcastComputedParameter::from(computed);
+            assert_eq!(converted, mirror);
+            assert_eq!(ComputedParameter::from(converted), computed);
         }
     }
 

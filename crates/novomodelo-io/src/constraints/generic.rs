@@ -120,11 +120,13 @@ struct RawConstraint {
     /// duration, summed over the stage, so a coefficient multiplies hm³. A constraint with one
     /// takes only stage volumes, `hydro_storage`, and `hydro_storage_*` or
     /// `hydro_useful_volume_*` without a block argument; price its slack `"per_unit"`.
-    /// Besides numbers and `@parameters` it may read data: `bus_load_value(n)` is the load of
-    /// bus `n` realized at the stage being solved, at the row's block, `bus_load_value(n, k)` that
-    /// load at block `k`, and the load of several buses is their written sum, e.g.
-    /// `bus_load_value(0) + bus_load_value(1)`. A load scales no LP variable, and a constraint
-    /// with a stage-volume term reads it only at a named block `k`.
+    /// Besides numbers and `@parameters` it may read data: `bus_load_value(n)` is the sum of the
+    /// loads of bus `n` realized at the stage being solved, at the row's block,
+    /// `bus_load_value(n, k)` that sum at block `k`, and the load of several buses is their written
+    /// sum, e.g. `bus_load_value(0) + bus_load_value(1)`. `load_value(l)` is the load `l` realized
+    /// at the stage being solved, at the row's block, and `load_value(l, k)` that load at block
+    /// `k`. A load scales no LP variable, and a constraint with a stage-volume term reads either
+    /// term only at a named block `k`.
     /// It may choose a value with `if(cond, a, b)`:
     /// `cond` reads data only, as `active_when` does, and the branches may differ only in
     /// constants and data: each LP variable takes the same coefficient in both.
@@ -145,9 +147,9 @@ struct RawConstraint {
 
     /// Optional condition under which the constraint holds, evaluated at each stage and block on
     /// the load realized at the stage being solved; where it is false the constraint does not
-    /// hold. It reads data only: the bus loads `bus_load_value(n)`, `@parameters` and named
-    /// expressions that read no LP variable, compared with `<`, `<=`, `>`, `>=` or `==` and
-    /// joined by `and` and `or`, `and` binding tighter, e.g.
+    /// hold. It reads data only: the loads `bus_load_value(n)` and `load_value(l)`, `@parameters`
+    /// and named expressions that read no LP variable, compared with `<`, `<=`, `>`, `>=` or
+    /// `==` and joined by `and` and `or`, `and` binding tighter, e.g.
     /// `"82000 < bus_load_value(0) + bus_load_value(1) and bus_load_value(0) + bus_load_value(1) <= 95000"`.
     /// It reads no LP variable, no `hydro_availability` and no `if()`.
     active_when: Option<String>,
@@ -2259,6 +2261,13 @@ mod tests {
             }
         }
 
+        fn load(load: i32, block_id: Option<usize>) -> DataAtom {
+            DataAtom::LoadValue {
+                load_id: EntityId(load),
+                block_id,
+            }
+        }
+
         fn only_shift(scenario: &ScenarioLayer, id: i32) -> &ScalarExpr {
             let [
                 ConstraintScenario {
@@ -2321,6 +2330,24 @@ mod tests {
                     at_capacity(&constraints[0].bound_upper),
                     upper,
                     "{operator}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_load_value_takes_an_id_after_every_bus_load_value() {
+            for expression in [
+                "hydro_generation(14) + bus_load_value(3) + load_value(1)",
+                "hydro_generation(14) + load_value(1) + bus_load_value(3)",
+            ] {
+                let LoadedGenericConstraints { scenario, .. } = loaded(&single(expression));
+                assert_eq!(
+                    scenario.data_atoms,
+                    [
+                        (EntityId(8), bus_load(3, None)),
+                        (EntityId(9), load(1, None))
+                    ],
+                    "{expression}"
                 );
             }
         }

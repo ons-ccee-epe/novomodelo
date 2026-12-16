@@ -144,7 +144,10 @@ fn energy_tag(cp: ComputedParameter) -> Option<EnergyTag> {
         | C::ReferenceTurbine { .. }
         | C::MinStorage { .. }
         | C::MaxStorage { .. }
-        | C::SpecificProductivity { .. } => return None,
+        | C::SpecificProductivity { .. }
+        | C::LoadMeanMw { .. }
+        | C::BusLoadMeanMw { .. }
+        | C::SystemLoadMeanMw => return None,
     };
     Some(EnergyTag {
         role,
@@ -486,9 +489,17 @@ fn is_stage_amount(variable: &VariableRef) -> bool {
     }
 }
 
+fn varies_by_block(kind: &ParameterKind) -> bool {
+    match kind {
+        ParameterKind::PerStageBlock { .. } => true,
+        ParameterKind::Computed { computed_spec } => computed_spec.hydro_id().is_none(),
+        _ => false,
+    }
+}
+
 /// Layer 5a — refuses, beside a stage-volume term, every term that is
-/// not a block-free stage amount, every `per_stage_block` parameter a coefficient or bound reads,
-/// directly or through expression parameters, every bounds row that names a `block_id`, and
+/// not a block-free stage amount, every block-varying parameter ([`varies_by_block`]) a
+/// coefficient or bound reads, directly or through expression parameters, every bounds row that names a `block_id`, and
 /// every read of [`block_varying_data_reads`]. Only the bounds-row refusal depends on the
 /// constraint's bounds rows.
 pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut ValidationContext) {
@@ -534,16 +545,16 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
         for parameter in reached
             .iter()
             .filter_map(|id| parameters.get(id))
-            .filter(|p| matches!(p.kind, ParameterKind::PerStageBlock { .. }))
+            .filter(|p| varies_by_block(&p.kind))
         {
             add_constraint_error(
                 ctx,
                 &rules::SEMANTIC_GENERIC_STAGE_VOLUME_PER_BLOCK_PARAMETER,
                 constraint,
                 format!(
-                    "Constraint \"{}\": parameter `@{}` is per_stage_block; a constraint \
-                     with a stage-volume term takes no coefficient or bound that varies \
-                     by block",
+                    "Constraint \"{}\": parameter `@{}` varies by block (per_stage_block or a \
+                     load computed_spec); a constraint with a stage-volume term takes no \
+                     coefficient or bound that varies by block",
                     constraint.name, parameter.name,
                 ),
             );
@@ -557,8 +568,8 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
                 constraint,
                 format!(
                     "Constraint \"{}\": `{read}` cannot appear beside a stage-volume term; \
-                     such a constraint reads no hydro_availability and no bus_load_value \
-                     without a block argument",
+                     such a constraint reads no hydro_availability, and no bus_load_value or \
+                     load_value without a block argument",
                     constraint.name,
                 ),
             );
@@ -586,9 +597,10 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
 }
 
 /// The data reads of `constraint` that the LP takes per block, so a stage-level row would split:
-/// `bus_load_value(n)` without a block and every `hydro_availability`. Reached through the
-/// coefficients, the bounds, the endpoint shift and the `active_when` condition, and from there
-/// through expression parameters and `if()` selectors; rendered as calls, ascending by id.
+/// `bus_load_value(n)` and `load_value(l)` without a block and every `hydro_availability`.
+/// Reached through the coefficients, the bounds, the endpoint shift and the `active_when`
+/// condition, and from there through expression parameters and `if()` selectors; rendered as
+/// calls, ascending by id.
 fn block_varying_data_reads(
     constraint: &GenericConstraint,
     layer: &ScenarioLayer,
@@ -630,10 +642,14 @@ fn block_varying_data_reads(
 
 fn block_varying_data_read(layer: &ScenarioLayer, id: EntityId) -> Option<String> {
     if let Ok(pos) = layer.data_atoms.binary_search_by_key(&id, |&(id, _)| id) {
-        let DataAtom::BusLoadValue { bus_id, block_id } = &layer.data_atoms[pos].1;
-        return block_id
-            .is_none()
-            .then(|| format!("bus_load_value({bus_id})"));
+        return match &layer.data_atoms[pos].1 {
+            DataAtom::BusLoadValue { bus_id, block_id } => block_id
+                .is_none()
+                .then(|| format!("bus_load_value({bus_id})")),
+            DataAtom::LoadValue { load_id, block_id } => {
+                block_id.is_none().then(|| format!("load_value({load_id})"))
+            }
+        };
     }
     let pos = layer
         .availability_atoms
@@ -1926,9 +1942,9 @@ mod tests {
 
     fn per_block_refusal(parameter: &str) -> String {
         format!(
-            "Constraint \"volume_constraint\": parameter `@{parameter}` is per_stage_block; \
-             a constraint with a stage-volume term takes no coefficient or bound that \
-             varies by block"
+            "Constraint \"volume_constraint\": parameter `@{parameter}` varies by block \
+             (per_stage_block or a load computed_spec); a constraint with a stage-volume \
+             term takes no coefficient or bound that varies by block"
         )
     }
 
@@ -2023,6 +2039,86 @@ mod tests {
                 .collect();
             assert_eq!(messages, [per_block_refusal("k")], "{case}");
         }
+    }
+
+    #[test]
+    fn stage_volume_constraint_refuses_a_load_computed_parameter_once_however_reached() {
+        let k = ScalarExpr::param(EntityId::from(1));
+        let e = ScalarExpr::param(EntityId::from(2));
+        for spec in [
+            ComputedParameter::LoadMeanMw {
+                load_id: EntityId::from(1),
+            },
+            ComputedParameter::BusLoadMeanMw {
+                bus_id: EntityId::from(1),
+            },
+            ComputedParameter::SystemLoadMeanMw,
+        ] {
+            for (case, coefficient, bound_upper) in [
+                ("coefficient is @k", k.clone(), None),
+                ("coefficient is an expression reading @k", e.clone(), None),
+                (
+                    "coefficient and bound_upper both read @k",
+                    k.clone(),
+                    Some(k.clone()),
+                ),
+            ] {
+                let data = one_term_constraint_data(
+                    vec![
+                        computed_scalar_param(1, "k", spec),
+                        expression_scalar_param(2, "e", k.clone() * ScalarExpr::literal(2.0)),
+                    ],
+                    coefficient,
+                    outflow_volume(),
+                    bound_upper,
+                );
+                let messages: Vec<String> = volume_refusal_entries(&data)
+                    .into_iter()
+                    .map(|entry| entry.message)
+                    .collect();
+                assert_eq!(messages, [per_block_refusal("k")], "{spec:?}: {case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_load_computed_parameter_without_a_stage_volume_term_is_accepted() {
+        let data = one_term_constraint_data(
+            vec![computed_scalar_param(
+                1,
+                "k",
+                ComputedParameter::LoadMeanMw {
+                    load_id: EntityId::from(1),
+                },
+            )],
+            ScalarExpr::param(EntityId::from(1)),
+            VariableRef::HydroTurbined {
+                hydro_id: EntityId::from(1),
+                block_id: None,
+                bus_id: None,
+            },
+            None,
+        );
+        let entries = volume_refusal_entries(&data);
+        assert!(entries.is_empty(), "{entries:?}");
+    }
+
+    #[test]
+    fn a_hydro_computed_parameter_in_a_stage_volume_constraint_is_accepted() {
+        let data = one_term_constraint_data(
+            vec![computed_scalar_param(
+                1,
+                "k",
+                ComputedParameter::EquivalentProductivity {
+                    hydro_id: EntityId::from(1),
+                },
+            )],
+            ScalarExpr::param(EntityId::from(1)),
+            outflow_volume(),
+            None,
+        );
+        let entries = volume_refusal_entries(&data);
+        assert!(entries.is_empty(), "{entries:?}");
     }
 
     #[test]
@@ -2177,7 +2273,8 @@ mod tests {
     fn data_read_refusal(read: &str) -> String {
         format!(
             "Constraint \"c0\": `{read}` cannot appear beside a stage-volume term; such a \
-             constraint reads no hydro_availability and no bus_load_value without a block argument"
+             constraint reads no hydro_availability, and no bus_load_value or load_value without a \
+             block argument"
         )
     }
 
@@ -2260,6 +2357,22 @@ mod tests {
             let refusals = loaded_volume_refusals(&constraint_file(expression, active_when));
             assert!(refusals.is_empty(), "{expression}: {refusals:?}");
         }
+    }
+
+    #[test]
+    fn a_stage_volume_constraint_reads_load_value_only_at_a_named_block() {
+        assert_eq!(
+            loaded_volume_refusals(&constraint_file(
+                "hydro_outflow_volume(1) + load_value(3)",
+                None
+            )),
+            [data_read_refusal("load_value(3)")]
+        );
+        let refusals = loaded_volume_refusals(&constraint_file(
+            "hydro_outflow_volume(1) + load_value(3, 0)",
+            None,
+        ));
+        assert!(refusals.is_empty(), "{refusals:?}");
     }
 
     /// Constraint 0 of a generic constraints file, `expression` holding where `active_when` holds.

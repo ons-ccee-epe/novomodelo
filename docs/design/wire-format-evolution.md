@@ -37,6 +37,9 @@ value left) is a decoding error, never a value.
 | `IntegratedAccumulatedProductivityMwhPerHm3` | `BroadcastComputedParameter` | `0x0A` | `broadcast_computed_parameter_postcard_discriminant_pin` (pin); `broadcast_computed_parameter_mwh_tags_round_trip` (round-trip) |
 | `MaxStoredEnergyMwh` | `BroadcastComputedParameter` | `0x0B` | `broadcast_computed_parameter_postcard_discriminant_pin` (pin); `broadcast_computed_parameter_mwh_tags_round_trip` (round-trip) |
 | `IntegratedEquivalentProductivityMwhPerHm3` | `BroadcastComputedParameter` | `0x0C` | `broadcast_computed_parameter_postcard_discriminant_pin` (pin); `broadcast_computed_parameter_mwh_tags_round_trip` (round-trip) |
+| `LoadMeanMw` | `BroadcastComputedParameter` | `0x0D` | `broadcast_computed_parameter_postcard_discriminant_pin` (pin); `broadcast_computed_parameter_load_tags_round_trip` (round-trip) |
+| `BusLoadMeanMw` | `BroadcastComputedParameter` | `0x0E` | `broadcast_computed_parameter_postcard_discriminant_pin` (pin); `broadcast_computed_parameter_load_tags_round_trip` (round-trip) |
+| `SystemLoadMeanMw` | `BroadcastComputedParameter` | `0x0F` | `broadcast_computed_parameter_postcard_discriminant_pin` (pin); `broadcast_computed_parameter_load_tags_round_trip` (round-trip) |
 | `Literal` | `ScalarOp` | `0x00` | `scalar_op_postcard_discriminant_pin` (pin); `scalar_expr_postcard_round_trip` (round-trip) |
 | `Param` | `ScalarOp` | `0x01` | `scalar_op_postcard_discriminant_pin` (pin); `scalar_expr_postcard_round_trip` (round-trip) |
 | `Neg` | `ScalarOp` | `0x02` | `scalar_op_postcard_discriminant_pin` (pin); `scalar_expr_postcard_round_trip` (round-trip) |

@@ -25,11 +25,8 @@ use crate::{EntityId, ScalarExpr};
 #[cfg(feature = "serde")]
 use serde::Deserializer;
 
-/// A Novomodelo-computed quantity indexed by hydro plant.
-///
-/// Each variant names a scalar quantity that the resolver derives from hydro
-/// geometry and operational data. All variants carry a single `hydro_id` field
-/// identifying the hydro plant.
+/// A quantity computed from system data: a hydro plant (`hydro_id`), a load
+/// (`load_id`), a bus (`bus_id`) or the whole system.
 ///
 /// # Examples
 ///
@@ -50,7 +47,9 @@ use serde::Deserializer;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(
     feature = "schema",
-    schemars(description = "A quantity computed from hydro data for the plant `hydro_id`.")
+    schemars(
+        description = "A quantity computed from system data: a hydro plant (`hydro_id`), a load (`load_id`), a bus (`bus_id`) or the whole system."
+    )
 )]
 pub enum ComputedParameter {
     /// Equivalent productivity coefficient (`ρ_eq`).
@@ -128,6 +127,46 @@ pub enum ComputedParameter {
         /// Hydro plant identifier.
         hydro_id: EntityId,
     },
+    /// The effective center of a load in MW: the series value, or the model mean,
+    /// times the block factor. One value per block, with no draw.
+    LoadMeanMw {
+        /// Load identifier.
+        load_id: EntityId,
+    },
+    /// The sum of the effective centers of the loads served at a bus in MW, in
+    /// ascending `load_id`; `0.0` for a bus with no load. One value per block, with
+    /// no draw.
+    BusLoadMeanMw {
+        /// Bus identifier.
+        bus_id: EntityId,
+    },
+    /// The system total of the effective load centers in MW: the fold, in ascending
+    /// `bus_id`, of the per-bus sums of every declared bus. One value per block, with no
+    /// draw.
+    SystemLoadMeanMw,
+}
+
+impl ComputedParameter {
+    /// The hydro plant the quantity belongs to; `None` for a load, bus or system quantity.
+    #[must_use]
+    pub const fn hydro_id(self) -> Option<EntityId> {
+        match self {
+            Self::EquivalentProductivity { hydro_id }
+            | Self::AccumulatedProductivity { hydro_id }
+            | Self::ReferenceVolume { hydro_id }
+            | Self::ReferenceTurbine { hydro_id }
+            | Self::MinStorage { hydro_id }
+            | Self::MaxStorage { hydro_id }
+            | Self::SpecificProductivity { hydro_id }
+            | Self::IntegratedEquivalentProductivity { hydro_id }
+            | Self::IntegratedAccumulatedProductivity { hydro_id }
+            | Self::MaxStoredEnergy { hydro_id }
+            | Self::IntegratedAccumulatedProductivityMwhPerHm3 { hydro_id }
+            | Self::MaxStoredEnergyMwh { hydro_id }
+            | Self::IntegratedEquivalentProductivityMwhPerHm3 { hydro_id } => Some(hydro_id),
+            Self::LoadMeanMw { .. } | Self::BusLoadMeanMw { .. } | Self::SystemLoadMeanMw => None,
+        }
+    }
 }
 
 /// How the numeric value of a [`ScalarParameter`] is determined at solve time.
@@ -595,12 +634,19 @@ mod tests {
             ComputedParameter::IntegratedEquivalentProductivityMwhPerHm3 {
                 hydro_id: EntityId(13),
             },
+            ComputedParameter::LoadMeanMw {
+                load_id: EntityId(14),
+            },
+            ComputedParameter::BusLoadMeanMw {
+                bus_id: EntityId(15),
+            },
+            ComputedParameter::SystemLoadMeanMw,
         ];
 
         assert_eq!(
             variants.len(),
-            13,
-            "ComputedParameter must have exactly 13 variants"
+            16,
+            "ComputedParameter must have exactly 16 variants"
         );
 
         // No `_` arm: adding a variant without updating here is a compile error.
@@ -627,6 +673,9 @@ mod tests {
                 ComputedParameter::IntegratedEquivalentProductivityMwhPerHm3 { .. } => {
                     "IntegratedEquivalentProductivityMwhPerHm3"
                 }
+                ComputedParameter::LoadMeanMw { .. } => "LoadMeanMw",
+                ComputedParameter::BusLoadMeanMw { .. } => "BusLoadMeanMw",
+                ComputedParameter::SystemLoadMeanMw => "SystemLoadMeanMw",
             };
         }
     }
@@ -788,6 +837,63 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(json, r#"{"tag":"max_stored_energy","hydro_id":4}"#);
         assert_eq!(serde_json::from_str::<ComputedParameter>(&json).unwrap(), p);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn load_computed_tags_round_trip_through_json() {
+        let cases = [
+            (
+                ComputedParameter::LoadMeanMw {
+                    load_id: EntityId(3),
+                },
+                r#"{"tag":"load_mean_mw","load_id":3}"#,
+            ),
+            (
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(5),
+                },
+                r#"{"tag":"bus_load_mean_mw","bus_id":5}"#,
+            ),
+            (
+                ComputedParameter::SystemLoadMeanMw,
+                r#"{"tag":"system_load_mean_mw"}"#,
+            ),
+        ];
+        for (parameter, expected) in cases {
+            let json = serde_json::to_string(&parameter).unwrap();
+            assert_eq!(json, expected);
+            assert_eq!(
+                serde_json::from_str::<ComputedParameter>(&json).unwrap(),
+                parameter
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_hydro_variants_name_a_hydro() {
+        assert_eq!(
+            ComputedParameter::MaxStoredEnergy {
+                hydro_id: EntityId(4),
+            }
+            .hydro_id(),
+            Some(EntityId(4))
+        );
+        assert_eq!(
+            ComputedParameter::LoadMeanMw {
+                load_id: EntityId(4),
+            }
+            .hydro_id(),
+            None
+        );
+        assert_eq!(
+            ComputedParameter::BusLoadMeanMw {
+                bus_id: EntityId(4),
+            }
+            .hydro_id(),
+            None
+        );
+        assert_eq!(ComputedParameter::SystemLoadMeanMw.hydro_id(), None);
     }
 
     #[cfg(feature = "serde")]

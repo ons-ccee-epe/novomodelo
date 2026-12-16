@@ -13,8 +13,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use novomodelo_core::{
-    ComputedParameter, EntityId, Hydro, ParameterKind, ScalarExpr, ScalarParameter, StageId,
+    Bus, ComputedParameter, EntityId, Hydro, Load, ParameterKind, ScalarExpr, ScalarParameter,
+    StageId,
 };
+use novomodelo_stochastic::EffectiveLoadMoments;
 use thiserror::Error;
 
 use crate::energy_conversion::{
@@ -52,13 +54,31 @@ pub enum ResolvedParametersError {
         stage_idx: usize,
     },
 
-    /// A `Computed` parameter references a hydro plant that is not in `hydros`.
+    /// A `Computed` parameter references a hydro plant that is not in [`ComputedSources::hydros`].
     #[error("parameter '{name}': computed variant references unknown hydro_id={hydro_id:?}")]
     UnknownHydro {
         /// Parameter name from the source record.
         name: String,
         /// The hydro entity ID that was not found.
         hydro_id: EntityId,
+    },
+
+    /// A `Computed` parameter references a load that is not in [`ComputedSources::loads`].
+    #[error("parameter '{name}': computed variant references unknown load_id={load_id:?}")]
+    UnknownLoad {
+        /// Parameter name from the source record.
+        name: String,
+        /// The load entity ID that was not found.
+        load_id: EntityId,
+    },
+
+    /// A `Computed` parameter references a bus that is not in [`ComputedSources::buses`].
+    #[error("parameter '{name}': computed variant references unknown bus_id={bus_id:?}")]
+    UnknownBus {
+        /// Parameter name from the source record.
+        name: String,
+        /// The bus entity ID that was not found.
+        bus_id: EntityId,
     },
 
     /// A `SpecificProductivity` variant could not be resolved because neither
@@ -246,6 +266,22 @@ impl ResolvedParameters {
 // Constructor
 // ---------------------------------------------------------------------------
 
+/// The system data `Computed` parameters are derived from. `buses` and `loads` are in
+/// [`System::buses`](novomodelo_core::System::buses) and
+/// [`System::loads`](novomodelo_core::System::loads) order (ascending id), and a load's position
+/// in `loads` is its `load_idx` in `load_centers`.
+#[derive(Debug, Clone, Copy)]
+pub struct ComputedSources<'a> {
+    /// The hydro plants, in system order.
+    pub hydros: &'a [Hydro],
+    /// Every declared bus.
+    pub buses: &'a [Bus],
+    /// Every declared load.
+    pub loads: &'a [Load],
+    /// The effective center of every load of `loads`.
+    pub load_centers: &'a EffectiveLoadMoments,
+}
+
 /// Build a [`ResolvedParameters`] table from assembled scalar parameters and
 /// energy-conversion data.
 ///
@@ -257,7 +293,11 @@ impl ResolvedParameters {
 /// - [`MissingSeason`](ResolvedParametersError::MissingSeason) when a
 ///   `Seasonal` entry is absent for a required season.
 /// - [`UnknownHydro`](ResolvedParametersError::UnknownHydro) when a `Computed`
-///   variant references a `hydro_id` not present in `hydros`.
+///   variant references a `hydro_id` not present in `sources.hydros`.
+/// - [`UnknownLoad`](ResolvedParametersError::UnknownLoad) when a `Computed`
+///   variant references a `load_id` not present in `sources.loads`.
+/// - [`UnknownBus`](ResolvedParametersError::UnknownBus) when a `Computed`
+///   variant references a `bus_id` not present in `sources.buses`.
 /// - [`MissingSpecificProductivity`](ResolvedParametersError::MissingSpecificProductivity)
 ///   when neither the override table nor the hydro entity record has a `ρ_esp`
 ///   value.
@@ -279,7 +319,8 @@ impl ResolvedParameters {
 /// use novomodelo_sddp::energy_conversion::{
 ///     EnergyConversionSet, HydroEnergyProductivityOverride,
 /// };
-/// use novomodelo_sddp::resolved_parameters::build_resolved_parameters;
+/// use novomodelo_sddp::resolved_parameters::{ComputedSources, build_resolved_parameters};
+/// use novomodelo_stochastic::EffectiveLoadMoments;
 ///
 /// let params = vec![ScalarParameter {
 ///     id: EntityId(1),
@@ -290,8 +331,15 @@ impl ResolvedParameters {
 /// let overrides = HydroEnergyProductivityOverride::default();
 /// let stage_ids = [StageId(0), StageId(1), StageId(2), StageId(3)];
 ///
+/// let sources = ComputedSources {
+///     hydros: &[],
+///     buses: &[],
+///     loads: &[],
+///     load_centers: &EffectiveLoadMoments::default(),
+/// };
+///
 /// let table = build_resolved_parameters(
-///     &params, &ec, &overrides, &[], &[0, 0, 1, 1], &stage_ids, &[1, 1, 1, 1],
+///     &params, &ec, &overrides, &sources, &[0, 0, 1, 1], &stage_ids, &[1, 1, 1, 1],
 ///     1_000_000.0,
 /// )
 ///     .unwrap();
@@ -304,7 +352,7 @@ pub fn build_resolved_parameters(
     parameters: &[ScalarParameter],
     energy_conversion: &EnergyConversionSet,
     override_table: &HydroEnergyProductivityOverride,
-    hydros: &[Hydro],
+    sources: &ComputedSources<'_>,
     stage_to_season: &[i32],
     stage_ids: &[StageId],
     stage_block_counts: &[usize],
@@ -315,7 +363,8 @@ pub fn build_resolved_parameters(
         stage_ids.len(),
         "stage_block_counts must carry one block count per study stage"
     );
-    let hydro_index: HashMap<EntityId, usize> = hydros
+    let hydro_index: HashMap<EntityId, usize> = sources
+        .hydros
         .iter()
         .enumerate()
         .map(|(idx, h)| (h.id, idx))
@@ -336,7 +385,7 @@ pub fn build_resolved_parameters(
             &stage_axis,
             energy_conversion,
             override_table,
-            hydros,
+            sources,
             &hydro_index,
         )?;
         per_param.push(values);
@@ -526,7 +575,7 @@ fn resolve_kind(
     stage_axis: &StageAxis<'_>,
     energy_conversion: &EnergyConversionSet,
     override_table: &HydroEnergyProductivityOverride,
-    hydros: &[Hydro],
+    sources: &ComputedSources<'_>,
     hydro_index: &HashMap<EntityId, usize>,
 ) -> Result<Vec<Vec<f64>>, ResolvedParametersError> {
     let n_stages = stage_axis.ids.len();
@@ -563,18 +612,22 @@ fn resolve_kind(
             Ok(values)
         }
 
-        ParameterKind::Computed { computed_spec: cp } => {
-            let per_stage = resolve_computed(
-                *cp,
-                name,
-                stage_axis.ids,
-                energy_conversion,
-                override_table,
-                hydros,
-                hydro_index,
-            )?;
-            Ok(per_stage.into_iter().map(|x| vec![x]).collect())
-        }
+        ParameterKind::Computed { computed_spec: cp } => match cp.hydro_id() {
+            Some(hydro_id) => {
+                let per_stage = resolve_computed(
+                    *cp,
+                    hydro_id,
+                    name,
+                    stage_axis.ids,
+                    energy_conversion,
+                    override_table,
+                    sources,
+                    hydro_index,
+                )?;
+                Ok(per_stage.into_iter().map(|x| vec![x]).collect())
+            }
+            None => resolve_load_computed(*cp, name, stage_axis, sources),
+        },
 
         ParameterKind::PerStageBlock { values } => {
             resolve_per_stage_block(values, name, n_stages, stage_axis.block_counts)
@@ -651,32 +704,18 @@ fn resolve_per_stage_block(
     Ok(resolved)
 }
 
-/// Resolve a [`ComputedParameter`] into a `Vec<f64>` of length `stage_ids.len()`.
+/// Resolve a hydro [`ComputedParameter`] (`hydro_id` is `cp.hydro_id()`) into a
+/// `Vec<f64>` of length `stage_ids.len()`.
 fn resolve_computed(
     cp: ComputedParameter,
+    hydro_id: EntityId,
     name: &str,
     stage_ids: &[StageId],
     energy_conversion: &EnergyConversionSet,
     override_table: &HydroEnergyProductivityOverride,
-    hydros: &[Hydro],
+    sources: &ComputedSources<'_>,
     hydro_index: &HashMap<EntityId, usize>,
 ) -> Result<Vec<f64>, ResolvedParametersError> {
-    let hydro_id = match cp {
-        ComputedParameter::EquivalentProductivity { hydro_id }
-        | ComputedParameter::AccumulatedProductivity { hydro_id }
-        | ComputedParameter::ReferenceVolume { hydro_id }
-        | ComputedParameter::ReferenceTurbine { hydro_id }
-        | ComputedParameter::MinStorage { hydro_id }
-        | ComputedParameter::MaxStorage { hydro_id }
-        | ComputedParameter::SpecificProductivity { hydro_id }
-        | ComputedParameter::IntegratedEquivalentProductivity { hydro_id }
-        | ComputedParameter::IntegratedAccumulatedProductivity { hydro_id }
-        | ComputedParameter::MaxStoredEnergy { hydro_id }
-        | ComputedParameter::IntegratedAccumulatedProductivityMwhPerHm3 { hydro_id }
-        | ComputedParameter::MaxStoredEnergyMwh { hydro_id }
-        | ComputedParameter::IntegratedEquivalentProductivityMwhPerHm3 { hydro_id } => hydro_id,
-    };
-
     let hydro_idx = hydro_index.get(&hydro_id).copied().ok_or_else(|| {
         ResolvedParametersError::UnknownHydro {
             name: name.to_string(),
@@ -684,7 +723,7 @@ fn resolve_computed(
         }
     })?;
 
-    let hydro = &hydros[hydro_idx];
+    let hydro = &sources.hydros[hydro_idx];
 
     // SpecificProductivity is resolved per-stage below, not replicated once: it may
     // carry stage-specific overrides.
@@ -771,10 +810,87 @@ fn resolve_computed(
                 energy_conversion.integrated_equivalent_productivity(hydro_idx, t)
                     * ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S
             }
+            ComputedParameter::LoadMeanMw { .. }
+            | ComputedParameter::BusLoadMeanMw { .. }
+            | ComputedParameter::SystemLoadMeanMw => {
+                unreachable!("a load variant has no hydro_id and resolves in resolve_load_computed")
+            }
         };
         values.push(value);
     }
     Ok(values)
+}
+
+/// Resolve a load, bus or system [`ComputedParameter`] (`cp.hydro_id()` is `None`) into
+/// `stage_axis.block_counts[s]` effective load centers per stage `s`.
+fn resolve_load_computed(
+    cp: ComputedParameter,
+    name: &str,
+    stage_axis: &StageAxis<'_>,
+    sources: &ComputedSources<'_>,
+) -> Result<Vec<Vec<f64>>, ResolvedParametersError> {
+    match cp {
+        ComputedParameter::LoadMeanMw { load_id } => {
+            let load_idx = sources
+                .loads
+                .binary_search_by_key(&load_id, |load| load.id)
+                .map_err(|_| ResolvedParametersError::UnknownLoad {
+                    name: name.to_string(),
+                    load_id,
+                })?;
+            Ok(per_block(stage_axis, |s, b| {
+                sources.load_centers.center(load_idx, s, b)
+            }))
+        }
+        ComputedParameter::BusLoadMeanMw { bus_id } => {
+            sources
+                .buses
+                .binary_search_by_key(&bus_id, |bus| bus.id)
+                .map_err(|_| ResolvedParametersError::UnknownBus {
+                    name: name.to_string(),
+                    bus_id,
+                })?;
+            Ok(per_block(stage_axis, |s, b| {
+                bus_load_mean(sources, bus_id, s, b)
+            }))
+        }
+        ComputedParameter::SystemLoadMeanMw => Ok(per_block(stage_axis, |s, b| {
+            sources
+                .buses
+                .iter()
+                .map(|bus| bus_load_mean(sources, bus.id, s, b))
+                .reduce(|acc, mean| acc + mean)
+                .unwrap_or(0.0)
+        })),
+        _ => unreachable!("a hydro variant resolves in resolve_computed"),
+    }
+}
+
+fn per_block(stage_axis: &StageAxis<'_>, value: impl Fn(usize, usize) -> f64) -> Vec<Vec<f64>> {
+    stage_axis
+        .block_counts
+        .iter()
+        .enumerate()
+        .map(|(stage_idx, &n_blocks)| (0..n_blocks).map(|b| value(stage_idx, b)).collect())
+        .collect()
+}
+
+/// The fold of the centers of the loads served at `bus_id`, in `sources.loads` order.
+/// The same fold as the stage template's deterministic bus load, so the bits agree.
+fn bus_load_mean(
+    sources: &ComputedSources<'_>,
+    bus_id: EntityId,
+    stage_idx: usize,
+    block_idx: usize,
+) -> f64 {
+    sources
+        .loads
+        .iter()
+        .enumerate()
+        .filter(|(_, load)| load.bus_id == bus_id)
+        .map(|(load_idx, _)| sources.load_centers.center(load_idx, stage_idx, block_idx))
+        .reduce(|acc, center| acc + center)
+        .unwrap_or(0.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -784,6 +900,8 @@ fn resolve_computed(
 #[cfg(test)]
 #[allow(clippy::cast_precision_loss)]
 mod tests {
+    use std::sync::LazyLock;
+
     use novomodelo_core::{
         CascadeTopology, ComputedParameter, EntityId, ParameterKind, ScalarParameter, StudyPos,
         entities::hydro::HydroPenalties,
@@ -805,6 +923,17 @@ mod tests {
     // -------------------------------------------------------------------------
     // Shared test helpers
     // -------------------------------------------------------------------------
+
+    fn hydro_sources(hydros: &[Hydro]) -> ComputedSources<'_> {
+        static NO_CENTERS: LazyLock<EffectiveLoadMoments> =
+            LazyLock::new(EffectiveLoadMoments::default);
+        ComputedSources {
+            hydros,
+            buses: &[],
+            loads: &[],
+            load_centers: &NO_CENTERS,
+        }
+    }
 
     /// Build a minimal [`Hydro`] with the given storage limits and optional
     /// `specific_productivity_mw_per_m3s_per_m`.
@@ -930,7 +1059,7 @@ mod tests {
             &params,
             &ec,
             &overrides,
-            &[],
+            &hydro_sources(&[]),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(4),
@@ -965,7 +1094,7 @@ mod tests {
             &params,
             &ec,
             &overrides,
-            &[],
+            &hydro_sources(&[]),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(3),
@@ -1003,7 +1132,7 @@ mod tests {
             &params,
             &ec,
             &overrides,
-            &[],
+            &hydro_sources(&[]),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(3),
@@ -1039,7 +1168,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1116,7 +1245,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1182,7 +1311,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1240,7 +1369,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1305,7 +1434,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(1),
@@ -1352,7 +1481,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1431,7 +1560,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &[0i32],
             &stage_ids,
             &one_block_per_stage(1),
@@ -1490,7 +1619,7 @@ mod tests {
             &params_abc,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1501,7 +1630,7 @@ mod tests {
             &params_cab,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1544,7 +1673,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1593,7 +1722,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1667,7 +1796,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -1709,9 +1838,17 @@ mod tests {
         let ec = EnergyConversionSet::new(vec![], vec![], &[], 0);
         let overrides = HydroEnergyProductivityOverride::default();
 
-        let table =
-            build_resolved_parameters(&[], &ec, &overrides, &[], &[], &[], &[], 1_000_000.0)
-                .unwrap();
+        let table = build_resolved_parameters(
+            &[],
+            &ec,
+            &overrides,
+            &hydro_sources(&[]),
+            &[],
+            &[],
+            &[],
+            1_000_000.0,
+        )
+        .unwrap();
         // Nothing to query — just verify it doesn't panic.
         let _ = table;
     }
@@ -1735,7 +1872,7 @@ mod tests {
             params,
             &ec,
             &overrides,
-            &[],
+            &hydro_sources(&[]),
             &stage_to_season,
             &stage_ids,
             block_counts,
@@ -2067,7 +2204,7 @@ mod tests {
             &params,
             &ec,
             &overrides,
-            &[],
+            &hydro_sources(&[]),
             &[0, 0, 0],
             &offset_stage_ids,
             &[1, 1, 1],
@@ -2206,7 +2343,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -2265,7 +2402,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -2350,7 +2487,7 @@ mod tests {
             &params,
             &ec_abc,
             &override_table,
-            &hydros_abc,
+            &hydro_sources(&hydros_abc),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -2361,7 +2498,7 @@ mod tests {
             &params,
             &ec_cab,
             &override_table,
-            &hydros_cab,
+            &hydro_sources(&hydros_cab),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -2428,7 +2565,7 @@ mod tests {
             &params,
             &energy_conversion,
             &override_table,
-            &hydros,
+            &hydro_sources(&hydros),
             &stage_to_season,
             &stage_ids,
             &one_block_per_stage(n_stages),
@@ -2448,5 +2585,406 @@ mod tests {
             (normalized_integrated - expected).abs() <= rel_tol,
             "normalized bound on the integrated grid: got {normalized_integrated}, expected {expected}"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod load_computed_tests {
+    use novomodelo_core::scenario::{LoadModel, LoadSeriesRow, SamplingScheme};
+    use novomodelo_core::test_support::{LoadSpec, make_load};
+    use novomodelo_core::{
+        Block, ComputedParameter, EntityId, ParameterKind, ResolvedLoadFactors, ScalarParameter,
+        StageId, System, SystemBuilder,
+    };
+    use novomodelo_stochastic::effective_load_moments;
+
+    use super::{
+        ComputedSources, ResolvedParameters, ResolvedParametersError, build_resolved_parameters,
+    };
+    use crate::energy_conversion::{EnergyConversionSet, HydroEnergyProductivityOverride};
+    use crate::test_support::builders::{self, BusSpec, StageSpec};
+
+    const N_BLOCKS: usize = 2;
+
+    /// Two stages of two blocks over `bus_ids` and `(load id, bus id)` loads.
+    fn deck(bus_ids: &[i32], loads: &[(i32, i32)]) -> SystemBuilder {
+        let blocks = || {
+            (0..N_BLOCKS)
+                .map(|index| Block {
+                    index,
+                    name: format!("B{index}"),
+                    duration_hours: 372.0,
+                })
+                .collect()
+        };
+        let stage = |index: usize, month: u32| {
+            builders::make_stage(
+                index,
+                StageSpec {
+                    start_date: crate::test_support::ymd(2024, month, 1),
+                    end_date: crate::test_support::ymd(2024, month + 1, 1),
+                    blocks: blocks(),
+                    ..StageSpec::default()
+                },
+            )
+        };
+        SystemBuilder::new()
+            .buses(
+                bus_ids
+                    .iter()
+                    .map(|&id| builders::make_bus(EntityId(id), BusSpec::default()))
+                    .collect(),
+            )
+            .loads(
+                loads
+                    .iter()
+                    .map(|&(id, bus_id)| {
+                        make_load(LoadSpec {
+                            id,
+                            name: format!("L{id}"),
+                            bus_id,
+                        })
+                    })
+                    .collect(),
+            )
+            .stages(vec![stage(0, 1), stage(1, 2)])
+    }
+
+    fn series(load_id: i32, stage_values: [f64; 2]) -> Vec<LoadSeriesRow> {
+        stage_values
+            .into_iter()
+            .enumerate()
+            .map(|(stage_id, value_mw)| LoadSeriesRow {
+                load_id: EntityId(load_id),
+                stage_id: i32::try_from(stage_id).unwrap(),
+                value_mw,
+            })
+            .collect()
+    }
+
+    fn computed(id: i32, computed_spec: ComputedParameter) -> ScalarParameter {
+        ScalarParameter {
+            id: EntityId(id),
+            name: format!("param_{id}"),
+            kind: ParameterKind::Computed { computed_spec },
+        }
+    }
+
+    fn resolve(
+        system: &System,
+        parameters: &[ScalarParameter],
+    ) -> Result<ResolvedParameters, ResolvedParametersError> {
+        let load_centers = effective_load_moments(system, SamplingScheme::InSample);
+        let sources = ComputedSources {
+            hydros: &[],
+            buses: system.buses(),
+            loads: system.loads(),
+            load_centers: &load_centers,
+        };
+        build_resolved_parameters(
+            parameters,
+            &EnergyConversionSet::new(vec![], vec![], &[], 2),
+            &HydroEnergyProductivityOverride::default(),
+            &sources,
+            &[0, 0],
+            &[StageId(0), StageId(1)],
+            &[N_BLOCKS, N_BLOCKS],
+            1_000_000.0,
+        )
+    }
+
+    fn cells() -> impl Iterator<Item = (usize, usize)> {
+        (0..2).flat_map(|stage| (0..N_BLOCKS).map(move |block| (stage, block)))
+    }
+
+    #[test]
+    fn a_load_mean_reads_the_effective_center_per_block() {
+        let mut factors = ResolvedLoadFactors::new(1, 2, N_BLOCKS);
+        for (stage, block, factor) in [(0, 0, 0.5), (0, 1, 1.5), (1, 0, 0.75), (1, 1, 2.0)] {
+            factors.set(0, stage, block, factor);
+        }
+        let system = deck(&[1, 2], &[(7, 2)])
+            .load_series(series(7, [100.0, 120.0]))
+            .resolved_load_factors(factors)
+            .build()
+            .unwrap();
+        let load_centers = effective_load_moments(&system, SamplingScheme::InSample);
+
+        let table = resolve(
+            &system,
+            &[computed(
+                0,
+                ComputedParameter::LoadMeanMw {
+                    load_id: EntityId(7),
+                },
+            )],
+        )
+        .unwrap();
+
+        for (stage, block) in cells() {
+            let got = table.get(EntityId(0), stage, block);
+            assert_eq!(
+                got.to_bits(),
+                load_centers.center(0, stage, block).to_bits()
+            );
+            assert_ne!(got.to_bits(), 0.0_f64.to_bits());
+        }
+        assert_eq!(
+            table.get(EntityId(0), 1, 1).to_bits(),
+            (120.0_f64 * 2.0).to_bits()
+        );
+        assert!(table.is_block_varying(EntityId(0)));
+    }
+
+    #[test]
+    fn a_load_mean_of_a_stochastic_load_is_its_center() {
+        let mut factors = ResolvedLoadFactors::new(1, 2, N_BLOCKS);
+        factors.set(0, 0, 1, 0.25);
+        let system = deck(&[1], &[(3, 1)])
+            .load_models(
+                (0..2)
+                    .map(|stage_id| LoadModel {
+                        load_id: EntityId(3),
+                        stage_id,
+                        mean_mw: 50.0,
+                        std_mw: 5.0,
+                    })
+                    .collect(),
+            )
+            .resolved_load_factors(factors)
+            .build()
+            .unwrap();
+        assert_eq!(
+            system.load_noise_member_ids(SamplingScheme::InSample),
+            [EntityId(3)]
+        );
+
+        let table = resolve(
+            &system,
+            &[computed(
+                0,
+                ComputedParameter::LoadMeanMw {
+                    load_id: EntityId(3),
+                },
+            )],
+        )
+        .unwrap();
+
+        assert_eq!(table.get(EntityId(0), 0, 0).to_bits(), 50.0_f64.to_bits());
+        assert_eq!(
+            table.get(EntityId(0), 0, 1).to_bits(),
+            (50.0_f64 * 0.25).to_bits()
+        );
+        assert_eq!(table.get(EntityId(0), 1, 1).to_bits(), 50.0_f64.to_bits());
+    }
+
+    #[test]
+    fn a_bus_load_mean_has_the_bits_of_the_template_load_of_a_deterministic_bus() {
+        let system = deck(&[1, 2], &[(4, 2), (9, 2)])
+            .load_series(
+                [series(4, [-0.0, 0.1]), series(9, [-0.0, 0.2])]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            )
+            .build()
+            .unwrap();
+
+        let table = resolve(
+            &system,
+            &[computed(
+                0,
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(2),
+                },
+            )],
+        )
+        .unwrap();
+
+        for block in 0..N_BLOCKS {
+            assert_eq!(
+                table.get(EntityId(0), 0, block).to_bits(),
+                (-0.0_f64).to_bits()
+            );
+            assert_eq!(
+                table.get(EntityId(0), 1, block).to_bits(),
+                (0.1_f64 + 0.2).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn a_system_load_mean_is_the_sum_of_bus_means_in_bus_id_order() {
+        let (c1, c2, c3) = (1.0_f64, 1.0_f64, 1e16_f64);
+        let in_bus_id_order = (c3 + c2) + c1;
+        let in_load_id_order = (c1 + c2) + c3;
+        assert_ne!(in_bus_id_order.to_bits(), in_load_id_order.to_bits());
+        let system = deck(&[1, 2, 3], &[(1, 3), (2, 2), (3, 1)])
+            .load_series(
+                [
+                    series(1, [c1, c1]),
+                    series(2, [c2, c2]),
+                    series(3, [c3, c3]),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            )
+            .build()
+            .unwrap();
+
+        let table = resolve(&system, &[computed(0, ComputedParameter::SystemLoadMeanMw)]).unwrap();
+
+        for (stage, block) in cells() {
+            assert_eq!(
+                table.get(EntityId(0), stage, block).to_bits(),
+                in_bus_id_order.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn a_system_load_mean_has_the_bits_of_the_fold_of_the_bus_means() {
+        let mut factors = ResolvedLoadFactors::new(4, 2, N_BLOCKS);
+        for (load_idx, stage, block, factor) in [(0, 0, 1, 0.1), (1, 1, 0, 0.3), (3, 1, 1, 0.7)] {
+            factors.set(load_idx, stage, block, factor);
+        }
+        let system = deck(&[1, 2, 3], &[(10, 3), (20, 1), (30, 3), (40, 2)])
+            .load_series(
+                [
+                    series(10, [0.1, 1e15]),
+                    series(20, [1e16, 0.3]),
+                    series(30, [0.7, 1.0]),
+                    series(40, [1.0, 0.2]),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            )
+            .resolved_load_factors(factors)
+            .build()
+            .unwrap();
+        let parameters = [
+            computed(
+                1,
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(1),
+                },
+            ),
+            computed(
+                2,
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(2),
+                },
+            ),
+            computed(
+                3,
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(3),
+                },
+            ),
+            computed(9, ComputedParameter::SystemLoadMeanMw),
+        ];
+
+        let table = resolve(&system, &parameters).unwrap();
+
+        for (stage, block) in cells() {
+            let folded = [1, 2, 3]
+                .into_iter()
+                .map(|bus| table.get(EntityId(bus), stage, block))
+                .reduce(|acc, bus_mean| acc + bus_mean)
+                .unwrap();
+            assert_eq!(
+                table.get(EntityId(9), stage, block).to_bits(),
+                folded.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn a_bus_without_loads_has_a_zero_mean_and_still_folds_into_the_system() {
+        let system = deck(&[1, 2], &[(5, 2)])
+            .load_series(series(5, [-0.0, -0.0]))
+            .build()
+            .unwrap();
+        let parameters = [
+            computed(
+                1,
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(1),
+                },
+            ),
+            computed(
+                2,
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(2),
+                },
+            ),
+            computed(9, ComputedParameter::SystemLoadMeanMw),
+        ];
+
+        let table = resolve(&system, &parameters).unwrap();
+
+        for (stage, block) in cells() {
+            assert_eq!(
+                table.get(EntityId(1), stage, block).to_bits(),
+                0.0_f64.to_bits()
+            );
+            assert_eq!(
+                table.get(EntityId(2), stage, block).to_bits(),
+                (-0.0_f64).to_bits()
+            );
+            assert_eq!(
+                table.get(EntityId(9), stage, block).to_bits(),
+                (0.0_f64 + -0.0).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn a_load_mean_of_an_unknown_load_is_rejected() {
+        let system = deck(&[1], &[(3, 1)]).build().unwrap();
+
+        let result = resolve(
+            &system,
+            &[computed(
+                0,
+                ComputedParameter::LoadMeanMw {
+                    load_id: EntityId(99),
+                },
+            )],
+        );
+
+        assert!(matches!(
+            result,
+            Err(ResolvedParametersError::UnknownLoad {
+                load_id: EntityId(99),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_bus_load_mean_of_an_unknown_bus_is_rejected() {
+        let system = deck(&[1], &[(3, 1)]).build().unwrap();
+
+        let result = resolve(
+            &system,
+            &[computed(
+                0,
+                ComputedParameter::BusLoadMeanMw {
+                    bus_id: EntityId(99),
+                },
+            )],
+        );
+
+        assert!(matches!(
+            result,
+            Err(ResolvedParametersError::UnknownBus {
+                bus_id: EntityId(99),
+                ..
+            })
+        ));
     }
 }

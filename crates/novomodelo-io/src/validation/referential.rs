@@ -1066,7 +1066,8 @@ fn check_generic_constraint_expression_references(
     }
 }
 
-/// Entity existence of the bus loads and plant capacities the generic constraints read as data.
+/// Entity existence of the bus loads, loads and plant capacities the generic constraints read as
+/// data.
 ///
 /// Each undeclared entity is one error per constraint that reads it, prefixed with the
 /// constraint, in constraint and then entity and id order. An entity only a named expression no
@@ -1077,12 +1078,15 @@ fn check_generic_scenario_references(
     ids: &LookupSets,
 ) {
     let scenario = &data.generic_scenario;
-    let bus_reads = scenario
+    let load_reads = scenario
         .data_atoms
         .iter()
-        .map(|&(param, DataAtom::BusLoadValue { bus_id, .. })| (param, bus_id.0))
-        .filter(|(_, id)| !ids.bus.contains(id))
-        .map(|(param, id)| (param, ("Bus", id, "data term bus_load_value")));
+        .filter_map(|(param, atom)| match atom {
+            DataAtom::BusLoadValue { bus_id, .. } => (!ids.bus.contains(&bus_id.0))
+                .then_some((*param, ("Bus", bus_id.0, "data term bus_load_value"))),
+            DataAtom::LoadValue { load_id, .. } => (!ids.load.contains(&load_id.0))
+                .then_some((*param, ("Load", load_id.0, "data term load_value"))),
+        });
     let capacity_reads = scenario
         .availability_atoms
         .iter()
@@ -1090,7 +1094,7 @@ fn check_generic_scenario_references(
         .filter(|(_, id)| !ids.hydro.contains(id))
         .map(|(param, id)| (param, ("Hydro", id, "hydro_availability")));
     let undeclared: BTreeMap<EntityId, (&str, i32, &str)> =
-        bus_reads.chain(capacity_reads).collect();
+        load_reads.chain(capacity_reads).collect();
     let mut unread: BTreeSet<(&str, i32, &str)> = undeclared.values().copied().collect();
     let mut emit = |label: String, entity: &str, id: i32| {
         emit_undeclared_term_entity(
@@ -4081,6 +4085,13 @@ mod tests {
         }
     }
 
+    fn load_value(load_id: i32, block_id: Option<usize>) -> DataAtom {
+        DataAtom::LoadValue {
+            load_id: EntityId(load_id),
+            block_id,
+        }
+    }
+
     fn capacity(hydro_id: i32) -> AvailabilityAtom {
         AvailabilityAtom {
             hydro_id: EntityId(hydro_id),
@@ -4106,6 +4117,34 @@ mod tests {
                 Some("data term bus_load_value(97)".to_string()),
                 "data term bus_load_value(97) references non-existent Bus 97".to_string()
             )]
+        );
+    }
+
+    #[test]
+    fn a_load_value_of_an_undeclared_load_is_refused() {
+        let layer = ScenarioLayer {
+            data_atoms: vec![
+                (EntityId(0), load_value(0, None)),
+                (EntityId(1), load_value(97, None)),
+                (EntityId(2), load_value(97, Some(1))),
+            ],
+            ..ScenarioLayer::default()
+        };
+
+        let errors = scenario_errors(&scenario_case(layer));
+
+        assert_eq!(
+            errors,
+            [
+                (
+                    Some("data term load_value(0)".to_string()),
+                    "data term load_value(0) references non-existent Load 0".to_string()
+                ),
+                (
+                    Some("data term load_value(97)".to_string()),
+                    "data term load_value(97) references non-existent Load 97".to_string()
+                ),
+            ]
         );
     }
 

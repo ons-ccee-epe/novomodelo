@@ -1,7 +1,7 @@
 {
   "$defs": {
     "ComputedParameter": {
-      "description": "A quantity computed from hydro data for the plant `hydro_id`.",
+      "description": "A quantity computed from system data: a hydro plant (`hydro_id`), a load (`load_id`), a bus (`bus_id`) or the whole system.",
       "oneOf": [
         {
           "description": "Equivalent productivity coefficient (`ρ_eq`).",
@@ -236,6 +236,55 @@
             "hydro_id"
           ],
           "type": "object"
+        },
+        {
+          "description": "The effective center of a load in MW: the series value, or the model mean,\ntimes the block factor. One value per block, with no draw.",
+          "properties": {
+            "load_id": {
+              "$ref": "#/$defs/EntityId",
+              "description": "Load identifier."
+            },
+            "tag": {
+              "const": "load_mean_mw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "load_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The sum of the effective centers of the loads served at a bus in MW, in\nascending `load_id`; `0.0` for a bus with no load. One value per block, with\nno draw.",
+          "properties": {
+            "bus_id": {
+              "$ref": "#/$defs/EntityId",
+              "description": "Bus identifier."
+            },
+            "tag": {
+              "const": "bus_load_mean_mw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "bus_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The system total of the effective load centers in MW: the fold, in ascending\n`bus_id`, of the per-bus sums of every declared bus. One value per block, with no\ndraw.",
+          "properties": {
+            "tag": {
+              "const": "system_load_mean_mw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -264,7 +313,7 @@
         },
         {
           "const": "computed",
-          "description": "A quantity derived from hydro data, in `computed_spec`.",
+          "description": "A quantity derived from system data (a hydro, a load, a bus or the whole system), in `computed_spec`.",
           "type": "string"
         },
         {

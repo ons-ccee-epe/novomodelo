@@ -59,7 +59,7 @@ use crate::lp::builder::{first_member_bus_order, template_digest};
 use crate::policy::resolved_generic_coefficients::{
     LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
 };
-use crate::resolved_parameters::{ResolvedParameters, build_resolved_parameters};
+use crate::resolved_parameters::{ComputedSources, ResolvedParameters, build_resolved_parameters};
 use crate::scaling_report::ScalingReport;
 use crate::simulation::{SimulationConfig, SimulationTailrace};
 use crate::solve::solver_phase::{Phase, validate_phase_solver_config};
@@ -1008,8 +1008,8 @@ fn build_postprocessed_templates(
 /// [`ResolvedGenericCoefficients::build_with_scenario`]: a plant capacity that
 /// cannot be resolved, a coefficient or bound that references an unresolved id
 /// or resolves to a non-finite value at some study stage and block, a coefficient reading
-/// scenario data, or a load read of a bus without a load or at a block some
-/// study stage does not have.
+/// scenario data, a load read of a bus without a load or at a block some study stage does not
+/// have, or a `load_value` of an undeclared load or at a block some study stage does not have.
 fn build_energy_conversion_and_resolved_parameters(
     system: &System,
     hydro_models: &PrepareHydroModelsResult,
@@ -1066,7 +1066,12 @@ fn build_energy_conversion_and_resolved_parameters(
         scalar_parameters,
         &energy_conversion,
         &hydro_models.productivity_override,
-        system.hydros(),
+        &ComputedSources {
+            hydros: system.hydros(),
+            buses: system.buses(),
+            loads: system.loads(),
+            load_centers,
+        },
         &stage_to_season,
         &study_stage_ids,
         &stage_block_counts,
@@ -1090,6 +1095,9 @@ fn build_energy_conversion_and_resolved_parameters(
                 buses_with_load: &buses_with_load(system, load_centers, noise_members),
                 patched_buses: &patched_buses,
                 bus_ids: &bus_ids,
+                loads: system.loads(),
+                load_members: noise_members,
+                load_centers,
             },
         },
         &resolved_parameters,

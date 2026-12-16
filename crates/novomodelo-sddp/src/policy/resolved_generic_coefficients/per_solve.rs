@@ -5,7 +5,7 @@ use novomodelo_io::constraints::scenario::{ConditionalScalar, ResolvedCondition}
 
 use crate::SddpError;
 
-/// Where a solve finds the load of a bus.
+/// Where a solve finds the load of a bus or of a noise member.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LoadSource {
     /// The summed load of the bus at position `slot` of
@@ -13,12 +13,15 @@ pub(crate) enum LoadSource {
     Patched { slot: usize },
     /// The deterministic load of the bus at `bus_pos` of the stage's buses.
     Balance { bus_pos: usize },
+    /// The realized load of the member at `member` of
+    /// [`LoadBuses::load_members`](super::LoadBuses::load_members).
+    Member { member: usize },
 }
 
-/// A load value a per-solve bound reads: the load of the bus at `slot` of the load buses, at
-/// `block` or the block of the row.
+/// A load value a per-solve bound reads: the load at `slot` of the load buses followed by the
+/// member loads, at `block` or the block of the row.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct BusLoadRead {
+pub(crate) struct LoadRead {
     pub(crate) slot: usize,
     pub(crate) block: Option<usize>,
 }
@@ -33,8 +36,10 @@ pub(crate) struct PerSolveTables {
     /// The buses whose load a program a solve evaluates reads, ascending, with where a solve
     /// finds it.
     pub(crate) load_buses: Vec<(EntityId, LoadSource)>,
+    /// The noise members whose load a program a solve evaluates reads, ascending by load id.
+    pub(crate) member_loads: Vec<(EntityId, LoadSource)>,
     /// The load values the programs a solve evaluates read, ascending by parameter id.
-    pub(crate) load_atoms: Vec<(EntityId, BusLoadRead)>,
+    pub(crate) load_atoms: Vec<(EntityId, LoadRead)>,
     /// The activation conditions gating some row; a row's gate is a position here.
     pub(crate) conditions: Vec<ResolvedCondition>,
     /// The selectors of the rows' relations, ascending by id.
@@ -53,7 +58,7 @@ pub(crate) struct RowBoundScratch {
     /// Whether each row's gate holds at its block; a row without a gate is always active. An
     /// active row may still be open on both sides, so this is not derivable from the bounds.
     row_active: Vec<bool>,
-    /// The load of each load bus, bus-major and block-minor.
+    /// The load of each load bus and then of each member load, load-major and block-minor.
     loads: Vec<f64>,
     /// The value of each load atom and then of each selector, value-major and block-minor.
     values: Vec<f64>,
@@ -71,6 +76,9 @@ pub(crate) struct StageLoads<'a> {
     /// The summed load of each bus of [`LoadBuses::patched_buses`](super::LoadBuses::patched_buses),
     /// bus-major and block-minor; empty without load noise.
     pub(crate) patched: &'a [f64],
+    /// The realized load of each noise member, member-major and block-minor; empty without load
+    /// noise.
+    pub(crate) members: &'a [f64],
     /// The stage's [`StageTemplates::deterministic_loads_per_stage`](crate::lp::builder::StageTemplates::deterministic_loads_per_stage).
     pub(crate) deterministic: &'a [f64],
     pub(crate) n_blks: usize,
@@ -117,7 +125,9 @@ impl RowBoundScratch {
             lower: Vec::with_capacity(max_rows),
             upper: Vec::with_capacity(max_rows),
             row_active: Vec::with_capacity(max_rows),
-            loads: Vec::with_capacity(tables.load_buses.len() * max_blocks),
+            loads: Vec::with_capacity(
+                (tables.load_buses.len() + tables.member_loads.len()) * max_blocks,
+            ),
             values: Vec::with_capacity(
                 (tables.load_atoms.len() + tables.selectors.len()) * max_blocks,
             ),
@@ -196,6 +206,7 @@ impl StageLoads<'_> {
         match source {
             LoadSource::Patched { slot } => self.patched[slot * self.n_blks + blk],
             LoadSource::Balance { bus_pos } => self.deterministic[bus_pos * self.n_blks + blk],
+            LoadSource::Member { member } => self.members[member * self.n_blks + blk],
         }
     }
 }
@@ -206,6 +217,7 @@ impl PerSolveTables {
             setup_values: Vec::new(),
             block_offsets: Vec::new(),
             load_buses: Vec::new(),
+            member_loads: Vec::new(),
             load_atoms: Vec::new(),
             conditions: Vec::new(),
             selectors: Vec::new(),
@@ -234,10 +246,11 @@ impl PerSolveTables {
     }
 
     /// Clear the rows of `scratch` and set, per block of study stage `stage_idx` under the
-    /// scenario load `loads`, the load of each load bus, the value of each load atom, the value
-    /// its condition picks for each selector, in ascending id order so a selector another reads
-    /// is already set, and whether each condition holds. A selector whose condition reads a
-    /// non-finite side is `NaN`, which the side or condition reading it then reports.
+    /// scenario load `loads`, the load of each load bus and then of each member load, the value
+    /// of each load atom, the value its condition picks for each selector, in ascending id order
+    /// so a selector another reads is already set, and whether each condition holds. A selector
+    /// whose condition reads a non-finite side is `NaN`, which the side or condition reading it
+    /// then reports.
     pub(crate) fn begin_stage(
         &self,
         stage_idx: usize,
@@ -247,13 +260,13 @@ impl PerSolveTables {
         let n_blks = loads.n_blks;
         scratch.n_blks = n_blks;
         scratch.loads.clear();
-        for &(_, source) in &self.load_buses {
+        for &(_, source) in self.load_buses.iter().chain(&self.member_loads) {
             for blk in 0..n_blks {
                 scratch.loads.push(loads.load(source, blk));
             }
         }
         scratch.values.clear();
-        for &(_, BusLoadRead { slot, block }) in &self.load_atoms {
+        for &(_, LoadRead { slot, block }) in &self.load_atoms {
             for blk in 0..n_blks {
                 let value = scratch.loads[slot * n_blks + block.unwrap_or(blk)];
                 scratch.values.push(value);

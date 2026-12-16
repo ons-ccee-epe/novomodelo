@@ -411,6 +411,13 @@ pub enum DataAtom {
         /// Block selector.
         block_id: Option<usize>,
     },
+    /// Realized load of a single load, read as data.
+    LoadValue {
+        /// The load.
+        load_id: EntityId,
+        /// Block selector.
+        block_id: Option<usize>,
+    },
 }
 
 /// The capacity of a plant that a scalar parameter stands for: `hydro_availability(h)` or, with a
@@ -432,7 +439,7 @@ pub(crate) struct DataIds {
 
 /// Whether `name` is a value read as data, not an LP variable.
 pub(crate) fn is_data_term(name: &str) -> bool {
-    matches!(name, "bus_load_value" | "hydro_availability")
+    matches!(name, "bus_load_value" | "load_value" | "hydro_availability")
 }
 
 fn bus_selector_error(name: &str) -> String {
@@ -574,6 +581,7 @@ pub(crate) fn data_atom(call: &VariableCall) -> Result<DataAtom, String> {
     let name = call.name.as_str();
     match name {
         "bus_load_value" => bus_load_value(call),
+        "load_value" => load_value(call),
         _ => Err(format!("\"{name}\" is not a data term")),
     }
 }
@@ -582,6 +590,14 @@ fn bus_load_value(call: &VariableCall) -> Result<DataAtom, String> {
     let EntityCall { entity, block, .. } = read_entity_call_without_bus(call)?;
     Ok(DataAtom::BusLoadValue {
         bus_id: entity,
+        block_id: block,
+    })
+}
+
+fn load_value(call: &VariableCall) -> Result<DataAtom, String> {
+    let EntityCall { entity, block, .. } = read_entity_call_without_bus(call)?;
+    Ok(DataAtom::LoadValue {
+        load_id: entity,
         block_id: block,
     })
 }
@@ -963,7 +979,12 @@ mod tests {
                     .to_owned()
             )
         );
-        for name in ["line_flow", "bus_load_value", "hydro_availability"] {
+        for name in [
+            "line_flow",
+            "bus_load_value",
+            "load_value",
+            "hydro_availability",
+        ] {
             assert_eq!(unknown_name_refusal(&call(name, vec![])), None, "{name}");
         }
     }
@@ -1114,6 +1135,7 @@ mod tests {
 
         for (name, read) in [
             ("bus_load_value", "scenario data"),
+            ("load_value", "scenario data"),
             ("hydro_availability", "a plant capacity"),
         ] {
             assert!(is_data_term(name), "{name}");
@@ -1129,6 +1151,46 @@ mod tests {
                 Err(format!("\"{name}\" is a data term, not an LP variable"))
             );
         }
+    }
+
+    #[test]
+    fn load_value_reads_a_load_at_the_row_block_or_at_a_named_block() {
+        assert_eq!(
+            data_atom(&call("load_value", vec![positional(5.0)])),
+            Ok(DataAtom::LoadValue {
+                load_id: EntityId(5),
+                block_id: None,
+            })
+        );
+        assert_eq!(
+            data_atom(&call("load_value", vec![positional(5.0), positional(1.0)])),
+            Ok(DataAtom::LoadValue {
+                load_id: EntityId(5),
+                block_id: Some(1),
+            })
+        );
+    }
+
+    #[test]
+    fn load_value_refuses_a_bus_selector() {
+        assert_eq!(
+            data_atom(&call(
+                "load_value",
+                vec![positional(5.0), named("bus", 1.0)]
+            )),
+            Err(bus_selector_error("load_value"))
+        );
+        assert_eq!(
+            data_atom(&call("load_value", vec![])),
+            Err("variable \"load_value\" has an empty argument list".to_owned())
+        );
+        assert_eq!(
+            data_atom(&call("load_value", vec![positional(-1.0)])),
+            Err(
+                "entity_id must be a non-negative integer, got -1 in variable \"load_value\""
+                    .to_owned()
+            )
+        );
     }
 
     /// A bus pair two lines share does not identify a line: a pair-form call on it is refused in

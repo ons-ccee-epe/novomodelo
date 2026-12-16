@@ -2843,6 +2843,7 @@ mod per_solve_row_tests {
                     buses_with_load: &bus_1,
                     patched_buses: &bus_1,
                     bus_ids: &bus_1,
+                    ..LoadBuses::default()
                 },
             },
             &ResolvedParameters::default(),

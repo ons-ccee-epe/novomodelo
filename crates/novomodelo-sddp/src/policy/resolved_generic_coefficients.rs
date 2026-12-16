@@ -12,18 +12,19 @@ mod per_solve;
 use std::collections::{BTreeMap, BTreeSet};
 
 use novomodelo_core::{
-    EntityId, GenericConstraint, Hydro, ResolvedHydroUnitGroupBounds, ScalarExpr, StageId,
+    EntityId, GenericConstraint, Hydro, Load, ResolvedHydroUnitGroupBounds, ScalarExpr, StageId,
 };
 use novomodelo_io::constraints::scenario::{AvailabilityAtom, ConditionalScalar, DataAtom};
 use novomodelo_io::constraints::{ConstraintScenario, ScenarioLayer};
 use novomodelo_io::{AvailabilityError, resolve_hydro_availability};
+use novomodelo_stochastic::EffectiveLoadMoments;
 use thiserror::Error;
 
 use crate::generic_constraint_echo::render_variable;
 use crate::lp::builder::{GenericConstraintRowEntry, PerSolveRow};
 use crate::policy::resolved_parameters::ResolvedParameters;
 
-use per_solve::BusLoadRead;
+use per_solve::LoadRead;
 pub(crate) use per_solve::{
     LoadSource, NonFiniteRowBound, PerSolveTables, RowBoundScratch, StageLoads,
 };
@@ -117,9 +118,10 @@ pub(crate) struct ScenarioSources<'a> {
     pub(crate) loads: LoadBuses<'a>,
 }
 
-/// The buses with a load, the buses a solve patches with their summed load, and the buses of the
-/// system.
-#[derive(Debug, Default)]
+/// Where the loads a constraint reads come from: the buses with a load, the buses a solve patches
+/// with their summed load, the buses of the system, and the declared loads with their effective
+/// centers, which every load outside the noise members realizes.
+#[derive(Debug)]
 pub(crate) struct LoadBuses<'a> {
     /// Ascending: a load read of any other bus is
     /// [`ResolvedGenericCoefficientsError::UnknownLoadBus`].
@@ -129,6 +131,29 @@ pub(crate) struct LoadBuses<'a> {
     pub(crate) patched_buses: &'a [EntityId],
     /// In system order, the bus positions of the stage LP.
     pub(crate) bus_ids: &'a [EntityId],
+    /// Ascending: a `load_value` of any other load is
+    /// [`ResolvedGenericCoefficientsError::UnknownLoad`].
+    pub(crate) loads: &'a [Load],
+    /// The load noise members of the training run, ascending: a solve reads their value.
+    pub(crate) load_members: &'a [EntityId],
+    /// The center of every load of `loads`.
+    pub(crate) load_centers: &'a EffectiveLoadMoments,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Default for LoadBuses<'_> {
+    fn default() -> Self {
+        static NO_CENTERS: std::sync::LazyLock<EffectiveLoadMoments> =
+            std::sync::LazyLock::new(EffectiveLoadMoments::default);
+        Self {
+            buses_with_load: &[],
+            patched_buses: &[],
+            bus_ids: &[],
+            loads: &[],
+            load_members: &[],
+            load_centers: &NO_CENTERS,
+        }
+    }
 }
 
 /// The endpoints of a generic-constraint row in the stage template.
@@ -148,7 +173,8 @@ pub(crate) enum BoundSide {
     Upper,
 }
 
-/// A generic-constraint term, coefficient, bound, shift or capacity that cannot be resolved.
+/// A generic-constraint term, coefficient, bound, shift, capacity or load value that cannot be
+/// resolved.
 #[derive(Debug, Error)]
 pub(crate) enum ResolvedGenericCoefficientsError {
     #[error(transparent)]
@@ -159,6 +185,18 @@ pub(crate) enum ResolvedGenericCoefficientsError {
     )]
     AvailabilityBlockOutOfRange {
         hydro_id: EntityId,
+        block: usize,
+        stage_id: i32,
+    },
+
+    #[error("a generic constraint reads load {load_id}, which is not declared")]
+    UnknownLoad { load_id: EntityId },
+
+    #[error(
+        "the value of load {load_id} reads block {block}, which stage {stage_id} does not have"
+    )]
+    LoadValueBlockOutOfRange {
+        load_id: EntityId,
         block: usize,
         stage_id: i32,
     },
@@ -230,12 +268,16 @@ struct StudyGrid<'a> {
     n_cells: usize,
 }
 
-/// Where a program's ids resolve, in this order: a scalar parameter, a plant capacity (both
-/// setup values), then a data atom or selector of the layer, read per scenario.
+/// Where a program's ids resolve, in this order: a scalar parameter, a plant capacity, the load
+/// of a load outside the noise members (all setup values), then a data atom or selector of the
+/// layer, read per scenario.
 struct Leaves<'a> {
     parameters: &'a ResolvedParameters,
     /// The value of every cell, per capacity id, ascending by id.
     capacities: Vec<(EntityId, Vec<f64>)>,
+    /// The value of every cell, per `load_value` id of a load outside the noise members,
+    /// ascending by id.
+    fixed_loads: Vec<(EntityId, Vec<f64>)>,
     block_offsets: &'a [usize],
     layer: &'a ScenarioLayer,
 }
@@ -249,8 +291,13 @@ impl Leaves<'_> {
         Some(&self.capacities[idx].1)
     }
 
+    fn cell_values(&self, id: EntityId) -> Option<&[f64]> {
+        self.capacity(id)
+            .or_else(|| find(&self.fixed_loads, id).map(Vec::as_slice))
+    }
+
     fn is_setup(&self, id: EntityId) -> bool {
-        self.parameters.contains(id) || self.capacity(id).is_some()
+        self.parameters.contains(id) || self.cell_values(id).is_some()
     }
 
     fn resolves(&self, id: EntityId) -> bool {
@@ -273,16 +320,21 @@ impl Leaves<'_> {
     }
 
     fn is_block_varying(&self, program: &ScalarExpr) -> bool {
-        program
-            .params()
-            .any(|id| self.parameters.is_block_varying(id) || self.capacity(id).is_some())
+        program.params().any(|id| {
+            self.parameters.is_block_varying(id)
+                || self.capacity(id).is_some()
+                || matches!(
+                    find(&self.layer.data_atoms, id),
+                    Some(DataAtom::LoadValue { block_id: None, .. })
+                )
+        })
     }
 
     fn value(&self, id: EntityId, stage_idx: usize, block_idx: usize) -> f64 {
         if self.parameters.contains(id) {
             self.parameters.get(id, stage_idx, block_idx)
         } else {
-            self.capacity(id).map_or(f64::NAN, |cells| {
+            self.cell_values(id).map_or(f64::NAN, |cells| {
                 cells[self.block_offsets[stage_idx] + block_idx]
             })
         }
@@ -290,7 +342,7 @@ impl Leaves<'_> {
 
     /// The value of setup id `id` at every cell of `grid`.
     fn cells(&self, id: EntityId, grid: &StudyGrid<'_>) -> Vec<f64> {
-        self.capacity(id).map_or_else(
+        self.cell_values(id).map_or_else(
             || {
                 (0..)
                     .zip(grid.block_counts)
@@ -313,7 +365,10 @@ impl Leaves<'_> {
         if let Some(atom) = find(&self.layer.availability_atoms, id) {
             return atom.block_id.is_none();
         }
-        if let Some(DataAtom::BusLoadValue { block_id, .. }) = find(&self.layer.data_atoms, id) {
+        if let Some(
+            DataAtom::BusLoadValue { block_id, .. } | DataAtom::LoadValue { block_id, .. },
+        ) = find(&self.layer.data_atoms, id)
+        {
             return block_id.is_none();
         }
         selectors[&id]
@@ -362,18 +417,22 @@ impl ResolvedGenericCoefficients {
     }
 
     /// Resolve every term, present bound side and endpoint shift of `constraints` over every
-    /// study stage and block. A program reads the scalar parameters of `resolved` and the plant
-    /// capacities of `sources` at their setup value; each constraint takes the shift and the
-    /// condition of its entry in the scenario layer. A bound or shift reading a data atom or a
-    /// selector is kept as a program each solve evaluates, and the tables a solve reads hold
-    /// only what those programs, the conditions and the selectors they read reach, and the
-    /// capacities the bounds and shifts read.
+    /// study stage and block. A program reads the scalar parameters of `resolved`, the plant
+    /// capacities of `sources` and the center of each load outside its noise members at their
+    /// setup value; each constraint takes the shift and the condition of its entry in the
+    /// scenario layer. A bound or shift reading a data atom or a selector is kept as a program
+    /// each solve evaluates, and the tables a solve reads hold only what those programs, the
+    /// conditions and the selectors they read reach, and the capacities the bounds and shifts
+    /// read.
     ///
     /// # Errors
     ///
     /// [`ResolvedGenericCoefficientsError::Availability`] and
     /// [`ResolvedGenericCoefficientsError::AvailabilityBlockOutOfRange`] when a capacity cannot
-    /// be resolved. Then, per constraint and in this order:
+    /// be resolved, then [`ResolvedGenericCoefficientsError::UnknownLoad`] for a `load_value` of
+    /// a load outside `sources.loads.loads` and
+    /// [`ResolvedGenericCoefficientsError::LoadValueBlockOutOfRange`] for one at a block some
+    /// study stage does not have. Then, per constraint and in this order:
     /// [`ResolvedGenericCoefficientsError::UnresolvedParameter`] for an id that is neither a
     /// parameter `resolved` holds, a capacity, a data atom nor a selector,
     /// [`ResolvedGenericCoefficientsError::ScenarioCoefficient`] for a coefficient reading
@@ -449,6 +508,7 @@ impl ResolvedGenericCoefficients {
         let leaves = Leaves {
             parameters: resolved,
             capacities: capacities.collect::<Result<_, ResolvedGenericCoefficientsError>>()?,
+            fixed_loads: fixed_load_cells(layer, &sources.loads, &grid)?,
             block_offsets: &block_offsets,
             layer,
         };
@@ -860,13 +920,60 @@ fn resolve_constraint(
     })
 }
 
+/// The center of each load outside the noise members that `layer` reads as a `load_value`, at
+/// every cell of `grid`, ascending by data-atom id: a named block repeats its center over the
+/// blocks of the stage.
+fn fixed_load_cells(
+    layer: &ScenarioLayer,
+    loads: &LoadBuses<'_>,
+    grid: &StudyGrid<'_>,
+) -> Result<Vec<(EntityId, Vec<f64>)>, ResolvedGenericCoefficientsError> {
+    debug_assert!(
+        loads.loads.is_sorted_by(|a, b| a.id < b.id) && loads.load_members.is_sorted(),
+        "the loads and the noise members are binary-searched"
+    );
+    let mut fixed_loads = Vec::new();
+    for (id, atom) in &layer.data_atoms {
+        let &DataAtom::LoadValue { load_id, block_id } = atom else {
+            continue;
+        };
+        if loads.load_members.binary_search(&load_id).is_ok() {
+            continue;
+        }
+        let load_idx = loads
+            .loads
+            .binary_search_by_key(&load_id, |load| load.id)
+            .map_err(|_| ResolvedGenericCoefficientsError::UnknownLoad { load_id })?;
+        let center = |stage_idx, block| loads.load_centers.center(load_idx, stage_idx, block);
+        let mut values = Vec::with_capacity(grid.n_cells);
+        let stages = grid.stage_ids.iter().zip(grid.block_counts);
+        for (stage_idx, (stage_id, &n_blocks)) in stages.enumerate() {
+            match block_id {
+                None => values.extend((0..n_blocks).map(|block| center(stage_idx, block))),
+                Some(block) if block < n_blocks => {
+                    values.resize(values.len() + n_blocks, center(stage_idx, block));
+                }
+                Some(block) => {
+                    return Err(ResolvedGenericCoefficientsError::LoadValueBlockOutOfRange {
+                        load_id,
+                        block,
+                        stage_id: stage_id.0,
+                    });
+                }
+            }
+        }
+        fixed_loads.push((*id, values));
+    }
+    Ok(fixed_loads)
+}
+
 /// What a solve reads for `resolved`, the resolved `constraints` whose layer entries are
 /// `entries`: the conditions of the constraints in system order, a constraint's gate its
 /// position there, and, for only what the per-solve remainders and shifts, the conditions and
-/// the selectors they read reach, the selectors, the load values and the buses they read with
-/// where a solve finds each load, and the value per cell of each parameter and capacity, every
-/// capacity a constraint's bounds or shift read included. Sets each constraint's
-/// `per_solve_block_varying`.
+/// the selectors they read reach, the selectors, the load values, and the buses and noise
+/// members they read with where a solve finds each load, and the value per cell of each
+/// parameter, capacity and load outside the noise members, every capacity a constraint's bounds
+/// or shift read included. Sets each constraint's `per_solve_block_varying`.
 fn per_solve_tables(
     constraints: &[GenericConstraint],
     entries: &[Option<&ConstraintScenario>],
@@ -878,6 +985,8 @@ fn per_solve_tables(
     let layer = leaves.layer;
     let mut selectors: BTreeMap<EntityId, &ConditionalScalar> = BTreeMap::new();
     let mut atoms: BTreeMap<EntityId, (EntityId, Option<usize>)> = BTreeMap::new();
+    let mut member_atoms: BTreeMap<EntityId, (EntityId, Option<usize>)> = BTreeMap::new();
+    let mut members = BTreeMap::new();
     let mut bus_readers = BTreeMap::new();
     let mut setup_ids = BTreeSet::new();
     let mut conditions = Vec::new();
@@ -913,6 +1022,13 @@ fn per_solve_tables(
                     bus_readers.entry(bus_id).or_insert(constraint_idx);
                     check_load_block(reader, block_id, grid)?;
                     atoms.insert(id, (bus_id, block_id));
+                } else if let Some(&DataAtom::LoadValue { load_id, block_id }) =
+                    find(&layer.data_atoms, id)
+                    && let Ok(member) = loads.load_members.binary_search(&load_id)
+                {
+                    check_load_block(reader, block_id, grid)?;
+                    members.insert(load_id, member);
+                    member_atoms.insert(id, (load_id, block_id));
                 } else {
                     return Err(ResolvedGenericCoefficientsError::UnresolvedParameter {
                         constraint_id: reader.id.0,
@@ -942,13 +1058,28 @@ fn per_solve_tables(
                 .ok_or_else(|| unknown_load_bus(&constraints[reader], bus))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let load_atoms = atoms
+    let member_loads = members
+        .into_iter()
+        .map(|(load, member)| (load, LoadSource::Member { member }))
+        .collect::<Vec<_>>();
+    let mut load_atoms = atoms
         .into_iter()
         .map(|(id, (bus, block))| {
             let slot = load_buses.partition_point(|&(load_bus, _)| load_bus < bus);
-            (id, BusLoadRead { slot, block })
+            (id, LoadRead { slot, block })
         })
-        .collect();
+        .chain(member_atoms.into_iter().map(|(id, (load, block))| {
+            let position = member_loads.partition_point(|&(member, _)| member < load);
+            (
+                id,
+                LoadRead {
+                    slot: load_buses.len() + position,
+                    block,
+                },
+            )
+        }))
+        .collect::<Vec<_>>();
+    load_atoms.sort_by_key(|&(id, _)| id);
     let mut selector_varies: BTreeMap<EntityId, bool> = BTreeMap::new();
     for (&id, selector) in &selectors {
         programs.clear();
@@ -984,6 +1115,7 @@ fn per_solve_tables(
             .collect(),
         block_offsets: Vec::new(),
         load_buses,
+        member_loads,
         load_atoms,
         conditions,
         selectors: selectors
@@ -1091,16 +1223,21 @@ fn non_finite(
 #[cfg(test)]
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
-    use novomodelo_core::test_support::{HydroSpec, make_hydro};
+    use novomodelo_core::scenario::{LoadModel, LoadSeriesRow, SamplingScheme};
+    use novomodelo_core::test_support::{
+        HydroSpec, LoadSpec, StageSpec, make_hydro, make_load, make_stage,
+    };
     use novomodelo_core::{
-        ConstraintExpression, EntityId, GenericConstraint, Hydro, HydroUnitGroupBoundsCountsSpec,
-        LinearTerm, ResolvedHydroUnitGroupBounds, ScalarExpr, StageId, VariableRef,
+        Block, ConstraintExpression, EntityId, GenericConstraint, Hydro,
+        HydroUnitGroupBoundsCountsSpec, LinearTerm, ResolvedHydroUnitGroupBounds,
+        ResolvedLoadFactors, ScalarExpr, StageId, System, SystemBuilder, VariableRef,
     };
     use novomodelo_io::constraints::scenario::{
         AvailabilityAtom, CompareOp, ConditionalScalar, DataAtom, ResolvedCondition,
     };
     use novomodelo_io::constraints::{ConstraintScenario, ScenarioLayer};
     use novomodelo_io::{AvailabilityError, resolve_hydro_availability};
+    use novomodelo_stochastic::effective_load_moments;
 
     use super::{
         BoundSide, LoadBuses, LoadSource, NonFiniteRowBound, ResolvedGenericCoefficients,
@@ -1109,6 +1246,7 @@ mod tests {
     };
     use crate::lp::builder::{GenericConstraintRowEntry, PerSolveRow};
     use crate::policy::resolved_parameters::ResolvedParameters;
+    use crate::test_support::builders::{self, BusSpec};
 
     fn hydro_storage(id: i32) -> VariableRef {
         VariableRef::HydroStorage {
@@ -1762,6 +1900,7 @@ mod tests {
             buses_with_load: &BUS_1,
             patched_buses: &BUS_1,
             bus_ids: &BUS_1,
+            ..LoadBuses::default()
         }
     }
 
@@ -1811,6 +1950,7 @@ mod tests {
     ) -> Vec<(f64, f64, bool)> {
         let loads = StageLoads {
             patched,
+            members: &[],
             deterministic: &[],
             n_blks: patched.len(),
         };
@@ -1852,6 +1992,7 @@ mod tests {
         let entries = probe_entries();
         let loads = StageLoads {
             patched: &[120.0],
+            members: &[],
             deterministic: &[],
             n_blks: 1,
         };
@@ -2136,6 +2277,7 @@ mod tests {
             buses_with_load: &buses_with_load,
             patched_buses: &BUS_1,
             bus_ids: &BUS_1,
+            ..LoadBuses::default()
         };
         let reject = |atom: DataAtom| {
             let layer = ScenarioLayer {
@@ -2189,6 +2331,423 @@ mod tests {
             "generic constraint 600 'first' reads the load at block 1, which stage 4 does not \
              have"
         );
+    }
+
+    const NOISE_MEMBERS: [EntityId; 1] = [EntityId(6)];
+
+    /// Bus 1 serves load 5, a series of 100 MW at stage 3 and 120 MW at stage 4; load 6, a model of
+    /// mean 50 MW and deviation 5 MW, the noise member; and load 7, a model of mean 40 MW at stage 3
+    /// and -45 MW at stage 4 and no deviation. Stage 3 has two blocks and stage 4 three. Block
+    /// factors: load 5 is 0.5 at (stage 3, block 1) and 1.25 at (stage 4, block 2), load 7 is 0.75
+    /// at (stage 4, block 1).
+    fn load_system() -> System {
+        let load = |id| {
+            make_load(LoadSpec {
+                id,
+                name: format!("L{id}"),
+                bus_id: 1,
+            })
+        };
+        let stage = |index, id, n_blocks| {
+            make_stage(StageSpec {
+                id,
+                index: Some(index),
+                blocks: (0..n_blocks)
+                    .map(|index| Block {
+                        index,
+                        name: format!("B{index}"),
+                        duration_hours: 100.0,
+                    })
+                    .collect(),
+                ..StageSpec::default()
+            })
+        };
+        let series = |load_id, stage_id, value_mw| LoadSeriesRow {
+            load_id: EntityId(load_id),
+            stage_id,
+            value_mw,
+        };
+        let model = |load_id, stage_id, mean_mw, std_mw| LoadModel {
+            load_id: EntityId(load_id),
+            stage_id,
+            mean_mw,
+            std_mw,
+        };
+        let mut factors = ResolvedLoadFactors::new(3, 2, 3);
+        factors.set(0, 0, 1, 0.5);
+        factors.set(0, 1, 2, 1.25);
+        factors.set(2, 1, 1, 0.75);
+        SystemBuilder::new()
+            .buses(vec![builders::make_bus(EntityId(1), BusSpec::default())])
+            .loads(vec![load(5), load(6), load(7)])
+            .stages(vec![stage(0, 3, 2), stage(1, 4, 3)])
+            .resolved_load_factors(factors)
+            .load_series(vec![series(5, 3, 100.0), series(5, 4, 120.0)])
+            .load_models(vec![
+                model(6, 3, 50.0, 5.0),
+                model(6, 4, 55.0, 5.0),
+                model(7, 3, 40.0, 0.0),
+                model(7, 4, -45.0, 0.0),
+            ])
+            .build()
+            .expect("valid fixture system")
+    }
+
+    fn load_value(load_id: i32, block_id: Option<usize>) -> DataAtom {
+        DataAtom::LoadValue {
+            load_id: EntityId(load_id),
+            block_id,
+        }
+    }
+
+    /// The owner of `constraints` over [`load_system`], whose noise member is load 6 and whose
+    /// stages 3 and 4 have two and three blocks.
+    fn build_over_loads(
+        constraints: &[GenericConstraint],
+        layer: &ScenarioLayer,
+        system: &System,
+    ) -> Result<ResolvedGenericCoefficients, ResolvedGenericCoefficientsError> {
+        build_over_members(constraints, layer, system, &NOISE_MEMBERS)
+    }
+
+    const TWO_MEMBERS: [EntityId; 2] = [EntityId(6), EntityId(7)];
+
+    /// [`build_over_loads`] with `members` the noise members.
+    fn build_over_members(
+        constraints: &[GenericConstraint],
+        layer: &ScenarioLayer,
+        system: &System,
+        members: &[EntityId],
+    ) -> Result<ResolvedGenericCoefficients, ResolvedGenericCoefficientsError> {
+        let centers = effective_load_moments(system, SamplingScheme::InSample);
+        build_with_loads(
+            constraints,
+            layer,
+            &table(vec![], &[]),
+            &[2, 3],
+            LoadBuses {
+                buses_with_load: &BUS_1,
+                patched_buses: &BUS_1,
+                bus_ids: &BUS_1,
+                loads: system.loads(),
+                load_members: members,
+                load_centers: &centers,
+            },
+        )
+    }
+
+    fn load_value_layer(atoms: Vec<(i32, DataAtom)>) -> ScenarioLayer {
+        ScenarioLayer {
+            data_atoms: atoms
+                .into_iter()
+                .map(|(id, atom)| (EntityId(id), atom))
+                .collect(),
+            ..ScenarioLayer::default()
+        }
+    }
+
+    /// derived: 910 is load 5 at the row's block, 911 its center at block 1 and 912 load 7 at the
+    /// row's block; load 5 is a series and load 7 a model without deviation, so neither is a noise
+    /// member.
+    #[test]
+    fn a_load_value_of_a_deterministic_load_reads_its_center() {
+        let system = load_system();
+        let layer = load_value_layer(vec![
+            (910, load_value(5, None)),
+            (911, load_value(5, Some(1))),
+            (912, load_value(7, None)),
+        ]);
+        let mut c = constraint(vec![term(param(912), hydro_storage(1))]);
+        c.bound_lower = Some(param(911));
+        c.bound_upper = Some(param(910));
+        let rgc = build_over_loads(&[c], &layer, &system).unwrap();
+        let centers = effective_load_moments(&system, SamplingScheme::InSample);
+        assert_eq!(centers.center(0, 0, 1), 50.0);
+        assert_eq!(centers.center(0, 1, 2), 150.0);
+        assert_eq!(centers.center(2, 1, 1), -33.75);
+
+        for (stage, n_blocks) in [2, 3].into_iter().enumerate() {
+            for block in 0..n_blocks {
+                let endpoints = rgc.endpoints(0, stage, block, None, None);
+                assert!(!endpoints.per_solve);
+                assert_eq!(
+                    endpoints.upper.map(f64::to_bits),
+                    Some(centers.center(0, stage, block).to_bits())
+                );
+                assert_eq!(
+                    endpoints.lower.map(f64::to_bits),
+                    Some(centers.center(0, stage, 1).to_bits())
+                );
+                assert_eq!(
+                    rgc.term_value(0, 0, stage, block).to_bits(),
+                    centers.center(2, stage, block).to_bits()
+                );
+            }
+        }
+    }
+
+    /// derived: constraint 500 reads load 5 and constraint 501 the load of bus 1, which holds
+    /// loads 5, 6 and 7; a solve patches bus 1 with its summed load, 190 here, and the 100 MW of
+    /// load 5 at stage 3 is no part of the row that reads load 5 alone.
+    #[test]
+    fn a_load_value_of_a_series_load_on_a_mixed_bus_reads_the_load_not_the_bus_sum() {
+        let system = load_system();
+        let layer = load_value_layer(vec![
+            (
+                LOAD,
+                DataAtom::BusLoadValue {
+                    bus_id: EntityId(1),
+                    block_id: None,
+                },
+            ),
+            (941, load_value(5, None)),
+        ]);
+        let mut series_load = probe();
+        series_load.bound_upper = Some(param(941));
+        let mut bus_load = probe_as(501);
+        bus_load.bound_upper = Some(param(LOAD));
+        let rgc = build_over_loads(&[series_load, bus_load], &layer, &system).unwrap();
+
+        assert_eq!(rgc.endpoints(0, 0, 0, None, None), fixed(None, Some(100.0)));
+        assert!(rgc.endpoints(1, 0, 0, None, None).per_solve);
+        let tables = rgc.per_solve_tables();
+        let mut scratch = RowBoundScratch::new(tables, 1);
+        let loads = StageLoads {
+            patched: &[190.0],
+            members: &[],
+            deterministic: &[],
+            n_blks: 1,
+        };
+        rgc.evaluate_bounds(
+            0,
+            &[per_solve_row((None, None))],
+            &[row_entry(1, 501, 0)],
+            &loads,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(scratch.upper()[0], 190.0);
+    }
+
+    /// derived: 9 is no load of the system, and 1 is its bus.
+    #[test]
+    fn a_load_value_of_an_undeclared_load_is_rejected() {
+        for load_id in [9, 1] {
+            let layer = load_value_layer(vec![(910, load_value(load_id, None))]);
+            let mut c = probe();
+            c.bound_upper = Some(param(910));
+            let err = build_over_loads(&[c], &layer, &load_system()).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ResolvedGenericCoefficientsError::UnknownLoad { load_id: EntityId(id) }
+                        if id == load_id
+                ),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!("a generic constraint reads load {load_id}, which is not declared")
+            );
+        }
+    }
+
+    /// derived: stage 3 has two blocks and stage 4 three, so the table holds three blocks per
+    /// stage: block 2 is one the first stage lacks that the table still indexes, block 3 is the
+    /// first past the table's blocks, where it holds the next stage's cell, and block 100 is past
+    /// the whole table.
+    #[test]
+    fn a_load_value_at_a_block_a_stage_lacks_is_rejected() {
+        let system = load_system();
+        for block in [2, 3, 100] {
+            let layer = load_value_layer(vec![(910, load_value(5, Some(block)))]);
+            let mut c = probe();
+            c.bound_upper = Some(param(910));
+            let err = build_over_loads(&[c], &layer, &system).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ResolvedGenericCoefficientsError::LoadValueBlockOutOfRange {
+                        load_id: EntityId(5),
+                        stage_id: 3,
+                        block: b,
+                    } if b == block
+                ),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!("the value of load 5 reads block {block}, which stage 3 does not have")
+            );
+        }
+    }
+
+    /// derived: loads 6 and 7 are the members, so load 7 is member 1; `members` holds the three
+    /// blocks of stage 4 for load 6 and then for load 7, every cell distinct. Atom 921 reads bus
+    /// 1 between the member atoms, so the member slots follow the bus slot and not the atom ids.
+    #[test]
+    fn a_load_value_of_a_noise_member_reads_its_realized_load() {
+        let system = load_system();
+        let layer = load_value_layer(vec![
+            (920, load_value(6, None)),
+            (
+                921,
+                DataAtom::BusLoadValue {
+                    bus_id: EntityId(1),
+                    block_id: None,
+                },
+            ),
+            (922, load_value(7, None)),
+            (923, load_value(7, Some(1))),
+            (924, load_value(6, Some(0))),
+        ]);
+        let constraints: Vec<_> = (0..5)
+            .map(|i| {
+                let mut c = probe_as(500 + i);
+                c.bound_upper = Some(param(920 + i));
+                c
+            })
+            .collect();
+        let rgc = build_over_members(&constraints, &layer, &system, &TWO_MEMBERS).unwrap();
+        let members = [61.5, 62.5, 63.5, 71.25, 72.25, 73.25];
+        let patched = [190.0, 191.0, 192.0];
+        let (entries, rows) = rows_of(&constraints, 3);
+        let loads = StageLoads {
+            patched: &patched,
+            members: &members,
+            deterministic: &[],
+            n_blks: 3,
+        };
+        let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
+        let reserved = scratch.footprint();
+
+        rgc.evaluate_bounds(1, &rows, &entries, &loads, &mut scratch)
+            .unwrap();
+
+        assert_eq!(scratch.footprint(), reserved);
+        let expected = |atom: usize, blk: usize| match atom {
+            0 => members[blk],
+            1 => patched[blk],
+            2 => members[3 + blk],
+            3 => members[3 + 1],
+            _ => members[0],
+        };
+        for atom in 0..5 {
+            for blk in 0..3 {
+                assert_eq!(
+                    scratch.upper()[atom * 3 + blk].to_bits(),
+                    expected(atom, blk).to_bits(),
+                    "atom {atom} at block {blk}"
+                );
+            }
+        }
+    }
+
+    /// derived: bus 1 holds series load 5, member 6 and model 7; at stage 3 the centers of loads 5
+    /// and 7 are 100 and 50 MW at the two blocks and 40 MW, so member 6 realized at 52 and 48 MW
+    /// sums to 192 and 138 MW on the bus, and the member's value is no part of that sum's read.
+    #[test]
+    fn a_load_value_of_a_member_on_a_mixed_bus_differs_from_the_bus_load_value() {
+        let system = load_system();
+        let layer = load_value_layer(vec![
+            (
+                LOAD,
+                DataAtom::BusLoadValue {
+                    bus_id: EntityId(1),
+                    block_id: None,
+                },
+            ),
+            (941, load_value(6, None)),
+        ]);
+        let mut bus = probe_as(500);
+        bus.bound_upper = Some(param(LOAD));
+        let mut member = probe_as(501);
+        member.bound_upper = Some(param(941));
+        let constraints = [bus, member];
+        let rgc = build_over_loads(&constraints, &layer, &system).unwrap();
+        let (entries, rows) = rows_of(&constraints, 2);
+        let loads = StageLoads {
+            patched: &[192.0, 138.0],
+            members: &[52.0, 48.0],
+            deterministic: &[],
+            n_blks: 2,
+        };
+        let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
+
+        rgc.evaluate_bounds(0, &rows, &entries, &loads, &mut scratch)
+            .unwrap();
+
+        for (blk, (bus_sum, member_load)) in [(192.0_f64, 52.0_f64), (138.0, 48.0)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(scratch.upper()[blk].to_bits(), bus_sum.to_bits());
+            assert_eq!(scratch.upper()[2 + blk].to_bits(), member_load.to_bits());
+        }
+    }
+
+    /// derived: stage 3 has two blocks, so block 2 is the first a member's read lacks, block 3 the
+    /// first past the table's blocks and block 100 is past the whole table.
+    #[test]
+    fn a_load_value_of_a_member_at_a_block_the_stage_lacks_is_rejected() {
+        let system = load_system();
+        for block in [2, 3, 100] {
+            let layer = load_value_layer(vec![(910, load_value(6, Some(block)))]);
+            let mut c = probe();
+            c.bound_upper = Some(param(910));
+            let err = build_over_loads(&[c], &layer, &system).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ResolvedGenericCoefficientsError::LoadBlockOutOfRange {
+                        constraint_id: 500,
+                        block: b,
+                        stage_id: 3,
+                        ..
+                    } if b == block
+                ),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "generic constraint 500 'probe' reads the load at block {block}, which stage \
+                     3 does not have"
+                )
+            );
+        }
+    }
+
+    /// derived: the row reads load 5 at the block of its own, or at block 1 that both stages have;
+    /// the per-solve row also reads the load of bus 1 at block 0, which does not vary by block.
+    #[test]
+    fn a_load_value_varies_by_block_only_without_a_named_block() {
+        let system = load_system();
+        let varies = |block_id| {
+            let layer = load_value_layer(vec![
+                (
+                    LOAD,
+                    DataAtom::BusLoadValue {
+                        bus_id: EntityId(1),
+                        block_id: Some(0),
+                    },
+                ),
+                (941, load_value(5, block_id)),
+            ]);
+            let build = |bound: ScalarExpr| {
+                let mut c = probe();
+                c.bound_upper = Some(bound);
+                build_over_loads(&[c], &layer, &system).unwrap()
+            };
+            let fixed = build(param(941));
+            let per_solve = build(param(LOAD) + param(941));
+            assert!(!fixed.endpoints(0, 0, 0, None, None).per_solve);
+            assert!(per_solve.endpoints(0, 0, 0, None, None).per_solve);
+            (fixed.is_block_varying(0), per_solve.is_block_varying(0))
+        };
+
+        assert_eq!(varies(None), (true, true));
+        assert_eq!(varies(Some(1)), (false, false));
     }
 
     /// derived: a present side is evaluated per solve when its remainder or the shift reads the
@@ -2302,6 +2861,7 @@ mod tests {
             buses_with_load: &BUSES_2_AND_3,
             patched_buses: &BUS_2,
             bus_ids: &BUSES_2_AND_3,
+            ..LoadBuses::default()
         }
     }
 
@@ -2384,6 +2944,7 @@ mod tests {
                 buses_with_load: &BUSES_2_AND_3,
                 patched_buses: &BUSES_3_AND_2,
                 bus_ids: &BUSES_2_AND_3,
+                ..LoadBuses::default()
             },
         )
         .unwrap();
@@ -2396,6 +2957,7 @@ mod tests {
         let mut scratch = RowBoundScratch::new(tables, 1);
         let loads = StageLoads {
             patched: &[55.0, 77.0],
+            members: &[],
             deterministic: &[],
             n_blks: 1,
         };
@@ -2434,6 +2996,7 @@ mod tests {
         let (entries, rows) = rows_of(&constraints, 2);
         let loads = StageLoads {
             patched: &[80.0, 90.0],
+            members: &[],
             deterministic: &[0.0, 0.0, 40.0, 50.0],
             n_blks: 2,
         };
@@ -2474,6 +3037,7 @@ mod tests {
         for (patched, upper) in [([80.0, 90.0], [55.0, 48.0]), ([20.0, 30.0], [85.0, 78.0])] {
             let loads = StageLoads {
                 patched: &patched,
+                members: &[],
                 deterministic: &[],
                 n_blks: 2,
             };
@@ -2520,6 +3084,7 @@ mod tests {
         let (entries, rows) = rows_of(&constraints, 2);
         let loads = StageLoads {
             patched: &[50.0, 70.0],
+            members: &[],
             deterministic: &[0.0, 0.0, 30.0, 50.0],
             n_blks: 2,
         };
@@ -2548,6 +3113,7 @@ mod tests {
     ) -> Vec<(f64, f64, bool)> {
         let loads = StageLoads {
             patched: &[bus_2],
+            members: &[],
             deterministic: &[0.0, bus_3],
             n_blks: 1,
         };
@@ -2639,6 +3205,7 @@ mod tests {
             let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
             let loads = StageLoads {
                 patched: &[bus_2],
+                members: &[],
                 deterministic: &[0.0, 30.0],
                 n_blks: 1,
             };
@@ -2795,6 +3362,7 @@ mod tests {
             let (entries, rows) = rows_of(constraints, 2);
             let loads = StageLoads {
                 patched: &[50.0, 70.0],
+                members: &[],
                 deterministic: &[0.0, 0.0, 30.0, 50.0],
                 n_blks: 2,
             };

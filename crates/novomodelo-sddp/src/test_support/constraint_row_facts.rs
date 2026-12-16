@@ -354,6 +354,7 @@ fn stage_facts(
                     entries,
                     &StageLoads {
                         patched,
+                        members: &[],
                         deterministic: &stage_data.stage_templates.deterministic_loads_per_stage
                             [stage_idx],
                         n_blks,

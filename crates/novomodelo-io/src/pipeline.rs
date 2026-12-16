@@ -67,7 +67,14 @@ pub(crate) fn run_pipeline_with_artifacts(
     // `build_resolved_parameters` consumes downstream.
     let study_stages: Vec<_> = data.stages.stages.iter().filter(|s| s.id >= 0).collect();
     let n_stages = study_stages.len();
-    validate_scalar_parameters(&data.scalar_parameters, &data.hydros, n_stages, &mut ctx);
+    validate_scalar_parameters(
+        &data.scalar_parameters,
+        &data.hydros,
+        &data.loads,
+        &data.buses,
+        n_stages,
+        &mut ctx,
+    );
 
     let report = generate_report(&ctx);
     ctx.into_result()?;

@@ -313,6 +313,7 @@ impl StageSolvePrep {
         let geometry = &ctx.geometry_per_stage[stage.0];
         let loads = StageLoads {
             patched: &scratch.bus_load_rhs_buf,
+            members: &scratch.load_rhs_buf,
             deterministic: &ctx.deterministic_loads[stage.0],
             n_blks: geometry.n_blks,
         };

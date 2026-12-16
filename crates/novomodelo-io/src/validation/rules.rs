@@ -329,13 +329,13 @@ declare_rules! {
         "A generic constraint with a stage-volume term also has a term that is not a block-free stage amount";
     SEMANTIC_GENERIC_STAGE_VOLUME_PER_BLOCK_PARAMETER = "semantic.5a.57",
         Semantic, BusinessRuleViolation, Error,
-        "A generic constraint with a stage-volume term reads a per_stage_block parameter in a coefficient or bound";
+        "A generic constraint with a stage-volume term reads a per_stage_block or load computed parameter in a coefficient or bound";
     SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_BOUND_ROW = "semantic.5a.58",
         Semantic, BusinessRuleViolation, Error,
         "A generic_constraint_bounds.parquet row gives a block_id to a constraint with a stage-volume term";
     SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_DATA_READ = "semantic.5a.72",
         Semantic, BusinessRuleViolation, Error,
-        "A generic constraint with a stage-volume term reads hydro_availability, or a bus_load_value without a block";
+        "A generic constraint with a stage-volume term reads hydro_availability, or a bus_load_value or load_value without a block";
     POST_STUDY_FILE_MISSING = "semantic.5a.59",
         Semantic, ModelQuality, Warning,
         "A deck declaring a travel-time arc has no post_study_stages.json";
@@ -588,6 +588,12 @@ declare_rules! {
     SCALAR_PARAMETER_DUPLICATE = "scalar_parameters.C",
         ScalarParameters, SchemaViolation, Error,
         "Two scalar parameters share an id or a name";
+    SCALAR_PARAMETER_UNDECLARED_LOAD = "scalar_parameters.D",
+        ScalarParameters, InvalidReference, Error,
+        "A computed scalar parameter references a load that is not declared";
+    SCALAR_PARAMETER_UNDECLARED_BUS = "scalar_parameters.E",
+        ScalarParameters, InvalidReference, Error,
+        "A computed scalar parameter references a bus that is not declared";
 }
 
 #[cfg(test)]
