@@ -150,6 +150,10 @@ fn all_constant_no_config_returns_default_constant_provenance() {
 fn fpha_entity_without_config_entry_returns_validation_error() {
     let hydro = make_hydro(0, HydroGenerationModel::Fpha);
     let err = determine_source(&hydro, None).expect_err("should fail");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) has generation_model: "fpha" in hydros.json but no entry in hydro_production_models.json. Add an entry with source: "precomputed" to specify the hyperplane source."#
+    );
     assert!(
         matches!(err, SddpError::Validation(ref msg) if
                 msg.contains("fpha") || msg.contains("no entry") || msg.contains("hydro_production_models")),
@@ -226,6 +230,10 @@ fn computed_source_missing_geometry_returns_validation_error() {
 
     let err = validate_computed_prerequisites(&hydro, &empty_geometry_map)
         .expect_err("should fail when geometry rows are absent");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) has source: "computed" but is missing geometry data. Computed FPHA fitting requires tailrace, hydraulic_losses, efficiency, and geometry data."#
+    );
     let msg = err.to_string();
     assert!(
         msg.contains("geometry"),
@@ -288,6 +296,10 @@ fn validation_rejects_gamma_v_negative() {
     row.gamma_v = -0.1;
 
     let err = validate_hyperplane_row(&hydro, &stage, &row).expect_err("should fail");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) plane 0 stage 0: gamma_v must be >= 0 (higher storage must not decrease generation; zero is valid for constant-head plants), got gamma_v = -0.1"#
+    );
     let msg = err.to_string();
     assert!(
         msg.contains("gamma_v"),
@@ -316,6 +328,10 @@ fn validation_rejects_gamma_s_positive() {
     row.gamma_s = 0.01;
 
     let err = validate_hyperplane_row(&hydro, &stage, &row).expect_err("should fail");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) plane 0 stage 0: gamma_s must be <= 0 (spillage reduces generation), got gamma_s = 0.01"#
+    );
     let msg = err.to_string();
     assert!(
         msg.contains("gamma_s"),
@@ -335,7 +351,10 @@ fn validation_rejects_gamma_q_negative() {
         let err = validate_hyperplane_row(&hydro, &stage, &row).expect_err("should fail");
         let msg = err.to_string();
         assert!(
-            msg.contains("gamma_q must be >= 0"),
+            msg.starts_with(
+                "configuration validation error: Hydro \"Hydro0\" (id=0) plane 0 stage 0: gamma_q \
+                 must be >= 0 (more turbined flow must not decrease generation), got gamma_q = -"
+            ),
             "gamma_q = {gamma_q}: error must say gamma_q must be >= 0, got: {msg}"
         );
     }
@@ -382,6 +401,10 @@ fn validation_rejects_kappa_above_one() {
     row.kappa = 1.5;
 
     let err = validate_hyperplane_row(&hydro, &stage, &row).expect_err("should fail");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) plane 0 stage 0: kappa must be in (0, 1] (correction factor range), got kappa = 1.5"#
+    );
     let msg = err.to_string();
     assert!(
         msg.contains("kappa"),
@@ -498,9 +521,10 @@ fn zero_hyperplanes_for_stage_returns_validation_error() {
     let err =
         build_fpha_model(&hydro, &stage, &map).expect_err("should fail with zero hyperplanes");
 
-    assert!(
-        matches!(err, SddpError::Validation(_)),
-        "expected Validation error, got {err:?}"
+    assert_eq!(
+        err.to_string(),
+        "configuration validation error: Hydro \"Hydro0\" (id=0) has zero hyperplane rows for \
+         stage 0."
     );
 }
 
@@ -536,6 +560,10 @@ fn precomputed_stage_needs_a_flow_dependent_plane() {
     }
 
     let err = build(vec![&cap]).expect_err("a stage with only flat planes must be refused");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) stage 0: no hyperplane has gamma_q > 0, so generation would not depend on turbined flow"#
+    );
     assert!(
         matches!(&err, SddpError::Validation(msg)
             if msg.contains("no hyperplane has gamma_q > 0") && msg.contains("stage 0")),
@@ -1198,6 +1226,10 @@ fn computed_source_missing_efficiency_returns_validation_error() {
 
     let err = validate_computed_prerequisites(&hydro, &geometry_map)
         .expect_err("should fail when efficiency is None");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "TestHydro" (id=0) has source: "computed" but is missing efficiency. Computed FPHA fitting requires tailrace, hydraulic_losses, efficiency, and geometry data."#
+    );
     let msg = err.to_string();
     assert!(
         msg.contains("efficiency"),
@@ -1221,6 +1253,10 @@ fn computed_source_missing_losses_returns_validation_error() {
 
     let err = validate_computed_prerequisites(&hydro, &geometry_map)
         .expect_err("should fail when hydraulic_losses is None");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) has source: "computed" but is missing hydraulic_losses. Computed FPHA fitting requires tailrace, hydraulic_losses, efficiency, and geometry data."#
+    );
     let msg = err.to_string();
     assert!(
         msg.contains("hydraulic_losses"),
@@ -1552,6 +1588,10 @@ fn coverage_gap_returns_validation_error() {
         &mut Vec::new(),
     )
     .expect_err("a coverage gap must error, not silently drop the stage");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Sobradinho0" (id=0) has source: "computed" but no FphaColumnLayout covers stage 2 in hydro_production_models.json"#
+    );
     assert!(
         matches!(err, SddpError::Validation(ref msg) if msg.contains("stage 2")),
         "expected Validation naming the uncovered stage, got {err:?}"
@@ -1779,7 +1819,7 @@ fn resolve_downstream_level_matches_independent_forebay_height() {
     // downstream plant, evaluated through a freshly-built ForebayTable.
     let v_ref = downstream.min_storage_hm3
         + fraction * (downstream.max_storage_hm3 - downstream.min_storage_hm3);
-    let table = ForebayTable::new(&geo_rows, &downstream.name).expect("forebay");
+    let table = ForebayTable::new(&geo_rows, downstream.label()).expect("forebay");
     let expected = table.height(v_ref);
 
     assert!(
@@ -1851,6 +1891,10 @@ fn resolve_downstream_level_reports_a_downstream_forebay_table_error() {
         &fractions,
     )
     .expect_err("a downstream table that failed to build is an error, not a missing level");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) cannot read its downstream forebay: Hydro "Hydro1" (id=1): height decreases at index 2: h[2]=388 < h[1]=392"#
+    );
 
     assert!(matches!(err, SddpError::Validation(_)), "got: {err:?}");
     let msg = err.to_string();
@@ -1886,7 +1930,7 @@ fn resolve_tailrace_source_absent_from_map_is_entity() {
         coefficient_4: 0.0,
     }];
     let families_map =
-        super::build_tailrace_families_map(&other_rows).expect("families map builds");
+        super::build_tailrace_families_map(&other_rows, &[]).expect("families map builds");
 
     let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
 
@@ -1975,7 +2019,7 @@ fn dedup_key_separates_distinct_downstream_levels() {
         },
     ];
     let families_map =
-        super::build_tailrace_families_map(&tailrace_rows).expect("families map builds");
+        super::build_tailrace_families_map(&tailrace_rows, &[]).expect("families map builds");
 
     let mut stage0 = make_stage(0);
     stage0.season_id = Some(0);
@@ -2115,7 +2159,7 @@ fn fit_computed_planes_per_stage_records_every_distinct_fit() {
         },
     ];
     let families_map =
-        super::build_tailrace_families_map(&tailrace_rows).expect("families map builds");
+        super::build_tailrace_families_map(&tailrace_rows, &[]).expect("families map builds");
 
     let mut stage0 = make_stage(0);
     stage0.season_id = Some(0);
@@ -2642,9 +2686,10 @@ fn zero_generation_capacity_fallback_warns_with_both_limits() {
     let warnings: Vec<&str> = log.lines().filter(|l| l.contains("WARN")).collect();
     assert_eq!(warnings.len(), 1, "{log}");
     assert!(
-        warnings[0].contains("no turbine capacity")
-            && warnings[0].contains(&declared_turbined)
-            && warnings[0].contains("max_generation_mw = 0"),
+        warnings[0].ends_with(&format!(
+            "Hydro \"Sobradinho0\" (id=0) requests FPHA but has no turbine capacity \
+             ({declared_turbined}, max_generation_mw = 0); modeling it with zero productivity"
+        )),
         "{log}"
     );
 }
@@ -2677,6 +2722,10 @@ fn computed_fpha_without_turbine_capacity_requires_its_prerequisites() {
 
     let err = super::resolve_production_models_from_artifacts(&system, &artifacts, false)
         .expect_err("a missing tailrace must still be rejected");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Sobradinho0" (id=0) has source: "computed" but is missing tailrace. Computed FPHA fitting requires tailrace, hydraulic_losses, efficiency, and geometry data."#
+    );
     assert!(err.to_string().contains("tailrace"), "got: {err}");
 }
 
@@ -2769,6 +2818,10 @@ fn precomputed_fpha_without_planes_is_exempt_only_for_zero_capacity() {
     assert!(with_capacity.has_turbine_capacity());
     let err = resolve_single_precomputed_hydro(with_capacity, Vec::new())
         .expect_err("a plant with turbine capacity still needs its hyperplane rows");
+    assert_eq!(
+        err.to_string(),
+        r#"configuration validation error: Hydro "Hydro0" (id=0) is configured as FPHA but has no hyperplane rows in fpha_hyperplanes.parquet for stage 0 (and no global all-stage rows)."#
+    );
     assert!(
         matches!(&err, SddpError::Validation(msg) if msg.contains("no hyperplane rows")),
         "got: {err}"
@@ -2858,4 +2911,43 @@ fn precomputed_round_trip_reproduces_the_capped_computed_fit() {
             assert_eq!(bits(g), bits(w), "stage {stage_idx} plane {k}");
         }
     }
+}
+
+#[test]
+fn computed_stage_without_its_fitted_planes_is_refused() {
+    let hydro = make_sobradinho_computed_hydro(0);
+
+    let err = super::resolve_stage_model(
+        &hydro,
+        &make_stage(0),
+        Some(&computed_fpha_config(0)),
+        ProductionModelSource::ComputedFromGeometry,
+        &HashMap::new(),
+        None,
+        None,
+    )
+    .expect_err("a computed stage cannot resolve without its fitted planes");
+
+    assert_eq!(
+        err.to_string(),
+        "configuration validation error: Hydro \"Sobradinho0\" (id=0) is ComputedFromGeometry but \
+         no cached planes were provided to resolve_stage_model"
+    );
+}
+
+#[test]
+fn poor_fit_warning_cites_the_plant_by_name_and_id() {
+    let deviation = FphaFitDeviation {
+        mean_abs_mw: 12.34,
+        max_abs_mw: 56.78,
+        mean_signed_mw: -1.0,
+        relative: 0.0512,
+    };
+
+    assert_eq!(
+        super::poor_fit_warning(EntityLabel::hydro("D'OESTE", EntityId(6)), 3, &deviation),
+        "FPHA fit for Hydro \"D'OESTE\" (id=6) (stage 3) deviates 5.1% from the exact production \
+         function (mean |Δ| 12.3 MW, max 56.8 MW); the convex-hull approximation is poor here — \
+         typically a strongly non-concave production surface that no single α correction can track"
+    );
 }

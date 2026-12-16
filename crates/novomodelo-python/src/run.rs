@@ -1232,7 +1232,7 @@ pub(crate) fn apply_training_policy_mode(
                 &format!("boundary reconciliation: {line}"),
             );
         }
-        for line in report.par_order_difference_lines() {
+        for line in report.par_order_difference_lines(system.hydros()) {
             log_diagnostic(DiagnosticLevel::Info, &line);
         }
     }

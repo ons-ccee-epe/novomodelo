@@ -32,6 +32,7 @@ you need.
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `entities`                        | Entity types: `Bus`, `Line`, `Hydro`, `Thermal`, `PumpingStation`, `NonControllableSource`, `EnergyContract`                          |
 | `entity_id`                       | `EntityId` newtype wrapper around `i32`                                                                                               |
+| `entity_label`                    | `EntityLabel`: how a message cites an entity by name and id, as in `Hydro "LAJES" (id=124)`                                           |
 | `error`                           | `ValidationError` enum returned by `SystemBuilder::build()`                                                                           |
 | `model::temporal`                 | Stages, blocks, seasons, and the policy graph                                                                                         |
 | `model::scenario`                 | PAR model parameters, load/NCS statistics, correlation model, sampling scheme, historical/external scenario row types                 |

@@ -752,12 +752,11 @@ pub(crate) fn warn_on_inert_plant_floor_overrides(
             if let Some(first_stage_id) = inert_stage_ids.next() {
                 let n_stages = 1 + inert_stage_ids.count();
                 tracing::warn!(
-                    "hydro {} ({}): hydro_bounds lowers {field} below the sum of its unit \
+                    "{}: hydro_bounds lowers {field} below the sum of its unit \
                      groups' {field} at {n_stages} stage(s), first at stage {first_stage_id}; \
                      the unit groups' minima still bind, so the override has no effect — lower \
                      them in hydro_unit_group_bounds instead",
-                    hydro.id,
-                    hydro.name,
+                    hydro.label(),
                     field = kind.field(),
                 );
             }

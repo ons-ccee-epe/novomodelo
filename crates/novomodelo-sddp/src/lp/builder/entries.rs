@@ -6444,8 +6444,12 @@ mod pumping_water_tests {
         let warnings: Vec<&str> = log.lines().filter(|l| l.contains("WARN")).collect();
         assert_eq!(warnings.len(), 1, "{log}");
         assert!(
-            warnings[0].contains("min_turbined_m3s")
-                && warnings[0].contains("1 stage(s), first at stage 0"),
+            warnings[0].ends_with(
+                "Hydro \"H20\" (id=20): hydro_bounds lowers min_turbined_m3s below the sum of its \
+                 unit groups' min_turbined_m3s at 1 stage(s), first at stage 0; the unit groups' \
+                 minima still bind, so the override has no effect — lower them in \
+                 hydro_unit_group_bounds instead"
+            ),
             "{log}"
         );
     }

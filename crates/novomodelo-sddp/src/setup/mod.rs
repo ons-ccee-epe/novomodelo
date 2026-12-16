@@ -104,8 +104,9 @@ use std::path::Path;
 
 use novomodelo_core::{
     AnticipatedConfig, EntityId, Hydro, HydroPastDefluence, ScalarParameter, Stage, StageId,
-    System, Thermal, deepest_uncovered_travel_time_arc,
+    System, Thermal, deepest_uncovered_travel_time_arc, hydro_label,
     scenario::{SamplingScheme, ScenarioSource},
+    thermal_label,
 };
 use novomodelo_io::StageIdResolver;
 use novomodelo_io::build_hydro_reference_volumes_resolved;
@@ -1112,7 +1113,7 @@ fn build_energy_conversion_and_resolved_parameters(
         &study_stage_ids,
         &stage_block_counts,
     )
-    .map_err(|e| SddpError::Validation(e.to_string()))?;
+    .map_err(|e| SddpError::Validation(e.naming_buses(system.buses()).to_string()))?;
 
     Ok((
         energy_conversion,
@@ -1303,10 +1304,10 @@ pub(crate) fn resolve_state_layout(
             "max_fanout > 1 must locate the fanning plant"
         );
         return Err(SddpError::Validation(format!(
-            "anticipated thermal {}: LeadTime fan-out (a coarse decision stage anchoring \
+            "anticipated {}: LeadTime fan-out (a coarse decision stage anchoring \
              several delivery stages) — per-delivery-stage fan-out simulation output is \
              not yet supported",
-            plant_id.unwrap_or(EntityId(-1))
+            thermal_label(system.thermals(), plant_id.unwrap_or(EntityId(-1)))
         )));
     }
 
@@ -1398,9 +1399,11 @@ pub(crate) fn resolve_state_and_topology(
         && let Some(arc) = deepest_uncovered_travel_time_arc(system.hydros(), water_stages)
     {
         return Err(SddpError::Validation(format!(
-            "hydro {} declares a travel time of {} h but the declared water_bucket_stages span \
+            "{} declares a travel time of {} h but the declared water_bucket_stages span \
              {} h; water_bucket_stages must cover the deepest travel time",
-            arc.hydro_id, arc.travel_time_hours, arc.declared_hours
+            hydro_label(system.hydros(), arc.hydro_id),
+            arc.travel_time_hours,
+            arc.declared_hours
         )));
     }
     let topology =
@@ -1673,11 +1676,10 @@ fn warn_on_sub_stage_lead(thermals: &[&Thermal], resolution: &AnticipatedResolut
     for (thermal, point) in thermals.iter().zip(&resolution.per_plant) {
         for stage in point.self_delivered_stages() {
             tracing::warn!(
-                "anticipated thermal {} ({}): stage {stage} resolves to a K=0 sub-stage \
+                "anticipated {}: stage {stage} resolves to a K=0 sub-stage \
                  lead (lead_stages == 0 at this stage); no anticipation binds and this \
                  plant's generation dispatches as ordinary, unconstrained thermal output",
-                thermal.id,
-                thermal.name,
+                thermal.label(),
             );
         }
     }
@@ -3958,9 +3960,10 @@ mod scalar_parameter_construction_tests {
             block_id: None,
         })
         .expect_err("the load of a bus without load must reject before any template builds");
-        assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains("reads the load of bus 99, which has no load")),
-            "expected the rejection naming the constraint and the bus, got: {err:?}"
+        assert_eq!(
+            err.to_string(),
+            "configuration validation error: generic constraint 500 'probe_constraint' reads the \
+             load of Bus (id=99), which has no load"
         );
     }
 

@@ -8183,7 +8183,7 @@ fn computed_fpha_planes_round_trip_without_a_zero_turbining_warning() {
     const ZERO_TURBINING_PREFIX: &str = "FPHA plane below zero at zero turbining:";
     /// derived: after the shift every plane is <= -10 MW at q = s = 0 for storage in
     /// [0, 200], so all 22 pairs fall below 0 at the window's v_min.
-    const SHIFTED_PAIRS: &str = "Hydro 0 -- 22 (stage, plane) pair(s) at stages 0-1";
+    const SHIFTED_PAIRS: &str = "Hydro \"H0\" (id=0) -- 22 (stage, plane) pair(s) at stages 0-1";
     const SHIFTED_STORAGE: &str = "storage 50 hm³)";
 
     let d07_dir = Path::new("../../examples/deterministic/d07-fpha-computed");

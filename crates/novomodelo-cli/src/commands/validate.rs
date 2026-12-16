@@ -153,15 +153,10 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
         case_dir.display()
     )];
     for entry in warnings {
-        let location = if let Some(entity) = &entry.entity {
-            format!("{} ({})", entry.file, entity)
-        } else {
-            entry.file.clone()
-        };
         lines.push(format!(
-            "{} {location}: {}",
+            "{} {}",
             style("warning:").yellow().bold(),
-            entry.message
+            entry.line()
         ));
     }
     lines
@@ -380,7 +375,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                     .to_string(),
             );
         }
-        for line in reconciliation.par_order_difference_lines() {
+        for line in reconciliation.par_order_difference_lines(system.hydros()) {
             let _ = stdout.write_line(&line);
         }
         for line in reconciliation.detail_lines() {

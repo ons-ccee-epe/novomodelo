@@ -131,6 +131,7 @@ pub(super) fn apply_training_policy(
                     reconciled.boundary_date,
                     &reconciled.checkpoint_path,
                     reconciled.cuts.report(),
+                    system.hydros(),
                 );
             }
             for line in reconciled.cuts.report().detail_lines() {

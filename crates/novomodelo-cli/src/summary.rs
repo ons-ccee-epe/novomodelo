@@ -9,6 +9,7 @@
 use chrono::NaiveDate;
 use console::Term;
 use novomodelo_comm::ExecutionTopology;
+use novomodelo_core::Hydro;
 use novomodelo_io::SetupTimings;
 
 use std::fmt::Display;
@@ -294,6 +295,7 @@ fn boundary_summary_lines(
     boundary_date: NaiveDate,
     path: &Path,
     report: &BoundaryReconciliationReport,
+    hydros: &[Hydro],
 ) -> Vec<String> {
     let mut lines = vec![
         console::style("Boundary policy").bold().to_string(),
@@ -312,22 +314,24 @@ fn boundary_summary_lines(
     }
     lines.extend(
         report
-            .par_order_difference_lines()
+            .par_order_difference_lines(hydros)
             .into_iter()
             .map(|line| format!("  {line}")),
     );
     lines
 }
 
-/// Print boundary-policy load summary to `out`.
+/// Print boundary-policy load summary to `out`. `hydros` are the study's plants, by which a
+/// PAR-order difference names its plant.
 pub fn print_boundary_summary(
     out: &Term,
     loaded: usize,
     boundary_date: NaiveDate,
     path: &Path,
     report: &BoundaryReconciliationReport,
+    hydros: &[Hydro],
 ) {
-    for line in boundary_summary_lines(loaded, boundary_date, path, report) {
+    for line in boundary_summary_lines(loaded, boundary_date, path, report, hydros) {
         let _ = out.write_line(&line);
     }
 }
@@ -2210,8 +2214,13 @@ mod tests {
     fn format_boundary_summary_reconciled_renders_house_style() {
         let report = make_reconciled_boundary_report();
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        );
         let s = lines.join("\n");
 
         assert!(
@@ -2239,8 +2248,13 @@ mod tests {
         let report = make_reconciled_boundary_report();
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
         assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
@@ -2262,6 +2276,7 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &without_drop,
+            &[],
         );
         assert!(
             lines.iter().all(|line| !line.contains("Dropped:")),
@@ -2283,8 +2298,13 @@ mod tests {
         };
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
         assert!(
@@ -2315,8 +2335,13 @@ mod tests {
         };
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        );
 
         assert_eq!(lines.len(), 4 + 1 + 1 + 2);
         assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
@@ -2328,11 +2353,11 @@ mod tests {
         );
         assert_eq!(
             lines[6],
-            "    hydro 1 season 0: source order 4, destination order 2"
+            "    Hydro (id=1) season 0: source order 4, destination order 2"
         );
         assert_eq!(
             lines[7],
-            "    hydro 3 season 1: source order 3, destination order 1"
+            "    Hydro (id=3) season 1: source order 3, destination order 1"
         );
     }
 
@@ -2340,8 +2365,14 @@ mod tests {
     fn format_boundary_summary_dimension_only_renders_notice() {
         let report = BoundaryReconciliationReport::default();
         let boundary_date = NaiveDate::from_ymd_opt(2030, 2, 1).unwrap();
-        let s = boundary_summary_lines(500, boundary_date, Path::new("/case/boundary"), &report)
-            .join("\n");
+        let s = boundary_summary_lines(
+            500,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        )
+        .join("\n");
 
         assert!(
             s.contains("Reconciliation: dimension-only load (entity manifest absent)"),
@@ -2359,10 +2390,17 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &report,
+            &[],
         );
 
-        let s = boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report)
-            .join("\n");
+        let s = boundary_summary_lines(
+            10_000,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        )
+        .join("\n");
         assert!(
             s.contains("2031-12-01"),
             "the rendered line must contain the ISO date: {s}"

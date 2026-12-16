@@ -759,7 +759,7 @@ ROWS = [
         mutate=_incomplete_bus_deficit_override_key,
         outcome="BracketedRefusal",
         kind="BusinessRuleViolation",
-        fragment="lists segment_index [0] but bus 0 has 2 deficit segment(s)",
+        fragment="lists segment_index [0] but the bus has 2 deficit segment(s)",
         error_class_name="ValidationError",
     ),
     _row(
@@ -1300,8 +1300,8 @@ def test_validate_and_run_report_identically(
 
 
 _BRACKETED_LINE = (
-    "[InvalidValue] system/hydros.json (Hydro 0): "
-    "Hydro 0: travel_time_hours must be finite and >= 0.0, got -1"
+    '[InvalidValue] system/hydros.json: Hydro "UHE1" (id=0): '
+    "travel_time_hours must be finite and >= 0.0, got -1"
 )
 _PLAIN_LINE = "V2.1: seasonless historical stages for hydro 3"
 _WARNING_LINE = "stored basis is stale"
@@ -1367,7 +1367,10 @@ _MISMATCHES = [
         "InvalidValue",
         "travel_time_hours must be finite",
         _invalid(f"constraint violation: {_BRACKETED_LINE}"),
-        ValueError("constraint violation: Hydro 0: travel_time_hours must be finite"),
+        ValueError(
+            'constraint violation: Hydro "UHE1" (id=0): '
+            "travel_time_hours must be finite"
+        ),
         "",
         ("run reported no line",),
         id="BracketedRefusal",

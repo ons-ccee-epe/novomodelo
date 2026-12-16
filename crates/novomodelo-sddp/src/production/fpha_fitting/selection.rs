@@ -1,5 +1,7 @@
 //! Coefficient-sign and `α_FPHA > 0` validation of the fitted plane set.
 
+use novomodelo_core::EntityLabel;
+
 use super::error::FphaFittingError;
 use super::hull_fit::RawPlane;
 
@@ -19,17 +21,17 @@ use super::hull_fit::RawPlane;
 pub(crate) fn validate_fitted_planes(
     planes: &[RawPlane],
     alpha: f64,
-    hydro_name: &str,
+    hydro: EntityLabel<'_>,
 ) -> Result<(), FphaFittingError> {
     if planes.is_empty() {
         return Err(FphaFittingError::NoHyperplanesProduced {
-            hydro_name: hydro_name.to_owned(),
+            hydro: hydro.to_string(),
         });
     }
 
     if alpha <= 0.0 {
         return Err(FphaFittingError::NonPositiveAlpha {
-            hydro_name: hydro_name.to_owned(),
+            hydro: hydro.to_string(),
             alpha,
         });
     }
@@ -37,7 +39,7 @@ pub(crate) fn validate_fitted_planes(
     for (idx, plane) in planes.iter().enumerate() {
         if plane.gamma_v < -1e-10 {
             return Err(FphaFittingError::InvalidCoefficient {
-                hydro_name: hydro_name.to_owned(),
+                hydro: hydro.to_string(),
                 plane_index: idx,
                 detail: format!(
                     "gamma_v={:.6e} must be >= 0 (more storage should increase production)",
@@ -47,7 +49,7 @@ pub(crate) fn validate_fitted_planes(
         }
         if plane.gamma_q < -1e-10 {
             return Err(FphaFittingError::InvalidCoefficient {
-                hydro_name: hydro_name.to_owned(),
+                hydro: hydro.to_string(),
                 plane_index: idx,
                 detail: format!(
                     "gamma_q={:.6e} must be >= 0 (turbined flow should produce power)",
@@ -57,7 +59,7 @@ pub(crate) fn validate_fitted_planes(
         }
         if plane.gamma_s > 1e-10 {
             return Err(FphaFittingError::InvalidCoefficient {
-                hydro_name: hydro_name.to_owned(),
+                hydro: hydro.to_string(),
                 plane_index: idx,
                 detail: format!(
                     "gamma_s={:.6e} must be <= 0 (spillage should not increase production)",

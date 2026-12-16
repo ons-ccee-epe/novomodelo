@@ -33,10 +33,9 @@ pub(super) fn check_override_key_completeness(data: &ParsedData, ctx: &mut Valid
             FILE,
             Some(key_entity(first)),
             format!(
-                "{} lists segment_index [{listed}] but bus {} has {n} deficit segment(s) \
+                "{} lists segment_index [{listed}] but the bus has {n} deficit segment(s) \
                  (valid range: 0..{n}, each exactly once)",
-                key_site(first),
-                first.bus_id.0
+                key_site(bus, first)
             ),
         );
     }
@@ -70,7 +69,7 @@ pub(super) fn check_override_curves(data: &ParsedData, ctx: &mut ValidationConte
             &rules::SEMANTIC_BUS_DEFICIT_OVERRIDE_CURVE_INVALID,
             FILE,
             Some(key_entity(first)),
-            format!("{}: {segment}{}", key_site(first), defect.message),
+            format!("{}: {segment}{}", key_site(bus, first), defect.message),
         );
     }
 }
@@ -99,13 +98,14 @@ fn key_entity(first: &BusDeficitOverrideRow) -> String {
     format!("bus_id={}, stage_id={}", first.bus_id.0, first.stage_id)
 }
 
-fn key_site(first: &BusDeficitOverrideRow) -> String {
+fn key_site(bus: &Bus, first: &BusDeficitOverrideRow) -> String {
     let block = first
         .block_id
         .map_or_else(|| "stage-wide".to_string(), |b| format!("block_id={b}"));
     format!(
-        "Bus {}: penalty_overrides_bus_deficit curve at stage_id={}, {block}",
-        first.bus_id.0, first.stage_id
+        "{}: penalty_overrides_bus_deficit curve at stage_id={}, {block}",
+        bus.label(),
+        first.stage_id
     )
 }
 
@@ -178,10 +178,9 @@ mod tests {
 
     #[test]
     fn missing_segment_index_is_refused() {
-        let findings = completeness_findings(&data(
-            vec![make_bus_with_segments(1, 2)],
-            key_rows(1, 0, None, &[0]),
-        ));
+        let mut bus = make_bus_with_segments(1, 2);
+        bus.name = "SUDESTE".to_string();
+        let findings = completeness_findings(&data(vec![bus], key_rows(1, 0, None, &[0])));
 
         assert_eq!(findings.len(), 1, "{findings:?}");
         let finding = &findings[0];
@@ -190,33 +189,35 @@ mod tests {
         assert_eq!(finding.entity.as_deref(), Some("bus_id=1, stage_id=0"));
         assert_eq!(
             finding.message,
-            "Bus 1: penalty_overrides_bus_deficit curve at stage_id=0, stage-wide lists \
-             segment_index [0] but bus 1 has 2 deficit segment(s) (valid range: 0..2, each \
+            "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit curve at stage_id=0, stage-wide lists \
+             segment_index [0] but the bus has 2 deficit segment(s) (valid range: 0..2, each \
              exactly once)"
         );
     }
 
     #[test]
     fn extra_or_gapped_segment_index_is_refused() {
-        let buses = vec![make_bus_with_segments(1, 2)];
+        let mut bus = make_bus_with_segments(1, 2);
+        bus.name = "SUDESTE".to_string();
+        let buses = vec![bus];
 
         let extra =
             completeness_findings(&data(buses.clone(), key_rows(1, 0, Some(1), &[0, 1, 2])));
         assert_eq!(extra.len(), 1, "{extra:?}");
-        assert!(
-            extra[0]
-                .message
-                .contains("stage_id=0, block_id=1 lists segment_index [0, 1, 2]"),
-            "{}",
-            extra[0].message
+        assert_eq!(
+            extra[0].message,
+            "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit curve at stage_id=0, block_id=1 \
+             lists segment_index [0, 1, 2] but the bus has 2 deficit segment(s) (valid range: 0..2, \
+             each exactly once)"
         );
 
         let gapped = completeness_findings(&data(buses, key_rows(1, 0, Some(1), &[0, 2])));
         assert_eq!(gapped.len(), 1, "{gapped:?}");
-        assert!(
-            gapped[0].message.contains("lists segment_index [0, 2]"),
-            "{}",
-            gapped[0].message
+        assert_eq!(
+            gapped[0].message,
+            "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit curve at stage_id=0, block_id=1 \
+             lists segment_index [0, 2] but the bus has 2 deficit segment(s) (valid range: 0..2, \
+             each exactly once)"
         );
     }
 
@@ -242,7 +243,8 @@ mod tests {
 
     #[test]
     fn each_bus_uses_its_own_segment_count() {
-        let buses = vec![make_bus_with_segments(1, 2), make_bus_with_segments(2, 3)];
+        let mut buses = vec![make_bus_with_segments(1, 2), make_bus_with_segments(2, 3)];
+        buses[1].name = "NORDESTE".to_string();
         let rows = |bus_2_indices: &[i32]| {
             let mut rows = key_rows(1, 0, None, &[0, 1]);
             rows.extend(key_rows(2, 0, None, bus_2_indices));
@@ -255,7 +257,10 @@ mod tests {
         let short = completeness_findings(&data(buses, rows(&[0, 1])));
         assert_eq!(short.len(), 1, "{short:?}");
         assert!(
-            short[0].message.contains("bus 2 has 3 deficit segment(s)"),
+            short[0].message.contains("Bus \"NORDESTE\" (id=2)")
+                && short[0]
+                    .message
+                    .contains("but the bus has 3 deficit segment(s)"),
             "{}",
             short[0].message
         );
@@ -275,7 +280,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.message
-                    .contains("lists segment_index [0] but bus 1 has 2")
+                    .contains("lists segment_index [0] but the bus has 2")
             })
             .collect();
         assert_eq!(incomplete.len(), 1, "{incomplete:?}");
@@ -293,8 +298,10 @@ mod tests {
 
     #[test]
     fn negative_depth_override_is_refused() {
+        let mut bus = make_bus_with_segments(1, 2);
+        bus.name = "SUDESTE".to_string();
         let findings = curve_findings(&data(
-            vec![make_bus_with_segments(1, 2)],
+            vec![bus],
             depth_rows(1, 0, None, &[(0, Some(-1.0)), (1, None)]),
         ));
 
@@ -305,7 +312,7 @@ mod tests {
         assert_eq!(finding.entity.as_deref(), Some("bus_id=1, stage_id=0"));
         assert_eq!(
             finding.message,
-            "Bus 1: penalty_overrides_bus_deficit curve at stage_id=0, stage-wide: \
+            "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit curve at stage_id=0, stage-wide: \
              segment_index=0: depth_mw must be >= 0.0, got -1"
         );
     }
@@ -358,10 +365,16 @@ mod tests {
 
     #[test]
     fn block_key_defect_names_the_block() {
+        let mut bus = make_bus_with_segments(1, 2);
+        bus.name = "SUDESTE".to_string();
         let findings = curve_findings(&data(
-            vec![make_bus_with_segments(1, 2)],
+            vec![bus],
             depth_rows(1, 0, Some(1), &[(0, Some(-5.0)), (1, None)]),
         ));
+        assert!(
+            findings.iter().any(|e| e.message == r#"Bus "SUDESTE" (id=1): penalty_overrides_bus_deficit curve at stage_id=0, block_id=1: segment_index=0: depth_mw must be >= 0.0, got -5"#),
+            "{findings:?}"
+        );
 
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert!(

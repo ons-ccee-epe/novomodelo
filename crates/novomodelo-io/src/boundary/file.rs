@@ -1,10 +1,11 @@
 //! Parsing for `boundary_conditions.json` — the values a study needs at the
 //! edges of its horizon, keyed by plant.
 //!
-//! [`parse_boundary_conditions_file`] reads the file alone and returns a
-//! [`BoundaryConditionsFile`] in declaration order. Sorting, resolving plant
-//! ids against `hydros.json` and `thermals.json`, and `stage_id` against
-//! `stages.json`, is left to the step that assembles the file into core types.
+//! [`parse_boundary_conditions_file`] reads the file and returns a
+//! [`BoundaryConditionsFile`] in declaration order; the plants of the case only
+//! name the plant an error cites. Sorting, resolving plant ids against
+//! `hydros.json` and `thermals.json`, and `stage_id` against `stages.json`, is
+//! left to the step that assembles the file into core types.
 //!
 //! ## JSON structure
 //!
@@ -41,6 +42,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use chrono::NaiveDate;
+use novomodelo_core::{EntityId, Hydro, Thermal, hydro_label, thermal_label};
 use serde::Deserialize;
 
 use crate::LoadError;
@@ -208,6 +210,9 @@ pub(crate) struct PostStudyBound {
 
 /// Load and validate `boundary_conditions.json` from `path`.
 ///
+/// `hydros` and `thermals` are the plants of the case; an error about a plant cites it by the
+/// name it has there.
+///
 /// # Errors
 ///
 /// | Condition                                                      | Error variant              |
@@ -221,39 +226,46 @@ pub(crate) struct PostStudyBound {
 /// | Two `commitments` of a plant sharing a `start_date`            | [`LoadError::SchemaError`] |
 pub(crate) fn parse_boundary_conditions_file(
     path: &Path,
+    hydros: &[Hydro],
+    thermals: &[Thermal],
 ) -> Result<BoundaryConditionsFile, LoadError> {
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawBoundaryConditionsFile =
         serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
 
-    reject_duplicate_ids(
-        raw.hydros.iter().map(|hydro| hydro.hydro_id),
-        "hydros",
-        "hydro_id",
-        path,
-    )?;
-    reject_duplicate_ids(
-        raw.thermals.iter().map(|thermal| thermal.thermal_id),
-        "thermals",
-        "thermal_id",
-        path,
-    )?;
+    if let Some((k, id)) = first_duplicate(raw.hydros.iter().map(|hydro| hydro.hydro_id)) {
+        return Err(duplicate_id_error(k, id, "hydros", "hydro_id", path)
+            .citing(hydro_label(hydros, EntityId(id))));
+    }
+    if let Some((k, id)) = first_duplicate(raw.thermals.iter().map(|thermal| thermal.thermal_id)) {
+        return Err(duplicate_id_error(k, id, "thermals", "thermal_id", path)
+            .citing(thermal_label(thermals, EntityId(id))));
+    }
 
-    let hydros = raw
+    let hydro_boundaries = raw
         .hydros
         .iter()
         .enumerate()
-        .map(|(k, hydro)| convert_hydro(k, hydro, path))
+        .map(|(k, hydro)| {
+            convert_hydro(k, hydro, path)
+                .map_err(|e| e.citing(hydro_label(hydros, EntityId(hydro.hydro_id))))
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let thermals = raw
+    let thermal_boundaries = raw
         .thermals
         .iter()
         .enumerate()
-        .map(|(k, thermal)| convert_thermal(k, thermal, path))
+        .map(|(k, thermal)| {
+            convert_thermal(k, thermal, path)
+                .map_err(|e| e.citing(thermal_label(thermals, EntityId(thermal.thermal_id))))
+        })
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(BoundaryConditionsFile { hydros, thermals })
+    Ok(BoundaryConditionsFile {
+        hydros: hydro_boundaries,
+        thermals: thermal_boundaries,
+    })
 }
 
 // ── Validation and conversion ─────────────────────────────────────────────────
@@ -344,16 +356,14 @@ fn convert_thermal(
             bound.min_mw,
             bound.max_mw,
             &format!("{bounds_surface}[{i}]"),
-            &format!("thermal_id {}, stage_id {}", raw.thermal_id, bound.stage_id),
+            &format!("stage_id {}", bound.stage_id),
             path,
         )?;
     }
-    reject_duplicate_ids(
-        raw.post_study_bounds.iter().map(|bound| bound.stage_id),
-        &bounds_surface,
-        "stage_id",
-        path,
-    )?;
+    if let Some((i, id)) = first_duplicate(raw.post_study_bounds.iter().map(|bound| bound.stage_id))
+    {
+        return Err(duplicate_id_error(i, id, &bounds_surface, "stage_id", path));
+    }
     Ok(ThermalBoundary {
         thermal_id: raw.thermal_id,
         commitments: into_windows(commitments),
@@ -405,23 +415,18 @@ fn into_windows(records: Vec<WindowedRecord>) -> Vec<Window> {
         .collect()
 }
 
-fn reject_duplicate_ids(
-    ids: impl Iterator<Item = i32>,
-    list: &str,
-    id_label: &str,
-    path: &Path,
-) -> Result<(), LoadError> {
+/// The position and value of the first of `ids` that repeats an earlier one.
+fn first_duplicate(ids: impl Iterator<Item = i32>) -> Option<(usize, i32)> {
     let mut seen = HashSet::new();
-    for (i, id) in ids.enumerate() {
-        if !seen.insert(id) {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: format!("{list}[{i}].{id_label}"),
-                message: format!("duplicate {id_label} {id} in {list}"),
-            });
-        }
+    ids.enumerate().find(|&(_, id)| !seen.insert(id))
+}
+
+fn duplicate_id_error(i: usize, id: i32, list: &str, id_label: &str, path: &Path) -> LoadError {
+    LoadError::SchemaError {
+        path: path.to_path_buf(),
+        field: format!("{list}[{i}].{id_label}"),
+        message: format!("duplicate {id_label} {id} in {list}"),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -434,11 +439,11 @@ mod tests {
         parse_boundary_conditions_file,
     };
     use crate::LoadError;
-    use crate::test_support::{date, write_json};
+    use crate::test_support::{date, make_hydro, make_thermal, write_json};
 
     fn parse(json: &str) -> Result<BoundaryConditionsFile, LoadError> {
         let file = write_json(json);
-        parse_boundary_conditions_file(file.path())
+        parse_boundary_conditions_file(file.path(), &[], &[])
     }
 
     const SPEC_EXAMPLE: &str = r#"{
@@ -569,9 +574,12 @@ mod tests {
 
     #[test]
     fn unreadable_file_is_an_io_error() {
-        let err =
-            parse_boundary_conditions_file(Path::new("/nonexistent/dir/boundary_conditions.json"))
-                .unwrap_err();
+        let err = parse_boundary_conditions_file(
+            Path::new("/nonexistent/dir/boundary_conditions.json"),
+            &[],
+            &[],
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), "IoError");
     }
 
@@ -761,13 +769,105 @@ mod tests {
         ),
     ];
 
+    /// `(file, field, message)`: hydro 6 and thermal 86 are plants of the case, hydro 7 and
+    /// thermal 9 are not.
+    const CITED_REJECTIONS: &[(&str, &str, &str)] = &[
+        (
+            r#"{"hydros": [{"hydro_id": 7}, {"hydro_id": 6, "storage_hm3": -5.0}]}"#,
+            "hydros[1].storage_hm3",
+            r#"Hydro "D'OESTE" (id=6): storage_hm3 must be >= 0.0, got -5"#,
+        ),
+        (
+            r#"{"hydros": [{"hydro_id": 7, "storage_hm3": -5.0}]}"#,
+            "hydros[0].storage_hm3",
+            "Hydro (id=7): storage_hm3 must be >= 0.0, got -5",
+        ),
+        (
+            r#"{"hydros": [{"hydro_id": 6}, {"hydro_id": 6}]}"#,
+            "hydros[1].hydro_id",
+            r#"Hydro "D'OESTE" (id=6): duplicate hydro_id 6 in hydros"#,
+        ),
+        (
+            r#"{"hydros": [{"hydro_id": 6, "past_defluences": [
+                {"start_date": "2025-11-01", "end_date": "2026-01-01", "value_m3s": -1.0}
+            ]}]}"#,
+            "hydros[0].past_defluences[0].value_m3s",
+            r#"Hydro "D'OESTE" (id=6): hydros[0].past_defluences[0].value_m3s must be >= 0.0, got -1"#,
+        ),
+        (
+            r#"{"thermals": [{"thermal_id": 86}, {"thermal_id": 86}]}"#,
+            "thermals[1].thermal_id",
+            r#"Thermal "ST.CRUZ NOVA" (id=86): duplicate thermal_id 86 in thermals"#,
+        ),
+        (
+            r#"{"thermals": [{"thermal_id": 86, "post_study_bounds": [
+                {"stage_id": 121, "cost_per_mwh": 210.0, "min_mw": 400.0, "max_mw": 350.0}
+            ]}]}"#,
+            "thermals[0].post_study_bounds[0].max_mw",
+            r#"Thermal "ST.CRUZ NOVA" (id=86): max_mw (350) must be >= min_mw (400) for stage_id 121"#,
+        ),
+        (
+            r#"{"thermals": [{"thermal_id": 9, "post_study_bounds": [
+                {"stage_id": 121, "cost_per_mwh": 210.0, "min_mw": 0.0, "max_mw": 350.0},
+                {"stage_id": 121, "cost_per_mwh": 210.0, "min_mw": 0.0, "max_mw": 350.0}
+            ]}]}"#,
+            "thermals[0].post_study_bounds[1].stage_id",
+            "Thermal (id=9): duplicate stage_id 121 in thermals[0].post_study_bounds",
+        ),
+    ];
+
+    #[test]
+    fn a_rejection_about_a_plant_cites_it_by_name_and_id() {
+        let mut hydro = make_hydro(6, None);
+        hydro.name = "D'OESTE".to_string();
+        let mut thermal = make_thermal(86, 0.0, 350.0);
+        thermal.name = "ST.CRUZ NOVA".to_string();
+        for &(json, expected_field, expected_message) in CITED_REJECTIONS {
+            let file = write_json(json);
+            let err = parse_boundary_conditions_file(
+                file.path(),
+                std::slice::from_ref(&hydro),
+                std::slice::from_ref(&thermal),
+            )
+            .unwrap_err();
+            let LoadError::SchemaError { field, message, .. } = err else {
+                panic!("{json}: expected SchemaError, got {err:?}");
+            };
+            assert_eq!(
+                (field.as_str(), message.as_str()),
+                (expected_field, expected_message)
+            );
+        }
+    }
+
+    /// How a rejection at `field` cites its plant: the hydro or thermal at that position of
+    /// `json`, by id alone because `parse` declares no plant.
+    fn cited_plant(json: &str, field: &str) -> Option<String> {
+        let (list, kind, id_key) = if field.starts_with("hydros[") {
+            ("hydros", "Hydro", "hydro_id")
+        } else if field.starts_with("thermals[") {
+            ("thermals", "Thermal", "thermal_id")
+        } else {
+            return None;
+        };
+        let position: usize = field[list.len() + 1..].split(']').next()?.parse().ok()?;
+        let file: serde_json::Value = serde_json::from_str(json).ok()?;
+        let id = file[list][position][id_key].as_i64()?;
+        Some(format!("{kind} (id={id}): "))
+    }
+
     #[test]
     fn boundary_file_rejections() {
         for &(case, json, kind, detail) in REJECTIONS {
             let err = parse(json).unwrap_err();
             assert_eq!(err.kind(), kind, "{case}: {err}");
             match err {
-                LoadError::SchemaError { field, .. } => assert_eq!(field, detail, "{case}"),
+                LoadError::SchemaError { field, message, .. } => {
+                    assert_eq!(field, detail, "{case}");
+                    if let Some(plant) = cited_plant(json, &field) {
+                        assert!(message.starts_with(&plant), "{case}: {message}");
+                    }
+                }
                 LoadError::ParseError { message, .. } => {
                     assert!(message.contains(detail), "{case}: {message}");
                 }
