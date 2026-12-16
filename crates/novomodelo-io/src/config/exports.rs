@@ -92,9 +92,10 @@ pub enum IterationSelection {
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum DualsExportConfig {
-    /// The families in [`DualFamily::DEFAULT`].
+    /// The default families: `water_balance`, `load_balance`, `travel_time`,
+    /// `anticipated_dispatch` and `exchange_benefit`.
     Default {},
-    /// The families in [`DualFamily::DEFAULT`] and the listed ones.
+    /// The default families and the listed ones.
     Selected {
         /// Families to export beside the default ones, each listed once; at
         /// least one.
@@ -164,7 +165,7 @@ pub enum DualFamily {
     AnticipatedDispatch,
     /// Generic constraint rows.
     GenericConstraint,
-    /// Cut rows of the future-cost function.
+    /// Rows of the future-cost function.
     Cuts,
     /// Reduced costs of the line flow bounds, direct and reverse (the
     /// exchange benefit).

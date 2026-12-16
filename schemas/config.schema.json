@@ -223,7 +223,7 @@
         },
         {
           "const": "cuts",
-          "description": "Cut rows of the future-cost function.",
+          "description": "Rows of the future-cost function.",
           "type": "string"
         },
         {
@@ -253,7 +253,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "The families in [`DualFamily::DEFAULT`].",
+          "description": "The default families: `water_balance`, `load_balance`, `travel_time`,\n`anticipated_dispatch` and `exchange_benefit`.",
           "properties": {
             "method": {
               "const": "default",
@@ -267,7 +267,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The families in [`DualFamily::DEFAULT`] and the listed ones.",
+          "description": "The default families and the listed ones.",
           "properties": {
             "families": {
               "description": "Families to export beside the default ones, each listed once; at\nleast one.",
