@@ -3010,6 +3010,13 @@ mod duals_export {
     /// derived: d13's `generic_constraints.json`, constraint 1 (`cap_T0`), whose
     /// slack is priced `per_hour`.
     const CAP_T0_PENALTY: f64 = 5_000.0;
+    /// derived: d13's `generic_constraint_bounds.parquet`, `cap_T0`'s upper bound
+    /// at both stages.
+    const CAP_T0_MW: f64 = 10.0;
+    const D54: &str = "../../examples/deterministic/d54-range-constraint";
+    /// derived: d54's `generic_constraint_bounds.parquet`, `band_T0`'s lower bound
+    /// at both stages; its slack is priced `per_hour` at `CAP_T0_PENALTY` too.
+    const BAND_T0_FLOOR_MW: f64 = 35.0;
 
     fn simulate_d13(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
         let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D13);
@@ -3245,5 +3252,124 @@ mod duals_export {
             duals_families(DualsExportConfig::All {}),
             ["cuts", "generic_constraint"].into()
         );
+    }
+
+    /// T4 on d13, where `cap_T0` caps thermal 0's generation per block: a row with
+    /// room under its cap prices at zero, and a row that prices at all is at its
+    /// cap or past it. Both kinds of row must occur, so neither check is vacuous.
+    /// The `(generation of thermal 0, generic dual)` of every block row of a
+    /// d13-shaped deck at `case`, whose one constraint bounds thermal 0.
+    fn thermal0_rows(case: &Path) -> Vec<(f64, f64)> {
+        let mut setup = fresh_setup_with(case, |config| {
+            config.simulation.enabled = true;
+            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 2 });
+            config.exports.duals = DualsExportConfig::Selected {
+                families: vec![DualFamily::GenericConstraint],
+            };
+        });
+        let rows: Vec<_> = run_simulation(&mut setup, 1)
+            .into_iter()
+            .flat_map(|scenario| scenario.stages)
+            .flat_map(|stage| {
+                stage
+                    .duals
+                    .iter()
+                    .map(|dual| {
+                        let generation = stage
+                            .thermals
+                            .iter()
+                            .find(|t| t.thermal_id == 0 && t.block_id == dual.block_id)
+                            .expect("thermal 0 dispatches on every block")
+                            .generation_mw;
+                        (generation, dual.dual)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(!rows.is_empty(), "the deck writes generic duals");
+        rows
+    }
+
+    /// T4: a generic row prices only where it binds, never past its slack
+    /// penalty, with the sign of the bound that binds. d13 caps thermal 0 at
+    /// 10 MW, and as shipped every row sits on the cap; with thermal 0 limited to
+    /// 8 MW no row reaches it. d54 floors thermal 0 at 35 MW, which its 30 MW
+    /// thermal cannot reach, so the floor is violated and priced at the penalty.
+    #[test]
+    fn a_generic_row_prices_only_where_it_binds() {
+        let d13 = Path::new(env!("CARGO_MANIFEST_DIR")).join(D13);
+        for (generation, dual) in thermal0_rows(&d13) {
+            assert!(
+                (generation - CAP_T0_MW).abs() <= SLACK,
+                "{generation} is off the cap"
+            );
+            assert!(
+                (-CAP_T0_PENALTY * (1.0 + SLACK)..-SLACK).contains(&dual),
+                "a binding cap prices in (-penalty, 0): {dual}"
+            );
+        }
+
+        let room = tempfile::TempDir::new().expect("tempdir");
+        super::common::copy_toy_case(&d13, room.path());
+        super::common::edit_json(&room.path().join("system/thermals.json"), |deck| {
+            deck["thermals"][0]["generation"]["max_mw"] = serde_json::json!(8.0);
+        });
+        for (generation, dual) in thermal0_rows(room.path()) {
+            assert!(generation <= 8.0 + SLACK, "thermal 0 is limited to 8 MW");
+            assert!(dual.abs() <= SLACK, "a cap with room prices: {dual}");
+        }
+
+        let d54 = Path::new(env!("CARGO_MANIFEST_DIR")).join(D54);
+        for (generation, dual) in thermal0_rows(&d54) {
+            assert!(
+                generation < BAND_T0_FLOOR_MW,
+                "{generation} reaches the floor"
+            );
+            assert!(
+                (dual - CAP_T0_PENALTY).abs() <= SLACK * CAP_T0_PENALTY,
+                "a violated floor prices at +penalty: {dual}"
+            );
+        }
+    }
+
+    /// T6: the `duals` rows of every scenario are the same, bit for bit, whether
+    /// the study runs on one thread or on four.
+    #[test]
+    fn the_duals_rows_are_the_same_on_one_and_four_threads() {
+        let rows = |threads| {
+            let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D13);
+            let mut setup = fresh_setup_with(&case, |config| {
+                config.simulation.enabled = true;
+                config.simulation.selection =
+                    Some(SimulationSelection::Sampled { num_scenarios: 8 });
+                config.exports.duals = DualsExportConfig::All {};
+            });
+            let mut rows: Vec<_> = run_simulation(&mut setup, threads)
+                .into_iter()
+                .flat_map(|scenario| {
+                    let id = scenario.scenario_id;
+                    scenario.stages.into_iter().flat_map(move |stage| {
+                        stage.duals.into_iter().map(move |d| {
+                            (
+                                id,
+                                d.stage_id,
+                                d.block_id,
+                                d.family.name(),
+                                d.entity_id,
+                                d.cell,
+                                d.element,
+                                d.dual.to_bits(),
+                            )
+                        })
+                    })
+                })
+                .collect();
+            rows.sort_unstable();
+            rows
+        };
+
+        let one = rows(1);
+        assert!(!one.is_empty(), "d13 writes duals rows under all");
+        assert_eq!(one, rows(4));
     }
 }
