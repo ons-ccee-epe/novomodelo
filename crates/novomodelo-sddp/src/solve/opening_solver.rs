@@ -198,19 +198,6 @@ impl StageOpeningSolver {
     }
 }
 
-/// Fills `out` with (pool slot, raw cut-row dual) pairs for the lazy solve's
-/// resident cuts, in ascending slot order.
-///
-/// Under a lazy solve the resident rows are a row-map-ordered subset, not the
-/// frozen cut-row order, so a resident slot's dual is
-/// `dual[row_map.lp_row_for_slot(slot)]`. A non-resident slot did not bind (by
-/// exactness; else the lazy loop would have added it), so leaving it out is
-/// correct.
-///
-/// A zero dual (either sign) yields no pair.
-///
-/// `dual` must be the FINAL all-satisfied solve's dual vector and `row_map` the
-/// residency that produced it.
 /// `(slots[k], dual[first_row + k])` for every `k`: the cut rows sit after the
 /// structural rows, one per slot in LP row order.
 fn fill_cut_rows_in_order(
@@ -233,6 +220,19 @@ fn fill_cut_rows_in_order(
     );
 }
 
+/// Fills `out` with (pool slot, raw cut-row dual) pairs for the lazy solve's
+/// resident cuts, in ascending slot order.
+///
+/// Under a lazy solve the resident rows are a row-map-ordered subset, not the
+/// frozen cut-row order, so a resident slot's dual is
+/// `dual[row_map.lp_row_for_slot(slot)]`. A non-resident slot did not bind (by
+/// exactness; else the lazy loop would have added it), so leaving it out is
+/// correct.
+///
+/// A zero dual (either sign) yields no pair.
+///
+/// `dual` must be the FINAL all-satisfied solve's dual vector and `row_map` the
+/// residency that produced it.
 fn fill_resident_cut_dual_slots(
     dual: &[f64],
     row_map: &CutRowMap,
