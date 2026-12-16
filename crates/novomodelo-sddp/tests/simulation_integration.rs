@@ -2742,3 +2742,218 @@ mod replay_draw {
         );
     }
 }
+
+/// `exports.duals` decides which dual columns a simulation fills: `default`
+/// fills only its own families, `selected` adds exactly the listed families to
+/// them, and `all` fills every family the stage LP carries.
+mod duals_export {
+    use std::path::Path;
+
+    use novomodelo_io::config::{DualFamily, DualsExportConfig, SimulationSelection};
+    use novomodelo_io::output::simulation_writer::{HydroCellDuals, HydroRowDuals};
+    use novomodelo_sddp::simulation::types::SimulationStageResult;
+
+    use super::common::{fresh_setup_with, run_simulation};
+
+    const D53: &str = "../../examples/deterministic/d53-hydro-cell-min-floor";
+
+    fn simulate(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
+        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D53);
+        let mut setup = fresh_setup_with(&case, |config| {
+            config.simulation.enabled = true;
+            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
+            config.exports.duals = duals;
+        });
+        let stages: Vec<_> = run_simulation(&mut setup, 1)
+            .into_iter()
+            .flat_map(|scenario| scenario.stages)
+            .collect();
+        assert!(!stages.is_empty(), "the simulation must return stages");
+        for stage in &stages {
+            assert!(!stage.hydros.is_empty(), "d53 has a hydro");
+            assert!(
+                !stage.hydro_bus_generation.is_empty(),
+                "d53 has a hydro cell"
+            );
+            assert!(!stage.thermals.is_empty(), "d53 has a thermal");
+            assert!(!stage.exchanges.is_empty(), "d53 has a line");
+        }
+        stages
+    }
+
+    fn every<T>(
+        stages: &[SimulationStageResult],
+        rows: impl Fn(&SimulationStageResult) -> &[T],
+        check: impl Fn(&T) -> bool,
+    ) -> bool {
+        stages.iter().flat_map(&rows).all(check)
+    }
+
+    fn flow_duals_filled(stages: &[SimulationStageResult]) -> bool {
+        every(
+            stages,
+            |s| &s.exchanges,
+            |r| r.direct_flow_bounds_dual.is_some() && r.reverse_flow_bounds_dual.is_some(),
+        )
+    }
+
+    #[test]
+    fn default_fills_only_the_default_families() {
+        let stages = simulate(DualsExportConfig::Default {});
+
+        assert!(every(
+            &stages,
+            |s| &s.hydros,
+            |r| r.duals == HydroRowDuals::default()
+        ));
+        assert!(every(
+            &stages,
+            |s| &s.hydro_bus_generation,
+            |r| r.duals == HydroCellDuals::default()
+        ));
+        assert!(every(
+            &stages,
+            |s| &s.thermals,
+            |r| r.generation_bounds_dual.is_none()
+        ));
+        assert!(
+            flow_duals_filled(&stages),
+            "exchange_benefit is a default family"
+        );
+    }
+
+    #[test]
+    fn selected_adds_exactly_its_families_to_the_default() {
+        let stages = simulate(DualsExportConfig::Selected {
+            families: vec![DualFamily::MinOutflow, DualFamily::ThermalGenerationBounds],
+        });
+
+        assert!(every(
+            &stages,
+            |s| &s.hydros,
+            |r| {
+                r.duals
+                    == HydroRowDuals {
+                        min_outflow: r.duals.min_outflow,
+                        ..HydroRowDuals::default()
+                    }
+                    && r.duals.min_outflow.is_some()
+            }
+        ));
+        assert!(every(
+            &stages,
+            |s| &s.thermals,
+            |r| r.generation_bounds_dual.is_some()
+        ));
+        assert!(every(
+            &stages,
+            |s| &s.hydro_bus_generation,
+            |r| r.duals == HydroCellDuals::default()
+        ));
+        assert!(flow_duals_filled(&stages));
+    }
+
+    #[test]
+    fn all_fills_every_family_the_stage_lp_carries() {
+        let stages = simulate(DualsExportConfig::All {});
+
+        assert!(every(
+            &stages,
+            |s| &s.hydros,
+            |r| {
+                r.duals.min_outflow.is_some()
+                    && r.duals.max_outflow.is_some()
+                    && r.duals.storage_bounds.is_some()
+            }
+        ));
+        assert!(every(
+            &stages,
+            |s| &s.hydro_bus_generation,
+            |r| {
+                r.duals.min_turbine.is_some()
+                    && r.duals.min_generation.is_some()
+                    && r.duals.turbine_bounds.is_some()
+            }
+        ));
+        assert!(every(
+            &stages,
+            |s| &s.thermals,
+            |r| r.generation_bounds_dual.is_some()
+        ));
+        assert!(flow_duals_filled(&stages));
+        assert!(every(
+            &stages,
+            |s| &s.hydros,
+            |r| {
+                [
+                    r.duals.min_outflow,
+                    r.duals.max_outflow,
+                    r.duals.storage_bounds,
+                ]
+                .into_iter()
+                .flatten()
+                .all(f64::is_finite)
+            }
+        ));
+    }
+
+    /// derived: d53's `hydros.json` outflow and storage bounds, with no
+    /// per-stage override in the deck.
+    const MIN_OUTFLOW_M3S: f64 = 0.0;
+    const MAX_OUTFLOW_M3S: f64 = 200.0;
+    const MIN_STORAGE_HM3: f64 = 0.0;
+    const MAX_STORAGE_HM3: f64 = 300.0;
+    const SLACK: f64 = 1e-6;
+
+    fn strictly_inside(value: f64, low: f64, high: f64) -> bool {
+        value > low + SLACK && value < high - SLACK
+    }
+
+    fn is_zero(dual: Option<f64>) -> bool {
+        dual.is_some_and(|d| d.abs() <= SLACK)
+    }
+
+    /// derived: complementary slackness. A row away from its bound has a basic
+    /// slack, so its dual is zero, and a column strictly inside its box is basic,
+    /// so its reduced cost is zero: a dual read from another row or column breaks
+    /// this wherever the neighbour binds.
+    #[test]
+    fn all_prices_only_the_bounds_that_bind() {
+        let stages = simulate(DualsExportConfig::All {});
+        let rows: Vec<_> = stages.iter().flat_map(|s| &s.hydros).collect();
+
+        let mut interior_outflow = 0;
+        let mut interior_storage = 0;
+        for r in &rows {
+            let outflow = r.turbined_m3s + r.spillage_m3s;
+            if outflow > MIN_OUTFLOW_M3S + SLACK {
+                assert!(
+                    is_zero(r.duals.min_outflow),
+                    "slack min-outflow row priced: {r:?}"
+                );
+            }
+            if strictly_inside(outflow, MIN_OUTFLOW_M3S, MAX_OUTFLOW_M3S) {
+                interior_outflow += 1;
+                assert!(
+                    is_zero(r.duals.max_outflow),
+                    "slack max-outflow row priced: {r:?}"
+                );
+            }
+            if strictly_inside(r.storage_final_hm3, MIN_STORAGE_HM3, MAX_STORAGE_HM3) {
+                interior_storage += 1;
+                assert!(
+                    is_zero(r.duals.storage_bounds),
+                    "interior storage priced: {r:?}"
+                );
+            }
+        }
+        assert!(
+            interior_outflow > 0,
+            "no hydro row is away from its outflow bounds"
+        );
+        assert!(
+            interior_storage > 0,
+            "no hydro row is inside its storage bounds"
+        );
+    }
+}
