@@ -11,12 +11,19 @@ use crate::common::varying_external_deck::edit_json;
 use crate::common::{case_dir, copy_dir_recursive, novomodelo};
 
 fn run_one_d_toy(forward_passes: Option<Value>) -> TempDir {
+    run_one_d_toy_exporting(forward_passes, None)
+}
+
+fn run_one_d_toy_exporting(forward_passes: Option<Value>, duals: Option<Value>) -> TempDir {
     let case = TempDir::new().unwrap();
     copy_dir_recursive(&case_dir("1dtoy"), case.path());
     edit_json(&case.path().join("config.json"), |config| {
         config["training"]["stopping_rules"] = json!([{"type": "iteration_limit", "limit": 3}]);
         if let Some(forward_passes) = forward_passes {
-            config["exports"] = json!({ "forward_passes": forward_passes });
+            config["exports"]["forward_passes"] = forward_passes;
+        }
+        if let Some(duals) = duals {
+            config["exports"]["duals"] = duals;
         }
     });
 
@@ -64,6 +71,32 @@ fn cli_run_writes_the_forward_pass_export() {
             "iteration 3 was not selected but {family} holds it"
         );
     }
+}
+
+#[test]
+fn cli_run_writes_the_forward_pass_duals_only_where_exports_duals_asks() {
+    let selected = json!({"iterations": {"method": "list", "values": [2]}});
+    let out = run_one_d_toy_exporting(
+        Some(selected.clone()),
+        Some(json!({"method": "selected", "families": ["cuts"]})),
+    );
+    let out = out.path();
+    for relative in [
+        "training/forward_passes/duals/iteration=0002/forward_pass=0000/data.parquet",
+        "simulation/duals",
+    ] {
+        assert!(exists(out, relative), "missing {relative}");
+    }
+    assert!(
+        !exists(out, "training/forward_passes/duals/iteration=0001"),
+        "iteration 1 was not selected but duals holds it"
+    );
+
+    let out = run_one_d_toy(Some(selected));
+    assert!(
+        !exists(out.path(), "training/forward_passes/duals"),
+        "default exports no family of the duals table"
+    );
 }
 
 #[test]
