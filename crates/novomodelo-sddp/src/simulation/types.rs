@@ -22,7 +22,8 @@
 
 use chrono::NaiveDate;
 
-use novomodelo_io::output::simulation_writer::{HydroCellDuals, HydroRowDuals};
+use novomodelo_io::config::DualFamily;
+use novomodelo_io::output::simulation_writer::{DualUnit, HydroCellDuals, HydroRowDuals};
 
 use crate::setup::NodeId;
 
@@ -508,6 +509,29 @@ pub struct SimulationGenericActivationResult {
     pub bound_upper: Option<f64>,
 }
 
+/// One exported LP dual that no entity table carries a column for.
+///
+/// Corresponds to one row in the `duals` output schema.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SimulationDualResult {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Block index within the stage, `None` for a stage-level row.
+    pub block_id: Option<u32>,
+    /// The `exports.duals` family of the row.
+    pub family: DualFamily,
+    /// The entity the row belongs to, where the family has one.
+    pub entity_id: Option<i32>,
+    /// The entity's cell the row belongs to, where the family has one.
+    pub cell: Option<i32>,
+    /// The row's element within the entity, where the family has one.
+    pub element: Option<i32>,
+    /// The dual times the cost scale factor, in the raw solver sign.
+    pub dual: f64,
+    /// The unit of the row, or `None` where it is that of the entity.
+    pub unit: Option<DualUnit>,
+}
+
 /// Post-horizon commitment lane result for one resolved post-study lane, one
 /// terminal scenario.
 ///
@@ -583,6 +607,8 @@ pub struct SimulationStageResult {
     pub generic_violations: Vec<SimulationGenericViolationResult>,
     /// Generic constraint activation records for this stage, one per row its solve bounds.
     pub generic_activation: Vec<SimulationGenericActivationResult>,
+    /// Exported dual records for this stage.
+    pub duals: Vec<SimulationDualResult>,
     /// Post-horizon commitment lane records for this stage.
     /// Empty except at a declared window's own in-study decider stage.
     pub anticipated_lanes: Vec<SimulationAnticipatedLaneResult>,
@@ -1149,6 +1175,7 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         };
 
@@ -1186,6 +1213,7 @@ mod tests {
                 transit_buckets: vec![],
                 generic_violations: vec![],
                 generic_activation: vec![],
+                duals: vec![],
                 anticipated_lanes: vec![],
             })
             .collect();

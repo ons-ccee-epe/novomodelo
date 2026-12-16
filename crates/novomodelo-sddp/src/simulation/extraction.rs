@@ -1410,6 +1410,7 @@ pub(crate) fn extract_stage_result_with_lookups(
         // Filled by `extract_sim_stage_result` from the solve's scratch, which
         // `StageExtractionSpec` does not carry.
         generic_activation: Vec::new(),
+        duals: Vec::new(),
         // Filled by the `extract_sim_stage_result` post-steps: the dates they need live
         // in `StageExtraction::extended_stage_dates`, outside `StageExtractionSpec`.
         transit_buckets: Vec::new(),
@@ -2100,6 +2101,7 @@ mod transit_seed_tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         }
     }

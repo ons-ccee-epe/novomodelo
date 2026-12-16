@@ -1765,6 +1765,7 @@ pub mod output {
                     transit_buckets: vec![],
                     generic_violations: vec![],
                     generic_activation: vec![],
+                    duals: vec![],
                     anticipated_lanes: vec![],
                 })
                 .collect();

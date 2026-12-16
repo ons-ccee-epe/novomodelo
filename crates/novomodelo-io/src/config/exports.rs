@@ -187,11 +187,37 @@ impl DualFamily {
         Self::ExchangeBenefit,
     ];
 
-    fn config_name(self) -> String {
-        match serde_json::to_value(self) {
-            Ok(serde_json::Value::String(name)) => name,
-            _ => format!("{self:?}"),
+    /// The family's name in `exports.duals.families`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::WaterBalance => "water_balance",
+            Self::TravelTime => "travel_time",
+            Self::LoadBalance => "load_balance",
+            Self::Fpha => "fpha",
+            Self::Evaporation => "evaporation",
+            Self::MinOutflow => "min_outflow",
+            Self::MaxOutflow => "max_outflow",
+            Self::MinTurbine => "min_turbine",
+            Self::MinGeneration => "min_generation",
+            Self::PlantMinTurbine => "plant_min_turbine",
+            Self::PlantMinGeneration => "plant_min_generation",
+            Self::PlantMaxTurbine => "plant_max_turbine",
+            Self::PlantMaxGeneration => "plant_max_generation",
+            Self::FillingTarget => "filling_target",
+            Self::FilledMinStorageFloor => "filled_min_storage_floor",
+            Self::AnticipatedDispatch => "anticipated_dispatch",
+            Self::GenericConstraint => "generic_constraint",
+            Self::Cuts => "cuts",
+            Self::ExchangeBenefit => "exchange_benefit",
+            Self::StorageBounds => "storage_bounds",
+            Self::ThermalGenerationBounds => "thermal_generation_bounds",
+            Self::CellTurbineBounds => "cell_turbine_bounds",
         }
+    }
+
+    fn config_name(self) -> String {
+        self.name().to_string()
     }
 }
 
@@ -683,6 +709,40 @@ mod tests {
             "exports.duals.families",
             "family travel_time is listed more than once",
         );
+    }
+
+    #[test]
+    fn every_family_name_is_its_config_spelling() {
+        for family in [
+            DualFamily::WaterBalance,
+            DualFamily::TravelTime,
+            DualFamily::LoadBalance,
+            DualFamily::Fpha,
+            DualFamily::Evaporation,
+            DualFamily::MinOutflow,
+            DualFamily::MaxOutflow,
+            DualFamily::MinTurbine,
+            DualFamily::MinGeneration,
+            DualFamily::PlantMinTurbine,
+            DualFamily::PlantMinGeneration,
+            DualFamily::PlantMaxTurbine,
+            DualFamily::PlantMaxGeneration,
+            DualFamily::FillingTarget,
+            DualFamily::FilledMinStorageFloor,
+            DualFamily::AnticipatedDispatch,
+            DualFamily::GenericConstraint,
+            DualFamily::Cuts,
+            DualFamily::ExchangeBenefit,
+            DualFamily::StorageBounds,
+            DualFamily::ThermalGenerationBounds,
+            DualFamily::CellTurbineBounds,
+        ] {
+            assert_eq!(
+                serde_json::to_value(family).ok(),
+                Some(serde_json::Value::String(family.name().to_string())),
+                "{family:?}"
+            );
+        }
     }
 
     #[test]

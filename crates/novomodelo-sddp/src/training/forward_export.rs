@@ -1034,6 +1034,7 @@ mod tests {
                     transit_buckets: vec![],
                     generic_violations: vec![],
                     generic_activation: vec![],
+                    duals: vec![],
                     anticipated_lanes: vec![],
                 }],
                 transit_seed: vec![],

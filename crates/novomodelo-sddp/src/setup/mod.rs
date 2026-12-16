@@ -3599,6 +3599,7 @@ mod transit_seed_round_trip_tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         }
     }

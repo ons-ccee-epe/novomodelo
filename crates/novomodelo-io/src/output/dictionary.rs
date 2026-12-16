@@ -383,6 +383,7 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("generic_violations", "slack_value", VARIES),
     ("generic_activation", "bound_lower", VARIES),
     ("generic_activation", "bound_upper", VARIES),
+    ("duals", "dual", VARIES),
     ("generic_constraint_rows", "bound_lower", VARIES),
     ("generic_constraint_rows", "bound_upper", VARIES),
     ("generic_constraint_rows", "slack_penalty", VARIES),
@@ -1049,6 +1050,49 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "bound_upper",
         "Upper bound of the constraint row, NULL on an inactive row or where the row has \
          no upper side; its unit is that of the constraint identified by constraint_id",
+    ),
+    ("duals", "stage_id", "Stage index"),
+    (
+        "duals",
+        "block_id",
+        "Block index within stage; NULL on a row that holds for every block of the stage",
+    ),
+    (
+        "duals",
+        "family",
+        "The exports.duals family of the LP row, such as generic_constraint",
+    ),
+    (
+        "duals",
+        "entity_id",
+        "The entity the row belongs to, such as the generic constraint identifier; NULL \
+         where the family has no entity",
+    ),
+    (
+        "duals",
+        "cell",
+        "Index of the entity's cell the row belongs to, such as a hydro cell of an fpha \
+         plane; NULL where the family has no cell",
+    ),
+    (
+        "duals",
+        "element",
+        "The row's element within its entity or cell, such as a plane or a cut; NULL where \
+         the family has no element",
+    ),
+    (
+        "duals",
+        "dual",
+        "Dual of the LP row times the cost scale factor, in the raw solver sign; divided by \
+         the row's hours on a rate row. Its unit is currency per unit of the row: the unit \
+         column, or on a generic_constraint row, whose unit column is NULL, the unit of the \
+         constraint, divided by hours when its slack is priced per hour, by family",
+    ),
+    (
+        "duals",
+        "unit",
+        "Unit of the LP row; NULL on a generic_constraint row, whose unit is that of the \
+         constraint",
     ),
     (
         "scenario_summary",
@@ -3232,8 +3276,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 296,
-            "variables.csv must have exactly 296 data rows (one per column across all schemas)"
+            row_count, 306,
+            "variables.csv must have exactly 306 data rows (one per column across all schemas)"
         );
     }
 
@@ -3288,6 +3332,7 @@ mod tests {
                 "transit_seed",
                 "generic_violations",
                 "generic_activation",
+                "duals",
                 "paths",
                 "scenario_summary",
                 "convergence",
@@ -3479,7 +3524,7 @@ mod tests {
             );
             expected_rows += added.len();
         }
-        assert_eq!(datasets, 17, "the export has 17 datasets");
+        assert_eq!(datasets, 18, "the export has 18 datasets");
         assert_eq!(rows.len(), expected_rows);
 
         let paths: Vec<&str> = rows
@@ -4370,6 +4415,7 @@ mod tests {
         ("generic_violations", "slack_value", "varies"),
         ("generic_activation", "bound_lower", "varies"),
         ("generic_activation", "bound_upper", "varies"),
+        ("duals", "dual", "varies"),
         ("generic_constraint_rows", "bound_lower", "varies"),
         ("generic_constraint_rows", "bound_upper", "varies"),
         ("generic_constraint_rows", "slack_penalty", "varies"),
@@ -4539,6 +4585,20 @@ mod tests {
                 "block_id",
                 "constraint_id",
                 "active",
+            ],
+        ),
+        (
+            "duals",
+            &[
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "block_id",
+                "family",
+                "entity_id",
+                "cell",
+                "element",
+                "unit",
             ],
         ),
         ("paths", &["scenario_id", "stage_id", "node_id"]),
@@ -4927,6 +4987,7 @@ mod tests {
             ("generic_violations", "slack_value", &["constraint_id"]),
             ("generic_activation", "bound_lower", &["constraint_id"]),
             ("generic_activation", "bound_upper", &["constraint_id"]),
+            ("duals", "dual", &["unit", "family"]),
             (
                 "generic_constraint_terms",
                 "coefficient",

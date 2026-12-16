@@ -530,6 +530,34 @@ pub(crate) fn generic_activation_schema() -> Arc<Schema> {
     Arc::clone(&GENERIC_ACTIVATION_SCHEMA)
 }
 
+fn build_duals_schema() -> Schema {
+    let mut fields = simulation_row_prefix();
+    fields.extend([
+        Field::new("block_id", DataType::Int32, true),
+        Field::new("family", DataType::Utf8, false),
+        Field::new("entity_id", DataType::Int32, true),
+        Field::new("cell", DataType::Int32, true),
+        Field::new("element", DataType::Int32, true),
+        Field::new("dual", DataType::Float64, false),
+        Field::new("unit", DataType::Utf8, true),
+    ]);
+    Schema::new(fields)
+}
+
+static DUALS_SCHEMA: LazyLock<Arc<Schema>> = LazyLock::new(|| Arc::new(build_duals_schema()));
+
+/// Schema of the per-scenario LP duals that no entity table carries a column
+/// for, one row per exported dual.
+///
+/// Row invariant:
+/// - `family` is the `exports.duals` family name of the row's LP row family;
+/// - `block_id` is null on a row that holds for every block of the stage;
+/// - `entity_id`, `cell` and `element` are null where the family has no such
+///   axis.
+pub(crate) fn duals_schema() -> Arc<Schema> {
+    Arc::clone(&DUALS_SCHEMA)
+}
+
 /// Schema of the per-scenario node-path trace.
 ///
 /// Run-level and unpartitioned (never Hive-partitioned): exactly the
@@ -999,6 +1027,12 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         schema_fn: build_generic_activation_schema,
     },
     SchemaRegistryEntry {
+        name: "duals",
+        csv_label: Some("duals"),
+        metadata_from: None,
+        schema_fn: build_duals_schema,
+    },
+    SchemaRegistryEntry {
         name: "paths",
         csv_label: Some("paths"),
         metadata_from: None,
@@ -1207,6 +1241,12 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         csv_label: None,
         metadata_from: Some("generic_activation"),
         schema_fn: || with_forward_pass_identity(&build_generic_activation_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_duals",
+        csv_label: None,
+        metadata_from: Some("duals"),
+        schema_fn: || with_forward_pass_identity(&build_duals_schema()),
     },
     SchemaRegistryEntry {
         name: "forward_pass_anticipated_lanes",
@@ -1933,6 +1973,24 @@ mod tests {
     }
 
     #[test]
+    fn duals_schema_names_types_and_nullability() {
+        let schema = duals_schema();
+        let expected: &[(&str, DataType, bool)] = &[
+            ("scenario_id", DataType::Int32, false),
+            ("stage_id", DataType::Int32, false),
+            ("node_id", DataType::Int32, false),
+            ("block_id", DataType::Int32, true),
+            ("family", DataType::Utf8, false),
+            ("entity_id", DataType::Int32, true),
+            ("cell", DataType::Int32, true),
+            ("element", DataType::Int32, true),
+            ("dual", DataType::Float64, false),
+            ("unit", DataType::Utf8, true),
+        ];
+        assert_fields_match(&schema, expected);
+    }
+
+    #[test]
     fn paths_schema_is_three_non_null_int32_axis_columns() {
         let schema = paths_schema();
         let names = field_names(&schema);
@@ -2186,6 +2244,7 @@ mod tests {
             (in_transit_schema(), "in_transit"),
             (generic_violations_schema(), "generic_violations"),
             (generic_activation_schema(), "generic_activation"),
+            (duals_schema(), "duals"),
             (Arc::new(paths_schema()), "paths"),
             (Arc::new(convergence_schema()), "convergence"),
             (Arc::new(iteration_timing_schema()), "iteration_timing"),
@@ -2229,6 +2288,7 @@ mod tests {
             ("in_transit", 9),
             ("generic_violations", 7),
             ("generic_activation", 8),
+            ("duals", 10),
             ("paths", 3),
             ("convergence", 16),
             ("iteration_timing", 19),
@@ -2299,7 +2359,7 @@ mod tests {
     /// the same change.
     #[test]
     fn output_schema_registry_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_SCHEMA_COUNT: usize = 52;
+        const EXPECTED_SCHEMA_COUNT: usize = 54;
         assert_eq!(
             OUTPUT_SCHEMAS.len(),
             EXPECTED_SCHEMA_COUNT,

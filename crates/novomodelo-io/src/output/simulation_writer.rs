@@ -21,6 +21,7 @@
 //!   violations/generic/scenario_id=0000/data.parquet
 //!   generic_activation/scenario_id=0000/data.parquet
 //!   anticipated_lanes/scenario_id=0000/data.parquet
+//!   duals/scenario_id=0000/data.parquet
 //! ```
 //!
 //! The `in_transit/` and `transit_seed/` partitions are present only when the
@@ -29,7 +30,8 @@
 //! the system declares post-study stages; without them, no such directory or
 //! file is written. The `generic_activation/` partition appears only for a
 //! scenario that carries activation records, and its directory is created by
-//! the first partition written.
+//! the first partition written; so does the `duals/` partition, for a scenario
+//! that carries dual records.
 //! [`SIMULATION_FAMILIES`] is the single table of every family and the
 //! condition that declares it.
 //!
@@ -50,6 +52,7 @@ use std::sync::Arc;
 
 use arrow::array::{
     BooleanBuilder, Date32Builder, Float64Builder, Int8Builder, Int32Builder, RecordBatch,
+    StringBuilder,
 };
 
 use chrono::NaiveDate;
@@ -58,15 +61,17 @@ use super::date32_days;
 use novomodelo_core::{Hydro, System};
 
 use crate::MetadataSimulationSolveStats;
+use crate::config::DualFamily;
 use crate::output::SimulationOutput;
 use crate::output::atomic::write_parquet_atomic;
 use crate::output::error::OutputError;
 use crate::output::results_writer::SIMULATION_METADATA_FILE;
 use crate::output::schemas::{
-    anticipated_lanes_schema, buses_schema, contracts_schema, costs_schema, exchanges_schema,
-    generic_activation_schema, generic_violations_schema, hydro_bus_generation_schema,
-    hydros_schema, in_transit_schema, inflow_lags_schema, non_controllables_schema, paths_schema,
-    pumping_stations_schema, scenario_summary_schema, thermals_schema, transit_seed_schema,
+    anticipated_lanes_schema, buses_schema, contracts_schema, costs_schema, duals_schema,
+    exchanges_schema, generic_activation_schema, generic_violations_schema,
+    hydro_bus_generation_schema, hydros_schema, in_transit_schema, inflow_lags_schema,
+    non_controllables_schema, paths_schema, pumping_stations_schema, scenario_summary_schema,
+    thermals_schema, transit_seed_schema,
 };
 use crate::output::solver_stats_writer::{
     SIMULATION_SOLVER_DIR, SOLVER_ITERATIONS_FILE, SOLVER_RETRY_HISTOGRAM_FILE,
@@ -519,6 +524,55 @@ pub struct GenericViolationWriteRecord {
     pub slack_cost: f64,
 }
 
+/// One exported LP dual that no entity table carries a column for.
+#[derive(Debug)]
+pub struct DualWriteRecord {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Declared node id visited at this stage.
+    pub node_id: i32,
+    /// Block index, or `None` for a row that holds for every block of the stage.
+    pub block_id: Option<u32>,
+    /// The `exports.duals` family of the row.
+    pub family: DualFamily,
+    /// The entity the row belongs to, where the family has one.
+    pub entity_id: Option<i32>,
+    /// The entity's cell the row belongs to, where the family has one.
+    pub cell: Option<i32>,
+    /// The row's element within the entity, where the family has one.
+    pub element: Option<i32>,
+    /// The dual times the cost scale factor, in the raw solver sign.
+    pub dual: f64,
+    /// The unit of the row, or `None` where it is that of the entity.
+    pub unit: Option<DualUnit>,
+}
+
+/// The unit of an LP row whose dual is written to `duals`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DualUnit {
+    /// hm³.
+    Hm3,
+    /// MW.
+    Mw,
+    /// m³/s.
+    M3s,
+    /// `MWh`.
+    Mwh,
+}
+
+impl DualUnit {
+    /// The unit's spelling in the output dictionary.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hm3 => "hm3",
+            Self::Mw => "MW",
+            Self::M3s => "m3/s",
+            Self::Mwh => "MWh",
+        }
+    }
+}
+
 /// Generic constraint activation for one (stage, block, constraint) tuple.
 #[derive(Debug)]
 pub struct GenericActivationWriteRecord {
@@ -592,6 +646,8 @@ pub struct StageWritePayload {
     pub generic_violations: Vec<GenericViolationWriteRecord>,
     /// Generic constraint activation records for this stage.
     pub generic_activation: Vec<GenericActivationWriteRecord>,
+    /// Exported dual records for this stage.
+    pub duals: Vec<DualWriteRecord>,
     /// Post-horizon commitment lane records for this stage.
     pub anticipated_lanes: Vec<AnticipatedLaneWriteRecord>,
 }
@@ -1205,6 +1261,23 @@ fn scenario_batch_generic_activation(
     Ok(Some(batch))
 }
 
+fn scenario_batch_duals(
+    _core: &SimulationBatchCore,
+    result: &ScenarioWritePayload,
+    scenario_id: i32,
+) -> Result<Option<RecordBatch>, OutputError> {
+    let n: usize = result.stages.iter().map(|s| s.duals.len()).sum();
+    if n == 0 {
+        return Ok(None);
+    }
+    let batch = build_duals_batch(
+        result.stages.iter().flat_map(|s| s.duals.iter()),
+        scenario_id,
+        n,
+    )?;
+    Ok(Some(batch))
+}
+
 fn scenario_batch_anticipated_lanes(
     _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
@@ -1308,6 +1381,11 @@ const SIMULATION_FAMILIES: &[SimulationFamily] = &[
         subpath: "anticipated_lanes",
         declared: family_declares_post_study,
         build: scenario_batch_anticipated_lanes,
+    },
+    SimulationFamily {
+        subpath: "duals",
+        declared: family_declared_by_its_rows,
+        build: scenario_batch_duals,
     },
 ];
 
@@ -2557,6 +2635,56 @@ fn build_generic_activation_batch<'a>(
 }
 
 #[allow(clippy::cast_possible_wrap)]
+fn build_duals_batch<'a>(
+    records: impl IntoIterator<Item = &'a DualWriteRecord>,
+    scenario_id: i32,
+    n: usize,
+) -> Result<RecordBatch, OutputError> {
+    let schema = duals_schema();
+
+    let mut scenario_id_col = Int32Builder::with_capacity(n);
+    let mut stage_id = Int32Builder::with_capacity(n);
+    let mut node_id = Int32Builder::with_capacity(n);
+    let mut block_id = Int32Builder::with_capacity(n);
+    let mut family = StringBuilder::with_capacity(n, n * 16);
+    let mut entity_id = Int32Builder::with_capacity(n);
+    let mut cell = Int32Builder::with_capacity(n);
+    let mut element = Int32Builder::with_capacity(n);
+    let mut dual = Float64Builder::with_capacity(n);
+    let mut unit = StringBuilder::with_capacity(n, n * 4);
+
+    for r in records {
+        scenario_id_col.append_value(scenario_id);
+        stage_id.append_value(r.stage_id as i32);
+        node_id.append_value(r.node_id);
+        block_id.append_option(r.block_id.map(|b| b as i32));
+        family.append_value(r.family.name());
+        entity_id.append_option(r.entity_id);
+        cell.append_option(r.cell);
+        element.append_option(r.element);
+        dual.append_value(r.dual);
+        unit.append_option(r.unit.map(DualUnit::name));
+    }
+
+    RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(scenario_id_col.finish()),
+            Arc::new(stage_id.finish()),
+            Arc::new(node_id.finish()),
+            Arc::new(block_id.finish()),
+            Arc::new(family.finish()),
+            Arc::new(entity_id.finish()),
+            Arc::new(cell.finish()),
+            Arc::new(element.finish()),
+            Arc::new(dual.finish()),
+            Arc::new(unit.finish()),
+        ],
+    )
+    .map_err(|e| OutputError::serialization("duals", e.to_string()))
+}
+
+#[allow(clippy::cast_possible_wrap)]
 fn build_anticipated_lanes_batch<'a>(
     records: impl IntoIterator<Item = &'a AnticipatedLaneWriteRecord>,
     scenario_id: i32,
@@ -3324,6 +3452,7 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         };
         let payload = ScenarioWritePayload {
@@ -3843,6 +3972,7 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         };
         writer
@@ -3912,6 +4042,7 @@ mod tests {
             ],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         };
         writer
@@ -4068,6 +4199,7 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         };
         writer
@@ -4154,6 +4286,7 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         };
         let stage1 = StageWritePayload {
@@ -4181,6 +4314,7 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         };
         writer
@@ -4329,6 +4463,115 @@ mod tests {
     }
 
     #[test]
+    fn duals_partition_holds_its_records_by_family_name() {
+        use arrow::array::{Float64Array, Int32Array, StringArray};
+
+        let tmp = tempfile::tempdir().expect("tempdir must succeed");
+        std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
+        let system = make_test_system();
+        let mut writer =
+            SimulationParquetWriter::new(tmp.path(), &system).expect("new must succeed");
+
+        let mut payload = make_scenario_payload(2, 2);
+        payload.stages[0].duals = vec![DualWriteRecord {
+            stage_id: 0,
+            node_id: 0,
+            block_id: Some(1),
+            family: DualFamily::GenericConstraint,
+            entity_id: Some(701),
+            cell: None,
+            element: None,
+            dual: -12.5,
+            unit: None,
+        }];
+        payload.stages[1].duals = vec![DualWriteRecord {
+            stage_id: 1,
+            node_id: 1,
+            block_id: None,
+            family: DualFamily::Cuts,
+            entity_id: Some(31),
+            cell: Some(1),
+            element: Some(4),
+            dual: 0.25,
+            unit: Some(DualUnit::Hm3),
+        }];
+        writer
+            .write_scenario(payload)
+            .expect("write_scenario must succeed");
+
+        let duals = read_first_batch(
+            &tmp.path()
+                .join("simulation/duals/scenario_id=0002/data.parquet"),
+        );
+        assert_eq!(duals.schema().fields(), duals_schema().fields());
+        assert_eq!(duals.num_rows(), 2);
+
+        let i32_col = |name: &str| -> Vec<Option<i32>> {
+            duals
+                .column_by_name(name)
+                .unwrap_or_else(|| panic!("{name} column must exist"))
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap_or_else(|| panic!("{name} must be Int32Array"))
+                .iter()
+                .collect()
+        };
+        let str_col = |name: &str| -> Vec<Option<String>> {
+            duals
+                .column_by_name(name)
+                .unwrap_or_else(|| panic!("{name} column must exist"))
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap_or_else(|| panic!("{name} must be StringArray"))
+                .iter()
+                .map(|v| v.map(str::to_string))
+                .collect()
+        };
+        let dual: Vec<Option<f64>> = duals
+            .column_by_name("dual")
+            .expect("dual column must exist")
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .expect("dual must be Float64Array")
+            .iter()
+            .collect();
+
+        assert_eq!(i32_col("scenario_id"), [Some(2), Some(2)]);
+        assert_eq!(i32_col("stage_id"), [Some(0), Some(1)]);
+        assert_eq!(i32_col("block_id"), [Some(1), None]);
+        assert_eq!(
+            str_col("family"),
+            [
+                Some("generic_constraint".to_string()),
+                Some("cuts".to_string())
+            ]
+        );
+        assert_eq!(i32_col("entity_id"), [Some(701), Some(31)]);
+        assert_eq!(i32_col("cell"), [None, Some(1)]);
+        assert_eq!(i32_col("element"), [None, Some(4)]);
+        assert_eq!(dual, [Some(-12.5), Some(0.25)]);
+        assert_eq!(str_col("unit"), [None, Some("hm3".to_string())]);
+    }
+
+    #[test]
+    fn no_duals_partition_without_records() {
+        let tmp = tempfile::tempdir().expect("tempdir must succeed");
+        std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
+        let system = make_test_system();
+        let mut writer =
+            SimulationParquetWriter::new(tmp.path(), &system).expect("new must succeed");
+
+        writer
+            .write_scenario(make_scenario_payload(3, 2))
+            .expect("write_scenario must succeed");
+
+        assert!(
+            !tmp.path().join("simulation/duals").exists(),
+            "simulation/duals must not exist without dual records"
+        );
+    }
+
+    #[test]
     fn no_generic_activation_partition_without_records() {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
@@ -4347,14 +4590,14 @@ mod tests {
     }
 
     /// `SIMULATION_FAMILIES` must list every entity family exactly once: the
-    /// 14 `Vec` fields of `StageWritePayload` plus `ScenarioWritePayload`'s own
+    /// 15 `Vec` fields of `StageWritePayload` plus `ScenarioWritePayload`'s own
     /// scenario-level `transit_seed`. This count is a manual pin, not a
     /// reflection-derived count (Rust has no runtime enumeration of a struct's
     /// fields) — adding or removing a family must add or remove its row and
     /// update this count in the same change.
     #[test]
     fn simulation_family_table_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_FAMILY_COUNT: usize = 15;
+        const EXPECTED_FAMILY_COUNT: usize = 16;
         assert_eq!(
             SIMULATION_FAMILIES.len(),
             EXPECTED_FAMILY_COUNT,
@@ -4386,6 +4629,7 @@ mod tests {
             "transit_seed",
             "generic_activation",
             "anticipated_lanes",
+            "duals",
         ] {
             assert!(
                 subpaths.contains(&expected),

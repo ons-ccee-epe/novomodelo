@@ -174,6 +174,15 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         schema: "generic_activation",
     },
     FileRegistryEntry {
+        path: "simulation/duals",
+        layout: FileLayout::Hive {
+            partition_by: &["scenario_id"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Simulation,
+        schema: "duals",
+    },
+    FileRegistryEntry {
         path: "simulation/paths.parquet",
         layout: FileLayout::File,
         format: FileFormat::Parquet,
@@ -463,6 +472,15 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         schema: "forward_pass_generic_activation",
     },
     FileRegistryEntry {
+        path: "training/forward_passes/duals",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_duals",
+    },
+    FileRegistryEntry {
         path: "training/forward_passes/anticipated_lanes",
         layout: FileLayout::Hive {
             partition_by: &["iteration", "forward_pass"],
@@ -556,7 +574,7 @@ mod tests {
 
     #[test]
     fn every_output_file_names_a_registry_schema_and_every_schema_backs_a_file() {
-        const EXPECTED_FILE_COUNT: usize = 54;
+        const EXPECTED_FILE_COUNT: usize = 56;
         let mut problems: Vec<String> = Vec::new();
         if OUTPUT_FILES.len() != EXPECTED_FILE_COUNT {
             problems.push(format!(

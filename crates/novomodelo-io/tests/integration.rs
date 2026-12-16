@@ -1175,6 +1175,7 @@ fn empty_stage_write_payload(
         transit_buckets: vec![],
         generic_violations: vec![],
         generic_activation: vec![],
+        duals: vec![],
         anticipated_lanes: vec![],
     }
 }

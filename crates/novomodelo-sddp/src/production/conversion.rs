@@ -2,21 +2,21 @@
 
 use novomodelo_io::output::simulation_writer::{
     AnticipatedLaneWriteRecord, BusWriteRecord, ContractWriteRecord, CostWriteRecord,
-    ExchangeWriteRecord, GenericActivationWriteRecord, GenericViolationWriteRecord,
-    HydroBusWriteRecord, HydroWriteRecord, InflowLagWriteRecord, NonControllableWriteRecord,
-    PumpingWriteRecord, ScenarioWritePayload, StageWritePayload, ThermalWriteRecord,
-    TransitBucketWriteRecord, TransitSeedWriteRecord,
+    DualWriteRecord, ExchangeWriteRecord, GenericActivationWriteRecord,
+    GenericViolationWriteRecord, HydroBusWriteRecord, HydroWriteRecord, InflowLagWriteRecord,
+    NonControllableWriteRecord, PumpingWriteRecord, ScenarioWritePayload, StageWritePayload,
+    ThermalWriteRecord, TransitBucketWriteRecord, TransitSeedWriteRecord,
 };
 
 #[cfg(test)]
 use crate::setup::NodeId;
 use crate::simulation::types::{
     SimulationAnticipatedLaneResult, SimulationBusResult, SimulationContractResult,
-    SimulationCostResult, SimulationExchangeResult, SimulationGenericActivationResult,
-    SimulationGenericViolationResult, SimulationHydroBusResult, SimulationHydroResult,
-    SimulationInflowLagResult, SimulationNonControllableResult, SimulationPumpingResult,
-    SimulationScenarioResult, SimulationStageResult, SimulationThermalResult,
-    SimulationTransitBucketResult, SimulationTransitSeedResult,
+    SimulationCostResult, SimulationDualResult, SimulationExchangeResult,
+    SimulationGenericActivationResult, SimulationGenericViolationResult, SimulationHydroBusResult,
+    SimulationHydroResult, SimulationInflowLagResult, SimulationNonControllableResult,
+    SimulationPumpingResult, SimulationScenarioResult, SimulationStageResult,
+    SimulationThermalResult, SimulationTransitBucketResult, SimulationTransitSeedResult,
 };
 
 impl IntoWriteRecord for SimulationCostResult {
@@ -314,6 +314,24 @@ impl IntoWriteRecord for SimulationGenericActivationResult {
     }
 }
 
+impl IntoWriteRecord for SimulationDualResult {
+    type Record = DualWriteRecord;
+    fn into_write_record(self, node_id: i32) -> DualWriteRecord {
+        let s = self;
+        DualWriteRecord {
+            stage_id: s.stage_id,
+            node_id,
+            block_id: s.block_id,
+            family: s.family,
+            entity_id: s.entity_id,
+            cell: s.cell,
+            element: s.element,
+            dual: s.dual,
+            unit: s.unit,
+        }
+    }
+}
+
 impl From<SimulationTransitSeedResult> for TransitSeedWriteRecord {
     fn from(src: SimulationTransitSeedResult) -> Self {
         Self {
@@ -363,6 +381,7 @@ impl From<SimulationStageResult> for StageWritePayload {
             transit_buckets: with_node(src.transit_buckets, node_id),
             generic_violations: with_node(src.generic_violations, node_id),
             generic_activation: with_node(src.generic_activation, node_id),
+            duals: with_node(src.duals, node_id),
             anticipated_lanes: with_node(src.anticipated_lanes, node_id),
         }
     }
@@ -606,6 +625,7 @@ mod tests {
             ],
             generic_violations: vec![make_generic_violation(stage_id, 0)],
             generic_activation: vec![],
+            duals: vec![],
             anticipated_lanes: vec![],
         }
     }
