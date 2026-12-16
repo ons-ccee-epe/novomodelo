@@ -859,6 +859,166 @@ fn pt_br_diagnostics_differ_from_en() {
     }
 }
 
+fn one_line(text: &str) -> String {
+    text.replace('\n', "\\n")
+}
+
+fn assert_area_golden(rel: &str, blocks: &[(String, Vec<Case>)]) {
+    let cases: Vec<(&str, Vec<String>)> = blocks
+        .iter()
+        .map(|(block, cases)| {
+            let lines = cases
+                .iter()
+                .map(|case| {
+                    let text = if cfg!(feature = "pt-br") {
+                        &case.pt
+                    } else {
+                        &case.en
+                    };
+                    format!("{} = {}", case.name, one_line(text))
+                })
+                .collect();
+            (block.as_str(), lines)
+        })
+        .collect();
+    crate::golden::assert_golden(rel, &crate::golden::render_cases(&cases));
+}
+
+fn catalogue_item_blocks() -> Vec<(String, Vec<Case>)> {
+    COVERED_TRAITS
+        .iter()
+        .map(|name| ((*name).to_string(), cases_for(name)))
+        .chain([("extra".to_string(), extra_catalogue_cases())])
+        .collect()
+}
+
+fn extra_catalogue_cases() -> Vec<Case> {
+    vec![
+        constant!(COLOR_LONG_HELP),
+        constant!(COLOR_AUTO_HELP),
+        constant!(COLOR_ALWAYS_HELP),
+        constant!(BOUNDARY_DIMENSION_ONLY),
+        constant!(VALIDATE_BOUNDARY_DIMENSION_ONLY),
+        constant!(VALIDATE_OUTPUT_HELP),
+        Case {
+            name: "init_unknown_template bogus 1dtoy, other",
+            ..method!(init_unknown_template("bogus", "1dtoy, other"))
+        },
+        Case {
+            name: "policy_warm_start_loaded 12",
+            ..method!(policy_warm_start_loaded(12))
+        },
+        Case {
+            name: "policy_warm_start_loaded 1",
+            ..method!(policy_warm_start_loaded(1))
+        },
+        constant!(INIT_1DTOY_THERMALS_DESCRIPTION),
+        constant!(INIT_1DTOY_CONFIG_DESCRIPTION),
+        constant!(INIT_ABOUT),
+        constant!(INIT_TEMPLATE_HELP),
+        Case {
+            name: "parse_subcommand_argument_tip 'run --comm-backend'",
+            ..method!(parse_subcommand_argument_tip("'run --comm-backend'"))
+        },
+        Case {
+            name: "training_policy_rows 10 10 1 None",
+            ..method!(training_policy_rows(10, 10, 1, None))
+        },
+        Case {
+            name: "training_policy_rows 11 11 2 None",
+            ..method!(training_policy_rows(11, 11, 2, None))
+        },
+        constant!(STOCHASTIC_CONTEXT_MISSING_ON_ROOT),
+        constant!(HYDRO_MODELS_MISSING_ON_ROOT),
+        constant!(PRE_TRAINING_EXPORT_FAILED),
+        constant!(ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN),
+        Case {
+            name: "non_root_hydro_preprocessing_error bad table",
+            ..method!(non_root_hydro_preprocessing_error("bad table"))
+        },
+        Case {
+            name: "rank_fingerprint_exchange_failed peer lost",
+            ..method!(rank_fingerprint_exchange_failed("peer lost"))
+        },
+        Case {
+            name: "rank_fingerprint_mismatch PAR model 0xaa 0xbb",
+            ..method!(rank_fingerprint_mismatch("PAR model", 0xaa, 0xbb))
+        },
+        constant!(BROADCAST_ROOT_FAILED),
+        constant!(BROADCAST_ROOT_VALUE_LOST),
+        Case {
+            name: "execution_threads_per_rank Funneled 8",
+            ..method!(execution_threads_per_rank(Some("Funneled"), 8))
+        },
+        Case {
+            name: "execution_threads_per_rank None 1",
+            ..method!(execution_threads_per_rank(None::<&str>, 1))
+        },
+        constant!(PEER_FAILURE_MESSAGE),
+        constant!(PEER_FAILURE_CONTEXT),
+        Case {
+            name: "comm_error CommError::InvalidRoot",
+            ..method!(comm_error(&named_sample(
+                comm_error_samples(),
+                "CommError::InvalidRoot"
+            )))
+        },
+        Case {
+            name: "simulation_error SimulationError::Communication",
+            ..method!(simulation_error(&named_sample(
+                simulation_error_samples(),
+                "SimulationError::Communication"
+            )))
+        },
+        constant!(ROOT_CONFIG_MISSING),
+        Case {
+            name: "rank_prefix 3",
+            ..method!(rank_prefix(3))
+        },
+        constant!(BOUNDARY_POLICY_MISSING),
+        constant!(RUN_COMM_BACKEND_HELP),
+        constant!(RUN_COMM_BACKEND_LONG_HELP),
+        constant!(COMM_BACKEND_AUTO_HELP),
+        constant!(RUN_THREADS_HELP),
+        Case {
+            name: "rank_panicked 3",
+            ..method!(rank_panicked(3))
+        },
+        constant!(SIMULATION_DRAIN_PANICKED),
+        constant!(SIMULATION_PEER_FAILED),
+        Case {
+            name: "signal_reraise_failed 15 bad signal",
+            ..method!(signal_reraise_failed(15, "bad signal"))
+        },
+        Case {
+            name: "signal_handler_registration_failed denied",
+            ..method!(signal_handler_registration_failed("denied"))
+        },
+        constant!(RAYON_ZERO_THREADS),
+        Case {
+            name: "simulation_pool_init_failed CLP no license",
+            ..method!(simulation_pool_init_failed("CLP", "no license"))
+        },
+        constant!(RAYON_POOL_INIT_FAILED),
+        constant!(BANNER_TAGLINE),
+        constant!(ABOUT),
+        constant!(LP_AVG_LABEL),
+        Case {
+            name: "lp_solves 10 7 2 1",
+            ..method!(lp_solves(10, 7, 2, 1))
+        },
+        Case {
+            name: "simulation_completed_failed 98 2",
+            ..method!(simulation_completed_failed(98, 2))
+        },
+    ]
+}
+
+#[test]
+fn catalogue_items_match_golden() {
+    assert_area_golden("unit/catalogue-items.txt", &catalogue_item_blocks());
+}
+
 #[test]
 fn payload_lines_match_golden() {
     let families = [

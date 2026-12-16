@@ -19,6 +19,10 @@ goldens/{en,pt-br,neutral}/{unit,e2e}/<name>.{txt,stdout,stderr,manifest}
   and `goldens/pt-br/...` with `--features pt-br`; `assert_neutral(...)` reads
   `goldens/neutral/...` in both.
 
+Some `unit/` goldens hold one line per catalogue item or sample, as `<label> = <text>`
+with each newline shown as `\n`. That keeps the en and pt-br files aligned line by line
+for `scripts/i18n/compare_goldens.py`.
+
 ## Oracles
 
 - `en`: the output the default binary produces. A byte change in it is a change of the
