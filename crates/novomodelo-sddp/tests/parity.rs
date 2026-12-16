@@ -3995,12 +3995,12 @@ mod hydro_unit_neutrality {
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{BlockMode, Stage};
     use novomodelo_core::test_support::{
-        HydroUnitSpec, HydroUnitStateSpec, UnitGroupSpec, make_hydro_unit, make_hydro_unit_state,
-        make_unit_group,
+        HydroUnitSpec, HydroUnitStateSpec, UnitGroupSpec, date_time, make_hydro_unit,
+        make_hydro_unit_state, make_unit_group,
     };
     use novomodelo_core::{
         DeficitSegment, EntityId, HydroGenerationModel, HydroStorage, HydroTurbineType, HydroUnit,
-        HydroUnitGroup, HydroUnitInitialState, HydroUnitStatus, InitialConditions, System,
+        HydroUnitGroup, HydroUnitInitialState, HydroUnitSwitch, InitialConditions, System,
         SystemBuilder,
     };
     use novomodelo_io::config::{
@@ -4123,44 +4123,22 @@ mod hydro_unit_neutrality {
     }
 
     fn declared_unit_states() -> Vec<HydroUnitInitialState> {
-        vec![
-            make_hydro_unit_state(HydroUnitStateSpec {
-                hydro_id: HYDRO_ID,
-                group_id: GROUP_A_ID,
-                unit_id: 1,
-                status: HydroUnitStatus::On,
-                time_in_state_hours: 2.0,
-                previous_generation_mw: 25.0,
-                previous_turbined_m3s: 45.0,
-            }),
-            make_hydro_unit_state(HydroUnitStateSpec {
-                hydro_id: HYDRO_ID,
-                group_id: GROUP_A_ID,
-                unit_id: 2,
-                status: HydroUnitStatus::Off,
-                time_in_state_hours: 1.0,
-                previous_generation_mw: 0.0,
-                previous_turbined_m3s: 0.0,
-            }),
-            make_hydro_unit_state(HydroUnitStateSpec {
-                hydro_id: HYDRO_ID,
-                group_id: GROUP_B_ID,
-                unit_id: 1,
-                status: HydroUnitStatus::On,
-                time_in_state_hours: 3.0,
-                previous_generation_mw: 30.0,
-                previous_turbined_m3s: 10.0,
-            }),
-            make_hydro_unit_state(HydroUnitStateSpec {
-                hydro_id: HYDRO_ID,
-                group_id: GROUP_B_ID,
-                unit_id: 2,
-                status: HydroUnitStatus::Off,
-                time_in_state_hours: 2.0,
-                previous_generation_mw: 0.0,
-                previous_turbined_m3s: 0.0,
-            }),
+        [
+            (GROUP_A_ID, 1, HydroUnitSwitch::On, "2023-12-31T22:00:00"),
+            (GROUP_A_ID, 2, HydroUnitSwitch::Off, "2023-12-31T23:00:00"),
+            (GROUP_B_ID, 1, HydroUnitSwitch::On, "2023-12-31T21:00:00"),
+            (GROUP_B_ID, 2, HydroUnitSwitch::Off, "2023-12-31T22:00:00"),
         ]
+        .map(|(group_id, unit_id, last_switch, switched_at)| {
+            make_hydro_unit_state(HydroUnitStateSpec {
+                hydro_id: HYDRO_ID,
+                group_id,
+                unit_id,
+                last_switch,
+                switched_at: date_time(switched_at),
+            })
+        })
+        .to_vec()
     }
 
     fn build_system(

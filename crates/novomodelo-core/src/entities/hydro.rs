@@ -256,8 +256,10 @@ pub enum HydroTurbineType {
 
 /// One generating unit of a hydro unit group, injecting at its group's bus.
 /// A unit has no productivity: its generation and turbined-flow bounds are
-/// independent, with no conversion between them. The two durations are physical
-/// hours on one on/off clock.
+/// independent, with no conversion between them.
+///
+/// Minimum up time runs from switch-on to the next switch-off, and minimum down time from
+/// switch-off to the next switch-on. Both switches are instantaneous.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HydroUnit {

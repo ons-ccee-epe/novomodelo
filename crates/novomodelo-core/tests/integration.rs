@@ -11,14 +11,16 @@
 
 use chrono::NaiveDate;
 use novomodelo_core::test_support::{
-    BusSpec, ContractSpec, HydroSpec, LineSpec, NcsSpec, PumpingSpec, ThermalSpec, UnitGroupSpec,
-    date_time, make_bus, make_contract, make_hydro, make_line, make_ncs, make_pumping_station,
+    BusSpec, ContractSpec, HydroSpec, HydroUnitSpec, HydroUnitStateSpec, LineSpec, NcsSpec,
+    PumpingSpec, ThermalSpec, UnitGroupSpec, date_time, make_bus, make_contract, make_hydro,
+    make_hydro_unit, make_hydro_unit_state, make_line, make_ncs, make_pumping_station,
     make_thermal, make_thermal_unit, make_thermal_unit_state, make_unit_group,
 };
 use novomodelo_core::{
     Bus, DeficitSegment, DiversionChannel, EnergyContract, EntityId, FillingConfig, Hydro,
-    HydroUnitGroup, InitialConditions, Line, NonControllableSource, PumpingStation, SystemBuilder,
-    Thermal, ThermalUnit, ThermalUnitInitialState, ThermalUnitSwitch, ValidationError,
+    HydroUnitGroup, HydroUnitSwitch, InitialConditions, Line, NonControllableSource,
+    PumpingStation, SystemBuilder, Thermal, ThermalUnit, ThermalUnitInitialState,
+    ThermalUnitSwitch, ValidationError,
 };
 
 fn deficit_bus(id: i32) -> Bus {
@@ -204,6 +206,75 @@ fn thermal_unit_data_built_through_public_api_is_canonical() {
         .collect();
     assert_eq!(unit_ids, vec![1, 2]);
     assert_eq!(record_keys, vec![(1, 1), (1, 2)]);
+}
+
+#[test]
+fn hydro_unit_data_built_through_public_api_is_canonical() {
+    let group = |id, unit_ids: [i32; 2]| HydroUnitGroup {
+        units: unit_ids
+            .map(|unit_id| {
+                make_hydro_unit(HydroUnitSpec {
+                    id: unit_id,
+                    min_generation_mw: 50.0,
+                    max_generation_mw: 225.0,
+                    min_turbined_m3s: 60.0,
+                    max_turbined_m3s: 250.0,
+                    ..Default::default()
+                })
+            })
+            .to_vec(),
+        ..sized_unit_group(id, 1)
+    };
+    let mut hydro = sized_hydro(1, 1, None);
+    hydro.unit_groups = vec![group(2, [2, 1]), group(1, [3, 1])];
+    let record = |group_id, unit_id, last_switch, switched_at| {
+        make_hydro_unit_state(HydroUnitStateSpec {
+            hydro_id: 1,
+            group_id,
+            unit_id,
+            last_switch,
+            switched_at: date_time(switched_at),
+        })
+    };
+
+    let system = SystemBuilder::new()
+        .buses(vec![deficit_bus(1)])
+        .hydros(vec![hydro])
+        .initial_conditions(InitialConditions {
+            hydro_unit_states: vec![
+                record(2, 2, HydroUnitSwitch::On, "2023-12-31T12:00:00"),
+                record(1, 3, HydroUnitSwitch::Off, "2023-12-30T00:00:00"),
+                record(2, 1, HydroUnitSwitch::Off, "2020-01-01T00:00:00"),
+                record(1, 1, HydroUnitSwitch::On, "2023-12-31T18:00:00"),
+            ],
+            ..InitialConditions::default()
+        })
+        .build()
+        .expect("hydro with units and records must be valid");
+
+    let unit_keys: Vec<(i32, i32)> = system
+        .hydro(EntityId(1))
+        .expect("hydro 1 is built")
+        .unit_groups
+        .iter()
+        .flat_map(|g| g.units.iter().map(|u| (g.id.0, u.id.0)))
+        .collect();
+    let records: Vec<(i32, i32, HydroUnitSwitch)> = system
+        .initial_conditions()
+        .hydro_unit_states
+        .iter()
+        .map(|s| (s.group_id.0, s.unit_id.0, s.last_switch))
+        .collect();
+    assert_eq!(unit_keys, vec![(1, 1), (1, 3), (2, 1), (2, 2)]);
+    assert_eq!(
+        records,
+        vec![
+            (1, 1, HydroUnitSwitch::On),
+            (1, 3, HydroUnitSwitch::Off),
+            (2, 1, HydroUnitSwitch::Off),
+            (2, 2, HydroUnitSwitch::On),
+        ]
+    );
 }
 
 #[test]

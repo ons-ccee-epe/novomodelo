@@ -320,48 +320,14 @@ pub enum HydroUnitStateViolation {
     UnknownGroup,
     /// The group declares no unit with the record's `unit_id`.
     UnknownUnit,
-    /// Time in state is negative or not finite.
-    InvalidTimeInState {
-        /// Declared time in the current state \[h\].
-        time_in_state_hours: f64,
-    },
-    /// Previous generation is negative or not finite.
-    InvalidPreviousGeneration {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-    },
-    /// Previous turbined flow is negative or not finite.
-    InvalidPreviousTurbined {
-        /// Declared previous turbined flow \[m³/s\].
-        previous_turbined_m3s: f64,
-    },
-    /// Status `Off` with a non-zero previous generation.
-    OffWithGeneration {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-    },
-    /// Status `Off` with a non-zero previous turbined flow.
-    OffWithTurbinedFlow {
-        /// Declared previous turbined flow \[m³/s\].
-        previous_turbined_m3s: f64,
-    },
-    /// Status `On` with a previous generation outside the unit's generation bounds.
-    OnGenerationOutsideBounds {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-        /// Unit minimum generation \[MW\].
-        min_generation_mw: f64,
-        /// Unit maximum generation \[MW\].
-        max_generation_mw: f64,
-    },
-    /// Status `On` with a previous turbined flow outside the unit's turbined-flow bounds.
-    OnTurbinedOutsideBounds {
-        /// Declared previous turbined flow \[m³/s\].
-        previous_turbined_m3s: f64,
-        /// Unit minimum turbined flow \[m³/s\].
-        min_turbined_m3s: f64,
-        /// Unit maximum turbined flow \[m³/s\].
-        max_turbined_m3s: f64,
+    /// The group declares this unit but no record has its key.
+    MissingRecord,
+    /// The last switch lies after the study start.
+    SwitchedAfterStudyStart {
+        /// Time of the last switch.
+        switched_at: NaiveDateTime,
+        /// Study start.
+        t0: NaiveDateTime,
     },
 }
 
@@ -642,54 +608,10 @@ impl fmt::Display for HydroUnitStateViolation {
             Self::UnknownHydro => write!(f, "no hydro plant has this id"),
             Self::UnknownGroup => write!(f, "the plant declares no unit group with this id"),
             Self::UnknownUnit => write!(f, "the unit group declares no unit with this id"),
-            Self::InvalidTimeInState {
-                time_in_state_hours,
-            } => write!(
-                f,
-                "time_in_state_hours must be finite and >= 0, got {time_in_state_hours}"
-            ),
-            Self::InvalidPreviousGeneration {
-                previous_generation_mw,
-            } => write!(
-                f,
-                "previous_generation_mw must be finite and >= 0, got {previous_generation_mw}"
-            ),
-            Self::InvalidPreviousTurbined {
-                previous_turbined_m3s,
-            } => write!(
-                f,
-                "previous_turbined_m3s must be finite and >= 0, got {previous_turbined_m3s}"
-            ),
-            Self::OffWithGeneration {
-                previous_generation_mw,
-            } => write!(
-                f,
-                "status Off requires previous_generation_mw == 0, got {previous_generation_mw} MW"
-            ),
-            Self::OffWithTurbinedFlow {
-                previous_turbined_m3s,
-            } => write!(
-                f,
-                "status Off requires previous_turbined_m3s == 0, got {previous_turbined_m3s} m³/s"
-            ),
-            Self::OnGenerationOutsideBounds {
-                previous_generation_mw,
-                min_generation_mw,
-                max_generation_mw,
-            } => write!(
-                f,
-                "status On requires previous_generation_mw in \
-                 [{min_generation_mw}, {max_generation_mw}] MW, got {previous_generation_mw} MW"
-            ),
-            Self::OnTurbinedOutsideBounds {
-                previous_turbined_m3s,
-                min_turbined_m3s,
-                max_turbined_m3s,
-            } => write!(
-                f,
-                "status On requires previous_turbined_m3s in \
-                 [{min_turbined_m3s}, {max_turbined_m3s}] m³/s, got {previous_turbined_m3s} m³/s"
-            ),
+            Self::MissingRecord => write!(f, "no initial-state record for this unit"),
+            Self::SwitchedAfterStudyStart { switched_at, t0 } => {
+                write!(f, "switched_at {switched_at} is after the study start {t0}")
+            }
         }
     }
 }
@@ -1006,7 +928,7 @@ mod tests {
             unit_id: EntityId(8),
             violation,
         };
-        let cases: [(ValidationError, &[&str]); 11] = [
+        let cases: [(ValidationError, &[&str]); 6] = [
             (
                 error(HydroUnitStateViolation::DuplicateRecord),
                 &[
@@ -1027,50 +949,15 @@ mod tests {
                 &["the unit group declares no unit"],
             ),
             (
-                error(HydroUnitStateViolation::InvalidTimeInState {
-                    time_in_state_hours: -1.5,
-                }),
-                &["time_in_state_hours", "-1.5"],
+                error(HydroUnitStateViolation::MissingRecord),
+                &["no initial-state record for this unit"],
             ),
             (
-                error(HydroUnitStateViolation::InvalidPreviousGeneration {
-                    previous_generation_mw: -2.5,
+                error(HydroUnitStateViolation::SwitchedAfterStudyStart {
+                    switched_at: date_time("2026-04-02T00:00:01"),
+                    t0: date_time("2026-04-02T00:00:00"),
                 }),
-                &["previous_generation_mw", "-2.5"],
-            ),
-            (
-                error(HydroUnitStateViolation::InvalidPreviousTurbined {
-                    previous_turbined_m3s: -3.5,
-                }),
-                &["previous_turbined_m3s", "-3.5"],
-            ),
-            (
-                error(HydroUnitStateViolation::OffWithGeneration {
-                    previous_generation_mw: 5.5,
-                }),
-                &["status Off", "5.5 MW"],
-            ),
-            (
-                error(HydroUnitStateViolation::OffWithTurbinedFlow {
-                    previous_turbined_m3s: 6.5,
-                }),
-                &["status Off", "6.5 m³/s"],
-            ),
-            (
-                error(HydroUnitStateViolation::OnGenerationOutsideBounds {
-                    previous_generation_mw: 10.5,
-                    min_generation_mw: 20.5,
-                    max_generation_mw: 60.5,
-                }),
-                &["status On", "[20.5, 60.5] MW", "got 10.5 MW"],
-            ),
-            (
-                error(HydroUnitStateViolation::OnTurbinedOutsideBounds {
-                    previous_turbined_m3s: 70.5,
-                    min_turbined_m3s: 10.5,
-                    max_turbined_m3s: 30.5,
-                }),
-                &["status On", "[10.5, 30.5] m³/s", "got 70.5 m³/s"],
+                &["switched_at 2026-04-02 00:00:01 is after the study start 2026-04-02 00:00:00"],
             ),
         ];
         for (err, needles) in cases {

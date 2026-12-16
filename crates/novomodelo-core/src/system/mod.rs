@@ -2397,6 +2397,20 @@ mod tests {
         let system = SystemBuilder::new()
             .buses(vec![bus0, bus4, bus9])
             .hydros(vec![hydro])
+            .initial_conditions(InitialConditions {
+                hydro_unit_states: [2, 4, 6]
+                    .into_iter()
+                    .map(|unit_id| {
+                        make_hydro_unit_state(HydroUnitStateSpec {
+                            hydro_id: 1,
+                            group_id: 7,
+                            unit_id,
+                            ..Default::default()
+                        })
+                    })
+                    .collect(),
+                ..InitialConditions::default()
+            })
             .build()
             .expect("valid system");
 
@@ -2554,6 +2568,20 @@ mod tests {
                     ..Default::default()
                 })])
                 .hydros(vec![hydro])
+                .initial_conditions(InitialConditions {
+                    hydro_unit_states: unit_ids
+                        .into_iter()
+                        .map(|unit_id| {
+                            make_hydro_unit_state(HydroUnitStateSpec {
+                                hydro_id: 1,
+                                group_id: 0,
+                                unit_id,
+                                ..Default::default()
+                            })
+                        })
+                        .collect(),
+                    ..InitialConditions::default()
+                })
                 .build()
                 .expect("valid system")
         };
@@ -2587,7 +2615,7 @@ mod tests {
                 .collect();
             hydro
         };
-        let make_system = |order: [(i32, i32, i32); 3]| {
+        let make_system = |order: [(i32, i32, i32); 4]| {
             SystemBuilder::new()
                 .buses(vec![make_bus(BusSpec {
                     id: 1,
@@ -2614,9 +2642,11 @@ mod tests {
         };
 
         let bytes_a =
-            postcard::to_allocvec(&make_system([(2, 0, 1), (1, 0, 2), (1, 0, 1)])).unwrap();
+            postcard::to_allocvec(&make_system([(2, 0, 1), (1, 0, 2), (2, 0, 2), (1, 0, 1)]))
+                .unwrap();
         let bytes_b =
-            postcard::to_allocvec(&make_system([(1, 0, 1), (2, 0, 1), (1, 0, 2)])).unwrap();
+            postcard::to_allocvec(&make_system([(1, 0, 1), (2, 0, 2), (2, 0, 1), (1, 0, 2)]))
+                .unwrap();
 
         assert_eq!(
             bytes_a, bytes_b,
@@ -2631,7 +2661,7 @@ mod tests {
             AnticipatedCommitmentHistory, BoundsCountsSpec, BoundsDefaults, BusStagePenalties,
             ConstraintExpression, ContractBlockBounds, CorrelationEntity, CorrelationGroup,
             CorrelationProfile, CorrelationScheduleEntry, DeficitSegment, HydroBlockBounds,
-            HydroPastDefluence, HydroPenalties, HydroStageBounds, HydroStorage, HydroUnitStatus,
+            HydroPastDefluence, HydroPenalties, HydroStageBounds, HydroStorage, HydroUnitSwitch,
             LineBlockBounds, LineStagePenalties, LinearTerm, NcsStagePenalties,
             PenaltiesCountsSpec, PenaltiesDefaults, PenaltyBasis, PolicyGraphType, PostStudyStage,
             PumpingBlockBounds, RecentObservation, SlackConfig, ThermalBlockBounds,
@@ -3082,26 +3112,22 @@ mod tests {
                 "2024-01-01T00:00:00",
                 45.0,
             )],
-            hydro_unit_states: vec![
+            hydro_unit_states: [
+                (10, 1, HydroUnitSwitch::On, "2023-12-31T19:30:00"),
+                (10, 2, HydroUnitSwitch::Off, "2023-12-31T20:15:00"),
+                (20, 1, HydroUnitSwitch::On, "2023-12-30T06:00:00"),
+                (20, 2, HydroUnitSwitch::Off, "2023-12-31T16:45:30"),
+            ]
+            .map(|(group_id, unit_id, last_switch, switched_at)| {
                 make_hydro_unit_state(HydroUnitStateSpec {
                     hydro_id: 1,
-                    group_id: 10,
-                    unit_id: 1,
-                    status: HydroUnitStatus::On,
-                    time_in_state_hours: 4.5,
-                    previous_generation_mw: 0.125,
-                    previous_turbined_m3s: 0.1875,
-                }),
-                make_hydro_unit_state(HydroUnitStateSpec {
-                    hydro_id: 1,
-                    group_id: 20,
-                    unit_id: 2,
-                    status: HydroUnitStatus::Off,
-                    time_in_state_hours: 7.25,
-                    previous_generation_mw: 0.0,
-                    previous_turbined_m3s: 0.0,
-                }),
-            ],
+                    group_id,
+                    unit_id,
+                    last_switch,
+                    switched_at: date_time(switched_at),
+                })
+            })
+            .to_vec(),
         };
 
         let generic_constraints = vec![GenericConstraint {

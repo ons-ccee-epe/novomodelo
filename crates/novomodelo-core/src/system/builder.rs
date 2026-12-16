@@ -518,6 +518,7 @@ impl SystemBuilder {
             &self.initial_conditions.hydro_unit_states,
             &self.hydros,
             &hydro_index,
+            t0,
             &mut errors,
         );
 
@@ -606,11 +607,11 @@ mod tests {
     use crate::{
         Block, BlockMode, BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, DeficitSegment,
         HydroBlockBounds, HydroPenalties, HydroStageBounds, HydroUnitGroupViolation,
-        HydroUnitStateViolation, HydroUnitStatus, HydroUnitViolation, LineBlockBounds, NoiseMethod,
-        PowerTrajectory, PumpingBlockBounds, ScenarioSourceConfig, StageRiskConfig,
-        StageStateConfig, ThermalBlockBounds, ThermalUnit, ThermalUnitInitialState,
-        ThermalUnitPastGeneration, ThermalUnitPastGenerationViolation, ThermalUnitPhase,
-        ThermalUnitStateViolation, ThermalUnitSwitch, ThermalUnitViolation, thermal_unit_phase_at,
+        HydroUnitStateViolation, HydroUnitViolation, LineBlockBounds, NoiseMethod, PowerTrajectory,
+        PumpingBlockBounds, ScenarioSourceConfig, StageRiskConfig, StageStateConfig,
+        ThermalBlockBounds, ThermalUnit, ThermalUnitInitialState, ThermalUnitPastGeneration,
+        ThermalUnitPastGenerationViolation, ThermalUnitPhase, ThermalUnitStateViolation,
+        ThermalUnitSwitch, ThermalUnitViolation, thermal_unit_phase_at,
     };
     use chrono::NaiveDateTime;
 
@@ -825,6 +826,19 @@ mod tests {
                 ..Default::default()
             })])
             .hydros(vec![hydro])
+            .initial_conditions(InitialConditions {
+                hydro_unit_states: [(1, 0, 3), (1, 0, 5), (1, 0, 7), (1, 1, 1), (1, 1, 4)]
+                    .map(|(hydro_id, group_id, unit_id)| {
+                        make_hydro_unit_state(HydroUnitStateSpec {
+                            hydro_id,
+                            group_id,
+                            unit_id,
+                            ..Default::default()
+                        })
+                    })
+                    .to_vec(),
+                ..InitialConditions::default()
+            })
             .build()
             .expect("hydro with units is valid");
 
@@ -1150,6 +1164,19 @@ mod tests {
                 ..Default::default()
             })])
             .hydros(vec![plant(2, vec![second]), plant(1, vec![first])])
+            .initial_conditions(InitialConditions {
+                hydro_unit_states: [(1, 0, 1), (1, 0, 2), (2, 0, 3)]
+                    .map(|(hydro_id, group_id, unit_id)| {
+                        make_hydro_unit_state(HydroUnitStateSpec {
+                            hydro_id,
+                            group_id,
+                            unit_id,
+                            ..Default::default()
+                        })
+                    })
+                    .to_vec(),
+                ..InitialConditions::default()
+            })
             .build()
             .expect_err("invalid unit fields must be rejected");
 
@@ -1229,26 +1256,22 @@ mod tests {
             hydro.unit_groups = unit_groups;
             hydro
         };
-        let state = |(hydro_id, group_id, unit_id),
-                     status,
-                     previous_generation_mw,
-                     previous_turbined_m3s| {
+        let state = |(hydro_id, group_id, unit_id), switched_at| {
             make_hydro_unit_state(HydroUnitStateSpec {
                 hydro_id,
                 group_id,
                 unit_id,
-                status,
-                previous_generation_mw,
-                previous_turbined_m3s,
+                switched_at: date_time(switched_at),
                 ..Default::default()
             })
         };
         let states = || {
             vec![
-                state((1, 1, 1), HydroUnitStatus::On, 45.0, 5.0),
-                state((1, 2, 1), HydroUnitStatus::On, 5.0, 12.0),
-                state((2, 0, 5), HydroUnitStatus::Off, 3.0, 0.0),
-                state((2, 0, 9), HydroUnitStatus::Off, 0.0, 0.0),
+                state((1, 1, 1), "2023-12-31T00:00:00"),
+                state((1, 2, 1), "2024-01-02T00:00:00"),
+                state((1, 2, 2), "2024-01-01T00:00:00"),
+                state((2, 0, 3), "2023-12-31T00:00:00"),
+                state((2, 0, 9), "2023-12-31T00:00:00"),
             ]
         };
         let build_errors = |hydros, hydro_unit_states| {
@@ -1258,6 +1281,11 @@ mod tests {
                     ..Default::default()
                 })])
                 .hydros(hydros)
+                .stages(vec![make_stage(StageSpec {
+                    start_date: date(2024, 1, 1),
+                    end_date: date(2024, 2, 1),
+                    ..Default::default()
+                })])
                 .initial_conditions(InitialConditions {
                     hydro_unit_states,
                     ..InitialConditions::default()
@@ -1347,19 +1375,14 @@ mod tests {
             },
             invalid_state(
                 (1, 2, 1),
-                HydroUnitStateViolation::OnTurbinedOutsideBounds {
-                    previous_turbined_m3s: 12.0,
-                    min_turbined_m3s: 0.0,
-                    max_turbined_m3s: 10.0,
-                },
-            ),
-            invalid_state(
-                (2, 0, 5),
-                HydroUnitStateViolation::OffWithGeneration {
-                    previous_generation_mw: 3.0,
+                HydroUnitStateViolation::SwitchedAfterStudyStart {
+                    switched_at: date_time("2024-01-02T00:00:00"),
+                    t0: date_time("2024-01-01T00:00:00"),
                 },
             ),
             invalid_state((2, 0, 9), HydroUnitStateViolation::UnknownUnit),
+            invalid_state((1, 1, 2), HydroUnitStateViolation::MissingRecord),
+            invalid_state((2, 0, 5), HydroUnitStateViolation::MissingRecord),
         ];
         assert_eq!(order_a, expected);
         assert_eq!(order_b, expected);

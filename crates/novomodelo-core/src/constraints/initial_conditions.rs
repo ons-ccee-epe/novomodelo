@@ -275,31 +275,21 @@ pub struct ThermalUnitPastGeneration {
     pub value_mw: f64,
 }
 
-/// Operating status of a hydro unit at the start of the study.
+/// Direction of a hydro unit's last on/off switch.
 ///
 /// Postcard encodes variants by position: append new variants, never reorder
-/// (pinned by `hydro_unit_status_postcard_discriminant_pin`).
+/// (pinned by `hydro_unit_switch_postcard_discriminant_pin`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum HydroUnitStatus {
-    /// Offline.
-    Off,
-    /// Online.
+pub enum HydroUnitSwitch {
+    /// Switched on.
     On,
+    /// Switched off.
+    Off,
 }
 
-/// Initial state of one hydro unit at the start of the study.
-///
-/// - **Timing.** `status`, `previous_generation_mw` and `previous_turbined_m3s` describe
-///   the same pre-study interval as on [`ThermalUnitInitialState`]; each previous value
-///   is the average over it.
-/// - **Clock.** `time_in_state_hours` counts the hours the unit has been continuously in
-///   `status` at the study start. The obligation left then is
-///   `max(0, min_up_time_hours - time_in_state_hours)` for `On` and
-///   `max(0, min_down_time_hours - time_in_state_hours)` for `Off`
-///   ([`HydroUnit`](crate::HydroUnit)); nothing enforces it.
-/// - **Optional per unit.** A unit may have no record; its initial state is then
-///   undefined.
+/// The last on/off switch of one hydro unit before the study start; the clocks documented on
+/// [`HydroUnit`](crate::HydroUnit) run from it. Every declared unit has exactly one record.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HydroUnitInitialState {
@@ -309,14 +299,10 @@ pub struct HydroUnitInitialState {
     pub group_id: EntityId,
     /// Unit, unique within the group.
     pub unit_id: EntityId,
-    /// Operating status.
-    pub status: HydroUnitStatus,
-    /// Time in the current status \[h\]; a large finite value for "indefinitely".
-    pub time_in_state_hours: f64,
-    /// Average generation \[MW\].
-    pub previous_generation_mw: f64,
-    /// Average turbined flow \[m³/s\].
-    pub previous_turbined_m3s: f64,
+    /// Direction of the switch.
+    pub last_switch: HydroUnitSwitch,
+    /// Instant of the switch, not after the study start.
+    pub switched_at: NaiveDateTime,
 }
 
 /// Initial system state at the start of the optimization study.
@@ -385,7 +371,7 @@ mod tests {
     use crate::PowerTrajectory;
     #[cfg(feature = "serde")]
     use crate::test_support::{
-        HydroUnitStateSpec, f64_bits_eq, make_hydro_unit_state, make_thermal_unit_past_generation,
+        HydroUnitStateSpec, make_hydro_unit_state, make_thermal_unit_past_generation,
     };
     use crate::test_support::{date_time, make_thermal_unit, make_thermal_unit_state};
 
@@ -970,109 +956,77 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn hydro_unit_status_postcard_discriminant_pin() {
-        let pins = [(HydroUnitStatus::Off, 0x00_u8), (HydroUnitStatus::On, 0x01)];
-        for (status, discriminant) in pins {
-            let bytes = postcard::to_allocvec(&status).unwrap();
+    fn hydro_unit_switch_postcard_discriminant_pin() {
+        let pins = [(HydroUnitSwitch::On, 0x00_u8), (HydroUnitSwitch::Off, 0x01)];
+        for (switch, discriminant) in pins {
+            let bytes = postcard::to_allocvec(&switch).unwrap();
             assert_eq!(
                 bytes,
                 vec![discriminant],
-                "{status:?} must serialize to the single postcard byte {discriminant:#04x}"
+                "{switch:?} must serialize to the single postcard byte {discriminant:#04x}"
             );
-            let restored: HydroUnitStatus = postcard::from_bytes(&bytes).unwrap();
-            assert_eq!(restored, status);
+            let restored: HydroUnitSwitch = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(restored, switch);
         }
     }
 
     #[cfg(feature = "serde")]
     #[test]
-    fn hydro_unit_status_serializes_as_bare_pascal_case_string() {
+    fn hydro_unit_switch_serializes_as_bare_string() {
         let expected = [
-            (HydroUnitStatus::Off, r#""Off""#),
-            (HydroUnitStatus::On, r#""On""#),
+            (HydroUnitSwitch::On, r#""On""#),
+            (HydroUnitSwitch::Off, r#""Off""#),
         ];
-        for (status, json) in expected {
-            assert_eq!(serde_json::to_string(&status).unwrap(), json);
-            let restored: HydroUnitStatus = serde_json::from_str(json).unwrap();
-            assert_eq!(restored, status);
+        for (switch, json) in expected {
+            assert_eq!(serde_json::to_string(&switch).unwrap(), json);
+            let restored: HydroUnitSwitch = serde_json::from_str(json).unwrap();
+            assert_eq!(restored, switch);
         }
     }
 
     #[cfg(feature = "serde")]
-    const HYDRO_UNIT_STATE_KEYS: [&str; 7] = [
+    const HYDRO_UNIT_STATE_KEYS: [&str; 5] = [
         "hydro_id",
         "group_id",
         "unit_id",
-        "status",
-        "time_in_state_hours",
-        "previous_generation_mw",
-        "previous_turbined_m3s",
+        "last_switch",
+        "switched_at",
     ];
 
     #[cfg(feature = "serde")]
     fn hydro_unit_state_records() -> [HydroUnitInitialState; 2] {
         [
-            (4, 5, 6, HydroUnitStatus::Off, 12.5, 0.0, 0.0),
-            (1, 2, 3, HydroUnitStatus::On, 6.25, 41.5, 87.75),
+            (4, 5, 6, HydroUnitSwitch::Off, "2026-03-31T12:15:30"),
+            (1, 2, 3, HydroUnitSwitch::On, "2026-03-31T23:30:00"),
         ]
-        .map(
-            |(
+        .map(|(hydro_id, group_id, unit_id, last_switch, switched_at)| {
+            make_hydro_unit_state(HydroUnitStateSpec {
                 hydro_id,
                 group_id,
                 unit_id,
-                status,
-                time_in_state_hours,
-                previous_generation_mw,
-                previous_turbined_m3s,
-            )| {
-                make_hydro_unit_state(HydroUnitStateSpec {
-                    hydro_id,
-                    group_id,
-                    unit_id,
-                    status,
-                    time_in_state_hours,
-                    previous_generation_mw,
-                    previous_turbined_m3s,
-                })
-            },
-        )
-    }
-
-    #[cfg(feature = "serde")]
-    fn assert_hydro_unit_state_f64_fields_bit_exact(
-        a: &HydroUnitInitialState,
-        b: &HydroUnitInitialState,
-    ) {
-        assert!(f64_bits_eq(a.time_in_state_hours, b.time_in_state_hours));
-        assert!(f64_bits_eq(
-            a.previous_generation_mw,
-            b.previous_generation_mw
-        ));
-        assert!(f64_bits_eq(
-            a.previous_turbined_m3s,
-            b.previous_turbined_m3s
-        ));
+                last_switch,
+                switched_at: date_time(switched_at),
+            })
+        })
     }
 
     #[cfg(feature = "serde")]
     #[test]
-    fn hydro_unit_initial_state_json_roundtrip_preserves_every_field_bit_exact() {
+    fn hydro_unit_initial_state_json_roundtrip_preserves_every_field() {
         for record in hydro_unit_state_records() {
             let json = serde_json::to_string(&record).unwrap();
             let restored: HydroUnitInitialState = serde_json::from_str(&json).unwrap();
             assert_eq!(restored, record);
-            assert_hydro_unit_state_f64_fields_bit_exact(&restored, &record);
         }
     }
 
     #[cfg(feature = "serde")]
     #[test]
-    fn hydro_unit_initial_state_postcard_roundtrip_preserves_every_field_bit_exact() {
+    fn hydro_unit_initial_state_postcard_roundtrip_preserves_every_field() {
         for record in hydro_unit_state_records() {
             let bytes = postcard::to_allocvec(&record).unwrap();
             let restored: HydroUnitInitialState = postcard::from_bytes(&bytes).unwrap();
             assert_eq!(restored, record);
-            assert_hydro_unit_state_f64_fields_bit_exact(&restored, &record);
             assert_eq!(postcard::to_allocvec(&restored).unwrap(), bytes);
         }
     }

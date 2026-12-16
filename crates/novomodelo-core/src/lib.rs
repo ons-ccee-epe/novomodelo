@@ -60,7 +60,7 @@ pub use constraints::generic_constraint::{
 };
 pub use constraints::initial_conditions::{
     AnticipatedCommitmentHistory, HydroPastDefluence, HydroStorage, HydroUnitInitialState,
-    HydroUnitStatus, InitialConditions, RecentObservation, ThermalUnitInitialState,
+    HydroUnitSwitch, InitialConditions, RecentObservation, ThermalUnitInitialState,
     ThermalUnitPastGeneration, ThermalUnitPhase, ThermalUnitSwitch, thermal_unit_phase_at,
 };
 pub use constraints::training_event::{

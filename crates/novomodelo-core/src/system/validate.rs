@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use chrono::NaiveDateTime;
 
 use crate::{
-    Bus, EnergyContract, EntityId, Hydro, HydroUnit, HydroUnitGroup, HydroUnitGroupViolation,
-    HydroUnitInitialState, HydroUnitStateViolation, HydroUnitStatus, HydroUnitViolation, Line,
+    Bus, EnergyContract, EntityId, Hydro, HydroUnitGroup, HydroUnitGroupViolation,
+    HydroUnitInitialState, HydroUnitStateViolation, HydroUnitViolation, Line,
     NonControllableSource, PumpingStation, ResolvedBounds, Stage, Thermal, ThermalUnit,
     ThermalUnitInitialState, ThermalUnitPastGeneration, ThermalUnitPastGenerationViolation,
     ThermalUnitPhase, ThermalUnitStateViolation, ThermalUnitTrajectoryKind, ThermalUnitViolation,
@@ -846,60 +846,18 @@ fn validate_hydro_unit_capacity(
     }
 }
 
-fn hydro_generation_status_violation(
-    state: &HydroUnitInitialState,
-    unit: &HydroUnit,
-) -> Option<HydroUnitStateViolation> {
-    let g = state.previous_generation_mw;
-    let (min, max) = (unit.min_generation_mw, unit.max_generation_mw);
-    match state.status {
-        HydroUnitStatus::Off => (g != 0.0).then_some(HydroUnitStateViolation::OffWithGeneration {
-            previous_generation_mw: g,
-        }),
-        HydroUnitStatus::On => {
-            let within = min <= g && g <= max;
-            (!within).then_some(HydroUnitStateViolation::OnGenerationOutsideBounds {
-                previous_generation_mw: g,
-                min_generation_mw: min,
-                max_generation_mw: max,
-            })
-        }
-    }
-}
-
-fn hydro_turbined_status_violation(
-    state: &HydroUnitInitialState,
-    unit: &HydroUnit,
-) -> Option<HydroUnitStateViolation> {
-    let q = state.previous_turbined_m3s;
-    let (min, max) = (unit.min_turbined_m3s, unit.max_turbined_m3s);
-    match state.status {
-        HydroUnitStatus::Off => {
-            (q != 0.0).then_some(HydroUnitStateViolation::OffWithTurbinedFlow {
-                previous_turbined_m3s: q,
-            })
-        }
-        HydroUnitStatus::On => {
-            let within = min <= q && q <= max;
-            (!within).then_some(HydroUnitStateViolation::OnTurbinedOutsideBounds {
-                previous_turbined_m3s: q,
-                min_turbined_m3s: min,
-                max_turbined_m3s: max,
-            })
-        }
-    }
-}
-
-/// Appends every initial-state violation to `errors`. Each quantity's status rule runs only when
-/// the unit resolves and both that quantity's previous value and the unit's bounds for it are
-/// valid, so each bad input reports once.
+/// Appends, per record, an error when its plant, group or unit does not resolve and one when it
+/// switched after `t0`, then one for each declared unit without a record. A `t0` of `None` (no
+/// study stage) skips the switch rule.
 ///
-/// Contract: each plant's groups and each group's units must be id-sorted and free of duplicate
-/// ids, and `hydro_index` must be [`build_index`] of `hydros`.
+/// Contract: `states` must be sorted by `(hydro_id, group_id, unit_id)`, as `build` leaves them;
+/// each plant's groups and each group's units must be id-sorted and free of duplicate ids; and
+/// `hydro_index` must be [`build_index`] of `hydros`.
 pub(crate) fn validate_hydro_unit_states(
     states: &[HydroUnitInitialState],
     hydros: &[Hydro],
     hydro_index: &HashMap<EntityId, usize>,
+    t0: Option<NaiveDateTime>,
     errors: &mut Vec<ValidationError>,
 ) {
     for state in states {
@@ -911,60 +869,51 @@ pub(crate) fn validate_hydro_unit_states(
                 violation,
             });
         };
-        let plant = hydro_index
-            .get(&state.hydro_id)
-            .map(|&position| &hydros[position]);
-        let group = plant.and_then(|plant| {
-            plant
-                .unit_groups
-                .binary_search_by_key(&state.group_id.0, |group| group.id.0)
-                .ok()
-                .map(|position| &plant.unit_groups[position])
-        });
-        let unit = group.and_then(|group| {
-            group
-                .units
-                .binary_search_by_key(&state.unit_id.0, |unit| unit.id.0)
-                .ok()
-                .map(|position| &group.units[position])
-        });
-        if plant.is_none() {
-            reject(HydroUnitStateViolation::UnknownHydro);
-        } else if group.is_none() {
-            reject(HydroUnitStateViolation::UnknownGroup);
-        } else if unit.is_none() {
-            reject(HydroUnitStateViolation::UnknownUnit);
+        match hydro_index.get(&state.hydro_id) {
+            None => reject(HydroUnitStateViolation::UnknownHydro),
+            Some(&position) => {
+                let groups = &hydros[position].unit_groups;
+                match groups.binary_search_by_key(&state.group_id.0, |group| group.id.0) {
+                    Err(_) => reject(HydroUnitStateViolation::UnknownGroup),
+                    Ok(index) => {
+                        if groups[index]
+                            .units
+                            .binary_search_by_key(&state.unit_id.0, |unit| unit.id.0)
+                            .is_err()
+                        {
+                            reject(HydroUnitStateViolation::UnknownUnit);
+                        }
+                    }
+                }
+            }
         }
-        if !is_finite_non_negative(state.time_in_state_hours) {
-            reject(HydroUnitStateViolation::InvalidTimeInState {
-                time_in_state_hours: state.time_in_state_hours,
-            });
-        }
-        let generation_is_valid = is_finite_non_negative(state.previous_generation_mw);
-        if !generation_is_valid {
-            reject(HydroUnitStateViolation::InvalidPreviousGeneration {
-                previous_generation_mw: state.previous_generation_mw,
-            });
-        }
-        let turbined_is_valid = is_finite_non_negative(state.previous_turbined_m3s);
-        if !turbined_is_valid {
-            reject(HydroUnitStateViolation::InvalidPreviousTurbined {
-                previous_turbined_m3s: state.previous_turbined_m3s,
-            });
-        }
-        if let Some(unit) = unit
-            && generation_is_valid
-            && bounds_are_valid(unit.min_generation_mw, unit.max_generation_mw)
-            && let Some(violation) = hydro_generation_status_violation(state, unit)
+        if let Some(t0) = t0
+            && state.switched_at > t0
         {
-            reject(violation);
+            reject(HydroUnitStateViolation::SwitchedAfterStudyStart {
+                switched_at: state.switched_at,
+                t0,
+            });
         }
-        if let Some(unit) = unit
-            && turbined_is_valid
-            && bounds_are_valid(unit.min_turbined_m3s, unit.max_turbined_m3s)
-            && let Some(violation) = hydro_turbined_status_violation(state, unit)
-        {
-            reject(violation);
+    }
+    for hydro in hydros {
+        for group in &hydro.unit_groups {
+            for unit in &group.units {
+                let key = (hydro.id.0, group.id.0, unit.id.0);
+                if states
+                    .binary_search_by_key(&key, |state| {
+                        (state.hydro_id.0, state.group_id.0, state.unit_id.0)
+                    })
+                    .is_err()
+                {
+                    errors.push(ValidationError::InvalidHydroUnitInitialState {
+                        hydro_id: hydro.id,
+                        group_id: group.id,
+                        unit_id: unit.id,
+                        violation: HydroUnitStateViolation::MissingRecord,
+                    });
+                }
+            }
         }
     }
 }
@@ -989,7 +938,7 @@ mod tests {
     use crate::{
         BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, EntityId,
         Hydro, HydroBlockBounds, HydroStageBounds, HydroUnit, HydroUnitGroup,
-        HydroUnitGroupViolation, HydroUnitInitialState, HydroUnitStateViolation, HydroUnitStatus,
+        HydroUnitGroupViolation, HydroUnitInitialState, HydroUnitStateViolation,
         HydroUnitViolation, LineBlockBounds, PowerTrajectory, PumpingBlockBounds,
         ResolvedBlockBounds, ResolvedBounds, Stage, Thermal, ThermalBlockBounds, ThermalUnit,
         ThermalUnitInitialState, ThermalUnitPastGeneration, ThermalUnitPastGenerationViolation,
@@ -3026,41 +2975,29 @@ mod tests {
         assert!(group_capacity_errors(100.0, 100.0, Vec::new()).is_empty());
     }
 
-    fn boxed_unit(id: i32, generation: (f64, f64), turbined: (f64, f64)) -> HydroUnit {
-        make_hydro_unit(HydroUnitSpec {
-            id,
-            min_generation_mw: generation.0,
-            max_generation_mw: generation.1,
-            min_turbined_m3s: turbined.0,
-            max_turbined_m3s: turbined.1,
-            ..Default::default()
-        })
+    const HYDRO_T0: &str = "2026-04-02T00:00:00";
+
+    fn hydro_state_errors(
+        states: &[HydroUnitInitialState],
+        hydros: &[Hydro],
+        t0: Option<NaiveDateTime>,
+    ) -> Vec<ValidationError> {
+        let mut errors = Vec::new();
+        validate_hydro_unit_states(states, hydros, &build_index(hydros), t0, &mut errors);
+        errors
     }
 
-    fn hydro_status_state(
+    fn hydro_state_switched_at(
         (hydro_id, group_id, unit_id): (i32, i32, i32),
-        status: HydroUnitStatus,
-        previous_generation_mw: f64,
-        previous_turbined_m3s: f64,
+        switched_at: &str,
     ) -> HydroUnitInitialState {
         make_hydro_unit_state(HydroUnitStateSpec {
             hydro_id,
             group_id,
             unit_id,
-            status,
-            previous_generation_mw,
-            previous_turbined_m3s,
+            switched_at: date_time(switched_at),
             ..Default::default()
         })
-    }
-
-    fn hydro_state_errors(
-        states: &[HydroUnitInitialState],
-        hydros: &[Hydro],
-    ) -> Vec<ValidationError> {
-        let mut errors = Vec::new();
-        validate_hydro_unit_states(states, hydros, &build_index(hydros), &mut errors);
-        errors
     }
 
     #[test]
@@ -3073,14 +3010,17 @@ mod tests {
         let errors = hydro_state_errors(
             &[
                 hydro_state(1, 0, 1),
+                hydro_state(1, 0, 2),
                 hydro_state(1, 0, 4),
                 hydro_state(1, 1, 1),
                 hydro_state(1, 3, 1),
                 hydro_state(2, 0, 1),
+                hydro_state(2, 0, 5),
                 hydro_state(2, 3, 1),
                 hydro_state(9, 0, 1),
             ],
             &hydros,
+            Some(date_time(HYDRO_T0)),
         );
 
         assert_eq!(
@@ -3096,289 +3036,123 @@ mod tests {
     }
 
     #[test]
-    fn hydro_unit_state_scalars_reject_negative_and_non_finite() {
-        let hydros = [hydro_with_groups(
-            1,
-            vec![group_without_capacity_floor(
-                0,
-                vec![boxed_unit(1, (0.0, 10.0), (0.0, 10.0))],
-            )],
-        )];
-        let single_violation = |record| match hydro_state_errors(&[record], &hydros).as_slice() {
-            [
-                ValidationError::InvalidHydroUnitInitialState {
-                    hydro_id: EntityId(1),
-                    group_id: EntityId(0),
-                    unit_id: EntityId(1),
-                    violation,
-                },
-            ] => *violation,
-            other => {
-                panic!("expected one InvalidHydroUnitInitialState on (1, 0, 1), got {other:?}")
-            }
-        };
-
-        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
-            let time = single_violation(HydroUnitInitialState {
-                time_in_state_hours: value,
-                ..hydro_state(1, 0, 1)
-            });
-            let generation = single_violation(hydro_status_state(
-                (1, 0, 1),
-                HydroUnitStatus::Off,
-                value,
-                0.0,
-            ));
-            let turbined = single_violation(hydro_status_state(
-                (1, 0, 1),
-                HydroUnitStatus::Off,
-                0.0,
-                value,
-            ));
-
-            assert!(
-                matches!(
-                    time,
-                    HydroUnitStateViolation::InvalidTimeInState { time_in_state_hours }
-                        if f64_bits_eq(time_in_state_hours, value)
-                ),
-                "time {value}: {time:?}"
-            );
-            assert!(
-                matches!(
-                    generation,
-                    HydroUnitStateViolation::InvalidPreviousGeneration { previous_generation_mw }
-                        if f64_bits_eq(previous_generation_mw, value)
-                ),
-                "generation {value}: {generation:?}"
-            );
-            assert!(
-                matches!(
-                    turbined,
-                    HydroUnitStateViolation::InvalidPreviousTurbined { previous_turbined_m3s }
-                        if f64_bits_eq(previous_turbined_m3s, value)
-                ),
-                "turbined {value}: {turbined:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn hydro_unit_state_off_requires_zero_previous_values() {
-        let units = (1..=5)
-            .map(|id| boxed_unit(id, (0.0, 10.0), (0.0, 10.0)))
-            .collect();
-        let hydros = [hydro_with_groups(
-            1,
-            vec![group_without_capacity_floor(0, units)],
-        )];
-        let off = |unit_id, generation, turbined| {
-            hydro_status_state((1, 0, unit_id), HydroUnitStatus::Off, generation, turbined)
-        };
+    fn hydro_unit_switch_after_the_study_start_is_refused() {
+        let hydros = [hydro_with_groups(1, vec![default_group(0, &[1, 2, 3])])];
 
         let errors = hydro_state_errors(
             &[
-                off(1, 0.0, 0.0),
-                off(2, -0.0, -0.0),
-                off(3, 3.0, 0.0),
-                off(4, 0.0, 2.5),
-                off(5, 3.0, 2.5),
+                hydro_state_switched_at((1, 0, 1), "2026-04-01T23:59:59"),
+                hydro_state_switched_at((1, 0, 2), "2026-04-02T00:00:00"),
+                hydro_state_switched_at((1, 0, 3), "2026-04-02T00:00:01"),
             ],
             &hydros,
+            Some(date_time(HYDRO_T0)),
+        );
+
+        assert_eq!(
+            errors,
+            vec![invalid_hydro_state(
+                1,
+                0,
+                3,
+                HydroUnitStateViolation::SwitchedAfterStudyStart {
+                    switched_at: date_time("2026-04-02T00:00:01"),
+                    t0: date_time("2026-04-02T00:00:00"),
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn hydro_unit_switch_rule_alone_is_skipped_without_a_study_stage() {
+        let hydros = [hydro_with_groups(1, vec![default_group(0, &[1, 2])])];
+
+        let errors = hydro_state_errors(
+            &[hydro_state_switched_at((1, 0, 1), "2099-01-01T00:00:00")],
+            &hydros,
+            None,
+        );
+
+        assert_eq!(
+            errors,
+            vec![invalid_hydro_state(
+                1,
+                0,
+                2,
+                HydroUnitStateViolation::MissingRecord
+            )]
+        );
+    }
+
+    #[test]
+    fn hydro_unit_record_does_not_satisfy_the_same_unit_id_in_another_group() {
+        let hydros = [hydro_with_groups(
+            1,
+            vec![default_group(0, &[1]), default_group(1, &[1])],
+        )];
+
+        let errors =
+            hydro_state_errors(&[hydro_state(1, 0, 1)], &hydros, Some(date_time(HYDRO_T0)));
+
+        assert_eq!(
+            errors,
+            vec![invalid_hydro_state(
+                1,
+                1,
+                1,
+                HydroUnitStateViolation::MissingRecord
+            )]
+        );
+    }
+
+    #[test]
+    fn missing_hydro_unit_records_are_reported_in_key_order() {
+        let hydros = [
+            hydro_with_groups(1, vec![default_group(0, &[1, 2]), default_group(3, &[1])]),
+            hydro_with_groups(2, vec![default_group(0, &[4, 5])]),
+        ];
+
+        let errors = hydro_state_errors(
+            &[hydro_state(1, 0, 1), hydro_state(2, 0, 5)],
+            &hydros,
+            Some(date_time(HYDRO_T0)),
         );
 
         assert_eq!(
             errors,
             vec![
-                invalid_hydro_state(
-                    1,
-                    0,
-                    3,
-                    HydroUnitStateViolation::OffWithGeneration {
-                        previous_generation_mw: 3.0
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    4,
-                    HydroUnitStateViolation::OffWithTurbinedFlow {
-                        previous_turbined_m3s: 2.5
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    5,
-                    HydroUnitStateViolation::OffWithGeneration {
-                        previous_generation_mw: 3.0
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    5,
-                    HydroUnitStateViolation::OffWithTurbinedFlow {
-                        previous_turbined_m3s: 2.5
-                    }
-                ),
+                invalid_hydro_state(1, 0, 2, HydroUnitStateViolation::MissingRecord),
+                invalid_hydro_state(1, 3, 1, HydroUnitStateViolation::MissingRecord),
+                invalid_hydro_state(2, 0, 4, HydroUnitStateViolation::MissingRecord),
             ]
         );
     }
 
     #[test]
-    fn hydro_unit_state_on_requires_previous_values_inside_unit_bounds() {
-        let units = (1..=5)
-            .map(|id| boxed_unit(id, (20.0, 60.0), (10.0, 30.0)))
-            .collect();
-        let hydros = [hydro_with_groups(
-            1,
-            vec![group_without_capacity_floor(0, units)],
-        )];
-        let on = |unit_id, generation, turbined| {
-            hydro_status_state((1, 0, unit_id), HydroUnitStatus::On, generation, turbined)
+    fn hydro_unit_switch_rule_follows_the_reference_rules_and_precedes_the_missing_record_walk() {
+        let hydros = [hydro_with_groups(1, vec![default_group(0, &[1])])];
+        let late = HydroUnitStateViolation::SwitchedAfterStudyStart {
+            switched_at: date_time("2026-04-03T00:00:00"),
+            t0: date_time("2026-04-02T00:00:00"),
         };
 
         let errors = hydro_state_errors(
             &[
-                on(1, 20.0, 10.0),
-                on(2, 60.0, 30.0),
-                on(3, 19.0, 20.0),
-                on(4, 40.0, 31.0),
-                on(5, 61.0, 9.0),
+                hydro_state_switched_at((1, 0, 3), "2026-04-03T00:00:00"),
+                hydro_state_switched_at((9, 0, 1), "2026-04-03T00:00:00"),
             ],
             &hydros,
+            Some(date_time(HYDRO_T0)),
         );
 
         assert_eq!(
             errors,
             vec![
-                invalid_hydro_state(
-                    1,
-                    0,
-                    3,
-                    HydroUnitStateViolation::OnGenerationOutsideBounds {
-                        previous_generation_mw: 19.0,
-                        min_generation_mw: 20.0,
-                        max_generation_mw: 60.0,
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    4,
-                    HydroUnitStateViolation::OnTurbinedOutsideBounds {
-                        previous_turbined_m3s: 31.0,
-                        min_turbined_m3s: 10.0,
-                        max_turbined_m3s: 30.0,
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    5,
-                    HydroUnitStateViolation::OnGenerationOutsideBounds {
-                        previous_generation_mw: 61.0,
-                        min_generation_mw: 20.0,
-                        max_generation_mw: 60.0,
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    5,
-                    HydroUnitStateViolation::OnTurbinedOutsideBounds {
-                        previous_turbined_m3s: 9.0,
-                        min_turbined_m3s: 10.0,
-                        max_turbined_m3s: 30.0,
-                    }
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn hydro_unit_state_gates_each_quantity_independently() {
-        let hydros = [hydro_with_groups(
-            1,
-            vec![group_without_capacity_floor(
-                0,
-                vec![
-                    boxed_unit(1, (50.0, 40.0), (0.0, 10.0)),
-                    boxed_unit(2, (0.0, 10.0), (50.0, 40.0)),
-                    boxed_unit(3, (0.0, 10.0), (0.0, 10.0)),
-                    boxed_unit(4, (0.0, 10.0), (0.0, 10.0)),
-                ],
-            )],
-        )];
-
-        let errors = hydro_state_errors(
-            &[
-                hydro_status_state((1, 0, 1), HydroUnitStatus::On, 45.0, 20.0),
-                hydro_status_state((1, 0, 2), HydroUnitStatus::On, 20.0, 45.0),
-                hydro_status_state((1, 0, 3), HydroUnitStatus::Off, -1.0, 5.0),
-                hydro_status_state((1, 0, 4), HydroUnitStatus::Off, 5.0, f64::INFINITY),
-                hydro_status_state((1, 0, 9), HydroUnitStatus::Off, 7.0, 7.0),
-            ],
-            &hydros,
-        );
-
-        assert_eq!(
-            errors,
-            vec![
-                invalid_hydro_state(
-                    1,
-                    0,
-                    1,
-                    HydroUnitStateViolation::OnTurbinedOutsideBounds {
-                        previous_turbined_m3s: 20.0,
-                        min_turbined_m3s: 0.0,
-                        max_turbined_m3s: 10.0,
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    2,
-                    HydroUnitStateViolation::OnGenerationOutsideBounds {
-                        previous_generation_mw: 20.0,
-                        min_generation_mw: 0.0,
-                        max_generation_mw: 10.0,
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    3,
-                    HydroUnitStateViolation::InvalidPreviousGeneration {
-                        previous_generation_mw: -1.0
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    3,
-                    HydroUnitStateViolation::OffWithTurbinedFlow {
-                        previous_turbined_m3s: 5.0
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    4,
-                    HydroUnitStateViolation::InvalidPreviousTurbined {
-                        previous_turbined_m3s: f64::INFINITY
-                    }
-                ),
-                invalid_hydro_state(
-                    1,
-                    0,
-                    4,
-                    HydroUnitStateViolation::OffWithGeneration {
-                        previous_generation_mw: 5.0
-                    }
-                ),
-                invalid_hydro_state(1, 0, 9, HydroUnitStateViolation::UnknownUnit),
+                invalid_hydro_state(1, 0, 3, HydroUnitStateViolation::UnknownUnit),
+                invalid_hydro_state(1, 0, 3, late),
+                invalid_hydro_state(9, 0, 1, HydroUnitStateViolation::UnknownHydro),
+                invalid_hydro_state(9, 0, 1, late),
+                invalid_hydro_state(1, 0, 1, HydroUnitStateViolation::MissingRecord),
             ]
         );
     }

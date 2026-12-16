@@ -19,7 +19,7 @@ use crate::scenario::AnnualComponent;
 use crate::{
     Block, BlockMode, Bus, ContractType, DeficitSegment, EnergyContract, EntityId, Hydro,
     HydroGenerationModel, HydroPenalties, HydroTurbineType, HydroUnit, HydroUnitGroup,
-    HydroUnitInitialState, HydroUnitStatus, InflowModel, Line, NoiseMethod, NonControllableSource,
+    HydroUnitInitialState, HydroUnitSwitch, InflowModel, Line, NoiseMethod, NonControllableSource,
     PowerTrajectory, PumpingStation, ScenarioSourceConfig, SeasonCycleType, SeasonDefinition,
     SeasonMap, Stage, StageRiskConfig, StageStateConfig, TailraceFlow, Thermal, ThermalUnit,
     ThermalUnitInitialState, ThermalUnitPastGeneration, ThermalUnitSwitch,
@@ -736,14 +736,10 @@ pub struct HydroUnitStateSpec {
     pub group_id: i32,
     /// Unit identifier, unique within the group.
     pub unit_id: i32,
-    /// Operating status before the study start.
-    pub status: HydroUnitStatus,
-    /// Hours in the current status.
-    pub time_in_state_hours: f64,
-    /// Average generation before the study start.
-    pub previous_generation_mw: f64,
-    /// Average turbined flow before the study start.
-    pub previous_turbined_m3s: f64,
+    /// Direction of the last switch.
+    pub last_switch: HydroUnitSwitch,
+    /// Instant of the last switch.
+    pub switched_at: NaiveDateTime,
 }
 
 impl Default for HydroUnitStateSpec {
@@ -752,10 +748,8 @@ impl Default for HydroUnitStateSpec {
             hydro_id: 0,
             group_id: 0,
             unit_id: 0,
-            status: HydroUnitStatus::Off,
-            time_in_state_hours: 0.0,
-            previous_generation_mw: 0.0,
-            previous_turbined_m3s: 0.0,
+            last_switch: HydroUnitSwitch::Off,
+            switched_at: date_time("2020-01-01T00:00:00"),
         }
     }
 }
@@ -767,20 +761,16 @@ pub fn make_hydro_unit_state(
         hydro_id,
         group_id,
         unit_id,
-        status,
-        time_in_state_hours,
-        previous_generation_mw,
-        previous_turbined_m3s,
+        last_switch,
+        switched_at,
     }: HydroUnitStateSpec,
 ) -> HydroUnitInitialState {
     HydroUnitInitialState {
         hydro_id: EntityId(hydro_id),
         group_id: EntityId(group_id),
         unit_id: EntityId(unit_id),
-        status,
-        time_in_state_hours,
-        previous_generation_mw,
-        previous_turbined_m3s,
+        last_switch,
+        switched_at,
     }
 }
 
