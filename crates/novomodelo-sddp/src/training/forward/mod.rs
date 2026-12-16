@@ -10,6 +10,8 @@
 //! per-call parameter bundles (`ForwardPassBatch`, `StageKey`), and the thin
 //! `run_forward_pass` shim that delegates to `ForwardPassState::run`.
 
+use novomodelo_solver::StageTemplate;
+
 use crate::{
     cut::pool::CutPool,
     dcs::DcsParams,
@@ -30,14 +32,14 @@ use crate::{
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_core::TrainingEvent;
 #[cfg(any(test, feature = "test-support"))]
-use novomodelo_solver::{ActiveProfile, SolverInterface, StageTemplate};
+use novomodelo_solver::{ActiveProfile, SolverInterface};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::mpsc::Sender;
 
 mod basis_capture;
 mod delta_cut_batch;
 mod enumerated;
-mod node_solve;
+mod recording;
 mod sampler;
 mod stage_solve;
 mod stats_aggregation;
@@ -46,12 +48,15 @@ mod stats_aggregation;
 mod tests;
 
 pub use delta_cut_batch::build_delta_cut_row_batch_into;
+pub(crate) use recording::resolve_exported_iterations;
+pub use recording::{ForwardPassRecord, ForwardRecorder};
 pub use sampler::build_sampler_from_ctx;
 pub use stats_aggregation::{ForwardBound, ForwardGatherScratch, NestedUbScratch, sync_forward};
 
 pub(crate) use basis_capture::{capture_forward_basis, write_capture_metadata};
 pub use enumerated::EnumeratedForwardScratch;
 pub(crate) use enumerated::{EnumeratedForwardResult, EnumeratedParams, run_enumerated_forward};
+pub(crate) use recording::ForwardRecording;
 pub(crate) use stage_solve::run_forward_stage;
 
 /// Local statistics from one rank's forward pass.
@@ -149,6 +154,9 @@ pub(crate) struct StageKey<'a> {
     /// Total LP row count, equal to `frozen[t].num_rows` (the frozen template
     /// absorbs all active cut rows as structural rows); sizes basis storage.
     pub(crate) basis_row_capacity: usize,
+    /// All-cuts template the frozen path solves; the `dcs` path loads the cut-free
+    /// base instead.
+    pub(crate) frozen: &'a StageTemplate,
     /// Cut pool for stage `t`.
     pub(crate) pool: &'a CutPool,
     /// Parameters of the `dynamic` method, `Some` only when it is configured AND
@@ -218,6 +226,7 @@ where
         iteration: batch.iteration,
         fwd_offset: batch.fwd_offset,
         event_sender: batch.event_sender,
+        recording: None,
     };
     state.run(&mut inputs)
 }

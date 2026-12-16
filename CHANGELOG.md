@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `exports.forward_passes` in `config.json` writes the forward passes of the
+  training iterations it selects (`last`, `every` or `list`) to
+  `training/forward_passes/`, in the layout of `simulation/`. It is refused when
+  `training.enabled` is false; a failed write stops the run.
+
 ### Changed
 
 - **BREAKING:** `novomodelo validate` and `novomodelo run` messages cite a

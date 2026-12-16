@@ -21,6 +21,7 @@ use crate::test_support::builders::{
 };
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 use novomodelo_io::constraints::ScenarioLayer;
+use novomodelo_io::output::ExportedIterations;
 use novomodelo_io::test_support::{case_artifacts_for_partial_case, owned_piece_defaults};
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::season_cast::StageCalendar;
@@ -49,12 +50,12 @@ use novomodelo_core::{
     },
 };
 use novomodelo_io::config::{
-    Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
+    Config, EstimationConfig, ExportsConfig, ForwardPassesExportConfig, InflowNonNegativityConfig,
     InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, InflowResidualDistribution,
-    ModelingConfig, PolicyConfig, RawClassConfigEntry, RawSamplingScheme, RawScenarioSourceConfig,
-    RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode,
-    StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
-    UpperBoundEvaluationConfig,
+    IterationSelection, ModelingConfig, PolicyConfig, RawClassConfigEntry, RawSamplingScheme,
+    RawScenarioSourceConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
+    SimulationSelection, StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection,
+    TrainingSolverConfig, UpperBoundEvaluationConfig,
 };
 use novomodelo_stochastic::{
     ClassSchemes, DerivedInflowSeeds, OpeningTreeInputs, build_stochastic_context,
@@ -458,6 +459,70 @@ fn new_minimal_valid_system_returns_ok() {
     assert!(result.is_ok(), "expected Ok, got {result:?}");
     let setup = result.unwrap();
     assert!(!setup.inputs.stage_data.stage_templates.templates.is_empty());
+}
+
+fn minimal_study_setup(config: &Config) -> StudySetup {
+    let system = minimal_system(2);
+    let stochastic = build_stochastic_context(
+        &system,
+        42,
+        None,
+        &[],
+        &[],
+        OpeningTreeInputs::default(),
+        ClassSchemes {
+            inflow: Some(SamplingScheme::InSample),
+            load: Some(SamplingScheme::InSample),
+            ncs: Some(SamplingScheme::InSample),
+        },
+    )
+    .expect("stochastic context");
+    StudySetup::new(
+        &system,
+        config,
+        stochastic,
+        PrepareHydroModelsResult::default_from_system(&system),
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("setup")
+}
+
+fn config_exporting_the_last_two_iterations() -> Config {
+    let mut config = minimal_config(1, 10);
+    config.exports.forward_passes = Some(ForwardPassesExportConfig {
+        iterations: IterationSelection::Last { count: 2 },
+    });
+    config
+}
+
+#[test]
+fn the_forward_pass_schedule_resolves_against_the_run_rules() {
+    let setup = minimal_study_setup(&config_exporting_the_last_two_iterations());
+    assert_eq!(
+        setup.forward_pass_iterations(),
+        Some(&ExportedIterations::Listed {
+            values: vec![9, 10]
+        })
+    );
+}
+
+#[test]
+fn the_forward_pass_schedule_is_absent_without_the_export_key() {
+    let setup = minimal_study_setup(&minimal_config(1, 10));
+    assert_eq!(setup.forward_pass_iterations(), None);
+}
+
+#[test]
+fn a_resume_point_leaves_the_forward_pass_schedule_unchanged() {
+    let mut setup = minimal_study_setup(&config_exporting_the_last_two_iterations());
+    setup.set_resume_point(4, vec![0.0; 4]);
+    assert_eq!(
+        setup.forward_pass_iterations(),
+        Some(&ExportedIterations::Listed {
+            values: vec![9, 10]
+        })
+    );
 }
 
 /// [`minimal_config`] training for one iteration and simulating `num_scenarios` scenarios.
@@ -1847,6 +1912,7 @@ fn infeasible_lazy_stage_solve_log(setup: &StudySetup) -> String {
         iteration: 0,
         raw_noise: &raw_noise,
         basis_row_capacity: ctx.templates[0].num_rows,
+        frozen: &ctx.templates[0],
         pool: &setup.fcf.pools[graph.nodes[root].pool_id],
         dcs: Some(DcsParams {
             candidate_recency: None,
@@ -1865,7 +1931,15 @@ fn infeasible_lazy_stage_solve_log(setup: &StudySetup) -> String {
     records[0].node_id = graph.node_ids[root];
 
     error_log_of(|| {
-        let result = run_forward_stage(ws, &mut slices[0], &ctx, &training_ctx, &key, &mut records);
+        let result = run_forward_stage(
+            ws,
+            &mut slices[0],
+            &ctx,
+            &training_ctx,
+            &key,
+            &mut records,
+            None,
+        );
         assert!(
             matches!(
                 result,

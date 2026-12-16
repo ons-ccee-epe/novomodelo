@@ -597,13 +597,7 @@ pub struct SimulationPathRecord {
 /// ```
 pub struct SimulationParquetWriter {
     output_dir: PathBuf,
-    /// Hours, indexed `[stage_position][block_index]`; `stage_position` is the
-    /// 0-based index into `system.stages()` (sorted by stage ID), which the
-    /// simulation's 0-based `stage_id` values match for study stages (ID >= 0).
-    block_durations: Vec<Vec<f64>>,
-    /// Keyed by line entity ID, not indexed by position — line IDs are
-    /// non-contiguous.
-    loss_factors: HashMap<i32, f64>,
+    core: SimulationBatchCore,
     scenarios_written: u32,
     /// One row per `(scenario, stage)` visited, accumulated across every
     /// `write_scenario` call; drained by [`Self::path_rows`] into the run-level
@@ -616,6 +610,62 @@ const _: fn() = || {
     fn assert_send<T: Send>() {}
     assert_send::<SimulationParquetWriter>();
 };
+
+/// Builds each family's per-scenario batch from a payload; the caller owns
+/// where each batch is written.
+pub(crate) struct SimulationBatchCore {
+    /// Hours, indexed `[stage_position][block_index]`; `stage_position` is the
+    /// 0-based index into `system.stages()` (sorted by stage ID), which the
+    /// simulation's 0-based `stage_id` values match for study stages (ID >= 0).
+    block_durations: Vec<Vec<f64>>,
+    /// Keyed by line entity ID, not indexed by position — line IDs are
+    /// non-contiguous.
+    loss_factors: HashMap<i32, f64>,
+}
+
+impl SimulationBatchCore {
+    pub(crate) fn new(system: &System) -> Self {
+        let block_durations: Vec<Vec<f64>> = system
+            .stages()
+            .iter()
+            .map(|s| s.blocks.iter().map(|b| b.duration_hours).collect())
+            .collect();
+
+        let loss_factors: HashMap<i32, f64> = system
+            .lines()
+            .iter()
+            .map(|l| (l.id.0, 1.0 - l.losses_percent / 100.0))
+            .collect();
+
+        Self {
+            block_durations,
+            loss_factors,
+        }
+    }
+
+    /// Calls `write(subpath, batch)` for every family in [`SIMULATION_FAMILIES`]
+    /// order whose batch is non-empty for `payload`, stopping at the first error.
+    ///
+    /// # Errors
+    ///
+    /// The first [`OutputError`] returned by a family builder or by `write`.
+    pub(crate) fn for_each_family_batch<F>(
+        &self,
+        payload: &ScenarioWritePayload,
+        scenario_id: i32,
+        mut write: F,
+    ) -> Result<(), OutputError>
+    where
+        F: FnMut(&'static str, &RecordBatch) -> Result<(), OutputError>,
+    {
+        for family in SIMULATION_FAMILIES {
+            if let Some(batch) = (family.build)(self, payload, scenario_id)? {
+                write(family.subpath, &batch)?;
+            }
+        }
+        Ok(())
+    }
+}
 
 impl SimulationParquetWriter {
     /// Create a new writer targeting `output_dir`.
@@ -630,18 +680,6 @@ impl SimulationParquetWriter {
     pub fn new(output_dir: &Path, system: &System) -> Result<Self, OutputError> {
         let sim_dir = output_dir.join("simulation");
 
-        let block_durations: Vec<Vec<f64>> = system
-            .stages()
-            .iter()
-            .map(|s| s.blocks.iter().map(|b| b.duration_hours).collect())
-            .collect();
-
-        let loss_factors: HashMap<i32, f64> = system
-            .lines()
-            .iter()
-            .map(|l| (l.id.0, 1.0 - l.losses_percent / 100.0))
-            .collect();
-
         for family in SIMULATION_FAMILIES {
             if (family.declared)(system) {
                 let dir = sim_dir.join(family.subpath);
@@ -651,8 +689,7 @@ impl SimulationParquetWriter {
 
         Ok(Self {
             output_dir: output_dir.to_path_buf(),
-            block_durations,
-            loss_factors,
+            core: SimulationBatchCore::new(system),
             scenarios_written: 0,
             path_rows: Vec::new(),
         })
@@ -680,9 +717,7 @@ impl SimulationParquetWriter {
             .join(subpath)
             .join(suffix);
         std::fs::create_dir_all(&part_dir).map_err(|e| OutputError::io(&part_dir, e))?;
-        let file_path = part_dir.join("data.parquet");
-        write_parquet_atomic(&file_path, batch)?;
-        Ok(())
+        write_parquet_atomic(&part_dir.join("data.parquet"), batch)
     }
 
     /// Write one scenario's results to Hive-partitioned Parquet files.
@@ -711,11 +746,10 @@ impl SimulationParquetWriter {
                 node_id: s.node_id,
             }));
 
-        for family in SIMULATION_FAMILIES {
-            if let Some(batch) = (family.build)(self, &result, scenario_id)? {
-                self.write_partition(family.subpath, &partition_suffix, &batch)?;
-            }
-        }
+        self.core
+            .for_each_family_batch(&result, scenario_id, |subpath, batch| {
+                self.write_partition(subpath, &partition_suffix, batch)
+            })?;
 
         self.scenarios_written += 1;
         Ok(())
@@ -777,7 +811,7 @@ struct SimulationFamily {
     /// Builds this scenario's batch for the family, or `None` when the
     /// scenario's payload carries no rows for it.
     build: fn(
-        &SimulationParquetWriter,
+        &SimulationBatchCore,
         &ScenarioWritePayload,
         i32,
     ) -> Result<Option<RecordBatch>, OutputError>,
@@ -837,7 +871,7 @@ fn family_declares_post_study(system: &System) -> bool {
 }
 
 fn scenario_batch_costs(
-    _writer: &SimulationParquetWriter,
+    _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -854,7 +888,7 @@ fn scenario_batch_costs(
 }
 
 fn scenario_batch_hydros(
-    writer: &SimulationParquetWriter,
+    core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -865,14 +899,14 @@ fn scenario_batch_hydros(
     let batch = build_hydros_batch(
         result.stages.iter().flat_map(|s| s.hydros.iter()),
         scenario_id,
-        &writer.block_durations,
+        &core.block_durations,
         n,
     )?;
     Ok(Some(batch))
 }
 
 fn scenario_batch_hydro_bus_generation(
-    writer: &SimulationParquetWriter,
+    core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -890,14 +924,14 @@ fn scenario_batch_hydro_bus_generation(
             .iter()
             .flat_map(|s| s.hydro_bus_generation.iter()),
         scenario_id,
-        &writer.block_durations,
+        &core.block_durations,
         n,
     )?;
     Ok(Some(batch))
 }
 
 fn scenario_batch_thermals(
-    writer: &SimulationParquetWriter,
+    core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -908,14 +942,14 @@ fn scenario_batch_thermals(
     let batch = build_thermals_batch(
         result.stages.iter().flat_map(|s| s.thermals.iter()),
         scenario_id,
-        &writer.block_durations,
+        &core.block_durations,
         n,
     )?;
     Ok(Some(batch))
 }
 
 fn scenario_batch_exchanges(
-    writer: &SimulationParquetWriter,
+    core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -926,15 +960,15 @@ fn scenario_batch_exchanges(
     let batch = build_exchanges_batch(
         result.stages.iter().flat_map(|s| s.exchanges.iter()),
         scenario_id,
-        &writer.block_durations,
-        &writer.loss_factors,
+        &core.block_durations,
+        &core.loss_factors,
         n,
     )?;
     Ok(Some(batch))
 }
 
 fn scenario_batch_buses(
-    writer: &SimulationParquetWriter,
+    core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -945,14 +979,14 @@ fn scenario_batch_buses(
     let batch = build_buses_batch(
         result.stages.iter().flat_map(|s| s.buses.iter()),
         scenario_id,
-        &writer.block_durations,
+        &core.block_durations,
         n,
     )?;
     Ok(Some(batch))
 }
 
 fn scenario_batch_pumping_stations(
-    writer: &SimulationParquetWriter,
+    core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -963,14 +997,14 @@ fn scenario_batch_pumping_stations(
     let batch = build_pumping_batch(
         result.stages.iter().flat_map(|s| s.pumping_stations.iter()),
         scenario_id,
-        &writer.block_durations,
+        &core.block_durations,
         n,
     )?;
     Ok(Some(batch))
 }
 
 fn scenario_batch_contracts(
-    writer: &SimulationParquetWriter,
+    core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -981,14 +1015,14 @@ fn scenario_batch_contracts(
     let batch = build_contracts_batch(
         result.stages.iter().flat_map(|s| s.contracts.iter()),
         scenario_id,
-        &writer.block_durations,
+        &core.block_durations,
         n,
     )?;
     Ok(Some(batch))
 }
 
 fn scenario_batch_non_controllables(
-    writer: &SimulationParquetWriter,
+    core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -1006,7 +1040,7 @@ fn scenario_batch_non_controllables(
             .iter()
             .flat_map(|s| s.non_controllables.iter()),
         scenario_id,
-        &writer.block_durations,
+        &core.block_durations,
         n,
     )?;
     Ok(Some(batch))
@@ -1014,7 +1048,7 @@ fn scenario_batch_non_controllables(
 
 // Gated on hydro count, not a lag-specific predicate.
 fn scenario_batch_inflow_lags(
-    _writer: &SimulationParquetWriter,
+    _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -1031,7 +1065,7 @@ fn scenario_batch_inflow_lags(
 }
 
 fn scenario_batch_in_transit(
-    _writer: &SimulationParquetWriter,
+    _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -1051,7 +1085,7 @@ fn scenario_batch_in_transit(
 /// payload carries no stage axis, so its own predicate reads `result`
 /// directly rather than folding over `result.stages`.
 fn scenario_batch_transit_seed(
-    _writer: &SimulationParquetWriter,
+    _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -1067,7 +1101,7 @@ fn scenario_batch_transit_seed(
 }
 
 fn scenario_batch_generic_violations(
-    _writer: &SimulationParquetWriter,
+    _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -1091,7 +1125,7 @@ fn scenario_batch_generic_violations(
 }
 
 fn scenario_batch_generic_activation(
-    _writer: &SimulationParquetWriter,
+    _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -1115,7 +1149,7 @@ fn scenario_batch_generic_activation(
 }
 
 fn scenario_batch_anticipated_lanes(
-    _writer: &SimulationParquetWriter,
+    _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
@@ -2461,11 +2495,13 @@ fn build_anticipated_lanes_batch<'a>(
 )]
 mod tests {
     use super::*;
-    use crate::test_support::{
-        make_bus_with_deficit, make_line, make_pumping_station, make_thermal,
-        output::read_first_batch, penalties_all,
+    use crate::test_support::output::read_first_batch;
+    use crate::test_support::output::simulation::{
+        make_cost_record, make_hydro, make_hydro_record, make_scenario_payload, make_stage,
+        make_test_system,
     };
-    use novomodelo_core::{EntityId, Hydro, Stage, SystemBuilder};
+    use crate::test_support::{make_bus_with_deficit, make_line, make_pumping_station};
+    use novomodelo_core::{EntityId, SystemBuilder};
 
     // -----------------------------------------------------------------------
     // Test fixture helpers
@@ -2473,59 +2509,6 @@ mod tests {
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
-    }
-
-    fn make_hydro(id: i32) -> Hydro {
-        let mut hydro = crate::test_support::make_hydro(id, None);
-        hydro.name = format!("H{id}");
-        hydro.max_generation_mw = 900.0;
-        hydro.penalties = penalties_all(0.0);
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
-    }
-
-    fn make_stage(id: i32, duration_hours: f64) -> Stage {
-        let mut stage = crate::test_support::make_stage(id);
-        stage.index = u32::try_from(id.max(0)).unwrap_or(0) as usize;
-        stage.season_id = Some(0);
-        stage.blocks[0].name = "SINGLE".to_string();
-        stage.blocks[0].duration_hours = duration_hours;
-        stage.scenario_config.branching_factor = 10;
-        stage
-    }
-
-    /// A minimal two-stage, one-block-per-stage system with 2 hydros,
-    /// 1 thermal, 1 bus, and 1 line (2.5% losses).
-    fn make_test_system() -> System {
-        let mut bus = make_bus_with_deficit(1, 1000.0);
-        bus.name = "B1".to_string();
-        bus.excess_cost = 0.0;
-
-        let mut line = make_line(1, 1, 1);
-        line.name = "L1".to_string();
-        line.direct_capacity_mw = 500.0;
-        line.reverse_capacity_mw = 500.0;
-        line.losses_percent = 2.5;
-
-        let hydro1 = make_hydro(1);
-        let hydro2 = make_hydro(2);
-
-        let mut thermal = make_thermal(1, 0.0, 100.0);
-        thermal.name = "T1".to_string();
-        thermal.cost_per_mwh = 50.0;
-
-        // Stage 0: duration 720h; Stage 1: duration 744h.
-        let stage0 = make_stage(0, 720.0);
-        let stage1 = make_stage(1, 744.0);
-
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .lines(vec![line])
-            .hydros(vec![hydro1, hydro2])
-            .thermals(vec![thermal])
-            .stages(vec![stage0, stage1])
-            .build()
-            .expect("test system must be valid")
     }
 
     /// The minimal [`make_test_system`] topology plus one pumping station, so
@@ -2572,118 +2555,6 @@ mod tests {
             power_consumption_mw,
             pumping_cost: 0.0,
             operative_state_code: 1,
-        }
-    }
-
-    fn make_cost_record(stage_id: u32, block_id: Option<u32>) -> CostWriteRecord {
-        CostWriteRecord {
-            stage_id,
-            node_id: stage_id as i32,
-            block_id,
-            total_cost: 1000.0,
-            immediate_cost: 800.0,
-            future_cost: 200.0,
-            discount_factor: 0.95,
-            thermal_cost: 400.0,
-            anticipated_thermal_cost: 0.0,
-            contract_cost: 0.0,
-            deficit_cost: 100.0,
-            excess_cost: 0.0,
-            storage_violation_cost: 0.0,
-            filling_target_cost: 0.0,
-            hydro_violation_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            turbined_violation_cost: 0.0,
-            generation_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            withdrawal_violation_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            inflow_penalty_cost: 0.0,
-            generic_violation_cost: 0.0,
-            spillage_cost: 5.0,
-            turbined_cost: 3.0,
-            curtailment_cost: 0.0,
-            exchange_cost: 2.0,
-            pumping_cost: 0.0,
-        }
-    }
-
-    fn make_hydro_record(stage_id: u32, block_id: Option<u32>, hydro_id: i32) -> HydroWriteRecord {
-        HydroWriteRecord {
-            stage_id,
-            node_id: stage_id as i32,
-            block_id,
-            hydro_id,
-            turbined_m3s: 80.0,
-            spillage_m3s: 10.0,
-            evaporation_m3s: None,
-            diverted_inflow_m3s: None,
-            diverted_outflow_m3s: None,
-            incremental_inflow_m3s: 100.0,
-            inflow_m3s: 100.0,
-            storage_initial_hm3: 500.0,
-            storage_final_hm3: 495.0,
-            generation_mw: 50.0,
-            equivalent_productivity_mw_per_m3s: 0.9,
-            accumulated_productivity_mw_per_m3s: 2.7,
-            incremental_inflow_energy_mw: 135.0,
-            stored_energy_initial_mwh: 1234.5,
-            stored_energy_final_mwh: 1240.0,
-            spillage_cost: 10.0,
-            water_value_per_hm3: 5.0,
-            storage_binding_code: 0,
-            operative_state_code: 1,
-            turbined_slack_m3s: 0.0,
-            outflow_slack_below_m3s: 0.0,
-            outflow_slack_above_m3s: 0.0,
-            generation_slack_mw: 0.0,
-            fpha_violation_mw: 0.0,
-            storage_violation_below_hm3: 0.0,
-            filling_target_violation_hm3: 0.0,
-            evaporation_violation_pos_m3s: 0.0,
-            evaporation_violation_neg_m3s: 0.0,
-            inflow_nonnegativity_slack_m3s: 0.0,
-            water_withdrawal_violation_pos_m3s: 0.0,
-            water_withdrawal_violation_neg_m3s: 0.0,
-            integrated_equivalent_productivity_mw_per_m3s: 1.5,
-            integrated_accumulated_productivity_mw_per_m3s: 6.0,
-            stored_energy_initial_mw: 1.7145,
-            stored_energy_final_mw: 1.7222,
-            tailrace_flow_m3s: None,
-            tailrace_level_m: None,
-            net_head_m: None,
-        }
-    }
-
-    fn make_scenario_payload(scenario_id: u32, n_stages: usize) -> ScenarioWritePayload {
-        let stages = (0..n_stages as u32)
-            .map(|s| StageWritePayload {
-                stage_id: s,
-                node_id: s as i32,
-                costs: vec![make_cost_record(s, Some(0))],
-                hydros: vec![
-                    make_hydro_record(s, Some(0), 1),
-                    make_hydro_record(s, Some(0), 2),
-                ],
-                hydro_bus_generation: vec![],
-                thermals: vec![],
-                exchanges: vec![],
-                buses: vec![],
-                pumping_stations: vec![],
-                contracts: vec![],
-                non_controllables: vec![],
-                inflow_lags: vec![],
-                transit_buckets: vec![],
-                generic_violations: vec![],
-                generic_activation: vec![],
-                anticipated_lanes: vec![],
-            })
-            .collect();
-        ScenarioWritePayload {
-            scenario_id,
-            stages,
-            transit_seed: vec![],
         }
     }
 
@@ -2940,6 +2811,29 @@ mod tests {
     fn simulation_parquet_writer_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<SimulationParquetWriter>();
+    }
+
+    #[test]
+    fn core_visits_declared_families_in_registry_order() {
+        let core = SimulationBatchCore::new(&make_test_system());
+        let payload = make_scenario_payload(0, 2);
+
+        let mut visited: Vec<&'static str> = Vec::new();
+        core.for_each_family_batch(&payload, 0, |subpath, batch| {
+            assert!(batch.num_rows() > 0, "{subpath} batch must carry rows");
+            visited.push(subpath);
+            Ok(())
+        })
+        .expect("for_each_family_batch must succeed");
+
+        assert_eq!(visited, ["costs", "hydros"]);
+        let mut registry = simulation_family_subpaths();
+        for subpath in &visited {
+            assert!(
+                registry.any(|candidate| candidate == *subpath),
+                "{subpath} must follow its predecessor in simulation_family_subpaths() order"
+            );
+        }
     }
 
     #[test]
