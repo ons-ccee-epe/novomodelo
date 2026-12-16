@@ -3215,4 +3215,35 @@ mod duals_export {
         }
         assert!(written > 0, "d44 has transit-bucket rows");
     }
+
+    /// The families written to the `duals` table under a method, by name.
+    fn duals_families(duals: DualsExportConfig) -> std::collections::BTreeSet<&'static str> {
+        simulate_d13(duals)
+            .iter()
+            .flat_map(|s| &s.duals)
+            .map(|d| d.family.name())
+            .collect()
+    }
+
+    /// d13 has generic constraints and cuts but no FPHA, travel time or
+    /// anticipated dispatch, so its `duals` rows can only be those two families:
+    /// `default` writes neither, `selected` writes exactly the listed one and
+    /// `all` writes both.
+    #[test]
+    fn the_duals_table_holds_exactly_the_requested_families() {
+        let selected = |family| DualsExportConfig::Selected {
+            families: vec![family],
+        };
+
+        assert!(duals_families(DualsExportConfig::Default {}).is_empty());
+        assert_eq!(duals_families(selected(DualFamily::Cuts)), ["cuts"].into());
+        assert_eq!(
+            duals_families(selected(DualFamily::GenericConstraint)),
+            ["generic_constraint"].into()
+        );
+        assert_eq!(
+            duals_families(DualsExportConfig::All {}),
+            ["cuts", "generic_constraint"].into()
+        );
+    }
 }
