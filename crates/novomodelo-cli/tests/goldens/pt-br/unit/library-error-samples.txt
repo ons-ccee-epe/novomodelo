@@ -1,0 +1,70 @@
+# case: load-error
+LoadError::IoError = erro de E/S ao ler system/hydros.json: no such file
+LoadError::ParseError = erro de análise sintática em stages.json: dado inválido: unexpected end of input
+LoadError::SchemaError = erro de esquema em system/buses.json, campo voltage: id 7 duplicado no array thermals
+LoadError::ConstraintError = violação de restrição: a cascata de usinas hidrelétricas contém um ciclo: [1, 2]
+
+# case: output-error
+OutputError::IoError = erro de E/S ao acessar simulation/costs/data.parquet: no such file
+OutputError::SerializationError = erro de serialização da entidade hydros: unsupported field type
+OutputError::SchemaError = erro de esquema em convergence.parquet, coluna iteration: column type mismatch
+OutputError::ManifestError = erro de manifesto para policy: missing field
+OutputError::ForeignEntry = gravação do checkpoint recusada: out/policy/notes.txt, encontrado em out/policy, não faz parte de um checkpoint (manifest.bin, metadata.json, cuts/, basis/, states/); mova-o para outro local ou grave o checkpoint em outro diretório
+
+# case: comm-error
+CommError::CollectiveFailed = falha na operação coletiva 'allgatherv' com código de erro MPI 1: timed out
+CommError::InvalidBufferSize = tamanho de buffer inválido para 'allreduce': esperava-se 8 elementos, recebeu-se 6
+CommError::InvalidRoot = processo (rank) raiz 4 inválido: o comunicador tem apenas 2 processos
+CommError::InvalidCommunicator = o comunicador está em um estado inválido (o MPI pode ter sido finalizado)
+CommError::AllocationFailed = falha na alocação de 4096 bytes de memória compartilhada: cannot allocate memory
+
+# case: backend-error
+BackendError::BackendNotAvailable = erro do backend de comunicação: o backend 'mpi' não está disponível nesta compilação (disponíveis: local)
+BackendError::InvalidBackend = erro do backend de comunicação: backend 'foobar' desconhecido (backends conhecidos: local, mpi)
+BackendError::InitializationFailed = erro do backend de comunicação: falha na inicialização do backend 'mpi': MPI_Init failed
+BackendError::MissingConfiguration = erro do backend de comunicação: o backend 'tcp' requer uma configuração que está ausente: NOVOMODELO_TCP_HOST
+
+# case: sddp-error
+SddpError::Solver = erro do solver: numerical difficulty: numerical difficulties
+SddpError::Communication = erro de comunicação: processo (rank) raiz 4 inválido: o comunicador tem apenas 2 processos
+SddpError::Stochastic = erro estocástico: dados insuficientes: no valid historical windows found
+SddpError::Io = erro de E/S: erro de análise sintática em stages.json: dado inválido: unexpected end of input
+SddpError::Validation = erro de validação da configuração: unsupported stopping rule
+SddpError::LpIndexOverflow = índice de linha 2147483648 do PL do estágio 7 excede o limite de índices i32 do solver
+SddpError::Infeasible = subproblema inviável no estágio 5, iteração 3, cenário 47
+SddpError::NonFiniteGenericConstraint = restrição genérica 7: o limite superior resulta no valor não finito inf no estágio 5, patamar 1, iteração 3, cenário 47
+SddpError::UnresolvedGenericCapacity = a restrição genérica 7 lê a capacidade da usina hidrelétrica 14, que não tem valor definido na preparação para o estágio 5, patamar 1
+SddpError::Simulation = erro de simulação: o canal de saída da simulação foi fechado inesperadamente
+SddpError::BasisShapeMismatch = a base armazenada foi capturada para um PL de dimensões diferentes: num_row=10, mas total_basic=9 (col_basic=4, row_basic=5); um déficit na contagem de variáveis básicas não pode ocorrer em uma base armazenada compatível com o número de colunas e o número de linhas de base deste PL
+SddpError::WireVersionMismatch = versão do formato de serialização incompatível: encoded=3, expected=4; reinicie todos os processos (ranks) com o mesmo binário
+SddpError::PolicySoftwareMismatch = a política foi gravada por um software que não registrou nome, versão 0.1.0, mas este é o novomodelo 0.23.2; uma política só pode ser carregada pelo software e pela versão que a gravaram: execute novamente o programa que a produziu com novomodelo 0.23.2; para uma política de fronteira convertida, converta-a novamente
+SddpError::CheckpointWrite = a gravação do checkpoint na iteração 2 falhou: erro de serialização da entidade stage_cuts: buffer too large
+
+# case: simulation-error
+SimulationError::LpInfeasible = PL inviável no cenário 5, estágio 3: primal infeasible
+SimulationError::SolverError = erro do solver no cenário 10, estágio 7: numerical difficulties
+SimulationError::NonFiniteGenericConstraint = restrição genérica 7: a condição active_when resulta no valor não finito NaN no cenário 2, estágio 1, patamar 0
+SimulationError::Communication = falha na troca coletiva entre processos (ranks) durante a agregação da simulação: o comunicador está em um estado inválido (o MPI pode ter sido finalizado)
+SimulationError::ChannelClosed = o canal de saída da simulação foi fechado inesperadamente
+SimulationError::Stochastic = erro estocástico: dados insuficientes: no valid historical windows found
+SimulationError::InvalidConfiguration = configuração de simulação inválida: zero scenarios
+
+# case: stochastic-error
+StochasticError::InvalidParParameters = parâmetros PAR inválidos para a usina hidrelétrica 12 no estágio 3: coefficient matrix is singular
+StochasticError::InvalidCorrelation = perfil de correlação 'se_ne_correlation' inválido: off-diagonal entry 1.5 is outside [-1.0, 1.0]
+StochasticError::InsufficientData = dados insuficientes: no valid historical windows found
+StochasticError::UnsupportedNoiseMethod = método de ruído 'sobol' não suportado no estágio 4: dimension is too large
+StochasticError::DimensionExceedsCapacity = a dimensão de ruído 70 excede a dimensão máxima suportada 64 para sobol
+StochasticError::MissingScenarioSource = origem de cenários ausente para o esquema 'historical': inflow_history.parquet is absent
+
+# case: policy-load-error
+FullFcfLoadError::MissingPolicyDirectory(WarmStart) = Diretório da política não encontrado: out/policy. Não é possível usar a partida a quente (warm-start) sem uma política anterior.
+FullFcfLoadError::MissingPolicyDirectory(Resume) = Diretório da política não encontrado: out/policy. Não é possível retomar sem um checkpoint anterior.
+FullFcfLoadError::MissingPolicyDirectory(SimulationOnly) = Diretório da política não encontrado: out/policy. Não é possível executar o modo somente simulação sem uma política treinada.
+FullFcfLoadError::Read = falha ao ler o checkpoint da política: erro de serialização da entidade checkpoint_manifest: missing file identifier
+FullFcfLoadError::Refused = a política foi gravada por um software que não registrou nome, versão 0.1.0, mas este é o novomodelo 0.23.2; uma política só pode ser carregada pelo software e pela versão que a gravaram: execute novamente o programa que a produziu com novomodelo 0.23.2; para uma política de fronteira convertida, converta-a novamente
+FullFcfLoadError::FcfConstruction = erro de validação da configuração: state_dimension mismatch
+
+# case: extra
+ValidationReason LognormalUnsupportedCombinations = modeling.inflow_residual.distribution = "lognormal_3p" não suporta policy_graph.nodes[].scenario_id (nó 4, estágio 2); training.scenario_source.inflow.scheme = "external"; simulation.scenario_source.inflow.scheme = "historical"; stages[].sampling_method = "historical_residuals" (estágio 3); training.selection.method = "enumerated"; simulation.selection.method = "enumerated"
+SddpError::Validation LognormalUnsupportedCombinations = erro de validação da configuração: modeling.inflow_residual.distribution = "lognormal_3p" não suporta policy_graph.nodes[].scenario_id (nó 4, estágio 2); training.scenario_source.inflow.scheme = "external"; simulation.scenario_source.inflow.scheme = "historical"; stages[].sampling_method = "historical_residuals" (estágio 3); training.selection.method = "enumerated"; simulation.selection.method = "enumerated"
