@@ -555,7 +555,7 @@ pub enum DualRowFamily {
     GenericConstraint,
     /// An FPHA plane row.
     Fpha,
-    /// A cut row.
+    /// A row of the future-cost function.
     Cuts,
     /// A water travel-time bucket row.
     TravelTime,
