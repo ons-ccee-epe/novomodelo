@@ -22,7 +22,7 @@
 
 use chrono::NaiveDate;
 
-use novomodelo_io::output::simulation_writer::HydroRowDuals;
+use novomodelo_io::output::simulation_writer::{HydroCellDuals, HydroRowDuals};
 
 use crate::setup::NodeId;
 
@@ -235,6 +235,8 @@ pub struct SimulationHydroBusResult {
     pub turbined_m3s: f64,
     /// Active power generation in MW.
     pub generation_mw: f64,
+    /// Duals of the cell's own rows and turbine column.
+    pub duals: HydroCellDuals,
 }
 
 /// Thermal unit result for one (stage, block, thermal) tuple.
@@ -1118,6 +1120,7 @@ mod tests {
             bus_id: 12,
             turbined_m3s: 30.0,
             generation_mw: 15.0,
+            duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
         };
 
         assert_eq!(r.stage_id, 0);

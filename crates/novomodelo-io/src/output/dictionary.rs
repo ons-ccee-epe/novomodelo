@@ -362,6 +362,9 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
     ("hydros", "storage_bounds_dual", "$/hm3"),
     ("thermals", "generation_bounds_dual", "$/MWh"),
+    ("hydro_bus_generation", "min_turbine_dual", "$/(m3/s.h)"),
+    ("hydro_bus_generation", "min_generation_dual", "$/MWh"),
+    ("hydro_bus_generation", "turbine_bounds_dual", "$/(m3/s.h)"),
     ("exchanges", "direct_flow_bounds_dual", "$/MWh"),
     ("exchanges", "reverse_flow_bounds_dual", "$/MWh"),
     ("convergence", "lower_bound", "$"),
@@ -765,6 +768,21 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "hydro_bus_generation",
         "generation_mwh",
         "Hydro energy generated",
+    ),
+    (
+        "hydro_bus_generation",
+        "min_turbine_dual",
+        "Dual of the cell's minimum turbined-flow row, divided by the block hours; null when the min_turbine family is not exported",
+    ),
+    (
+        "hydro_bus_generation",
+        "min_generation_dual",
+        "Dual of the cell's minimum generation row, divided by the block hours; null when the min_generation family is not exported",
+    ),
+    (
+        "hydro_bus_generation",
+        "turbine_bounds_dual",
+        "Reduced cost of the cell's turbine column, divided by the block hours: the price of the active turbined-flow bound; null when the cell_turbine_bounds family is not exported",
     ),
     ("thermals", "stage_id", "Stage index"),
     (
@@ -3214,8 +3232,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 293,
-            "variables.csv must have exactly 293 data rows (one per column across all schemas)"
+            row_count, 296,
+            "variables.csv must have exactly 296 data rows (one per column across all schemas)"
         );
     }
 
@@ -4331,6 +4349,9 @@ mod tests {
         ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
         ("hydros", "storage_bounds_dual", "$/hm3"),
         ("thermals", "generation_bounds_dual", "$/MWh"),
+        ("hydro_bus_generation", "min_turbine_dual", "$/(m3/s.h)"),
+        ("hydro_bus_generation", "min_generation_dual", "$/MWh"),
+        ("hydro_bus_generation", "turbine_bounds_dual", "$/(m3/s.h)"),
         ("exchanges", "direct_flow_bounds_dual", "$/MWh"),
         ("exchanges", "reverse_flow_bounds_dual", "$/MWh"),
         ("convergence", "lower_bound", "$"),

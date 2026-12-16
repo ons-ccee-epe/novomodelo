@@ -194,6 +194,9 @@ fn build_hydro_bus_generation_schema() -> Schema {
         Field::new("turbined_m3s", DataType::Float64, false),
         Field::new("generation_mw", DataType::Float64, false),
         Field::new("generation_mwh", DataType::Float64, false),
+        Field::new("min_turbine_dual", DataType::Float64, true),
+        Field::new("min_generation_dual", DataType::Float64, true),
+        Field::new("turbine_bounds_dual", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -1350,6 +1353,21 @@ mod tests {
             ],
         ),
         (
+            "hydro_bus_generation",
+            hydro_bus_generation_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("hydro_id", DataType::Int32, false),
+                ("bus_id", DataType::Int32, false),
+                ("turbined_m3s", DataType::Float64, false),
+                ("generation_mw", DataType::Float64, false),
+                ("generation_mwh", DataType::Float64, false),
+            ],
+        ),
+        (
             "exchanges",
             exchanges_schema,
             &[
@@ -1654,8 +1672,8 @@ mod tests {
         let schema = hydro_bus_generation_schema();
         assert_eq!(
             schema.fields().len(),
-            9,
-            "hydro_bus_generation schema must have 9 fields"
+            12,
+            "hydro_bus_generation schema must have 12 fields"
         );
         let names = field_names(&schema);
         assert_eq!(
@@ -1670,6 +1688,9 @@ mod tests {
                 "turbined_m3s",
                 "generation_mw",
                 "generation_mwh",
+                "min_turbine_dual",
+                "min_generation_dual",
+                "turbine_bounds_dual",
             ]
         );
         assert!(
@@ -2197,7 +2218,7 @@ mod tests {
         let expected: &[(&str, usize)] = &[
             ("costs", 30),
             ("hydros", 55),
-            ("hydro_bus_generation", 9),
+            ("hydro_bus_generation", 12),
             ("thermals", 13),
             ("exchanges", 15),
             ("buses", 12),

@@ -16,7 +16,7 @@ use novomodelo_core::BlockMode;
 use novomodelo_core::ContractType;
 use novomodelo_core::EntityId;
 use novomodelo_core::HydroPastDefluence;
-use novomodelo_io::output::simulation_writer::HydroRowDuals;
+use novomodelo_io::output::simulation_writer::{HydroCellDuals, HydroRowDuals};
 
 use crate::energy_conversion::{ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S, EnergyConversionSet};
 use crate::horizon_mode::HorizonMode;
@@ -1142,6 +1142,7 @@ fn extract_hydro_bus_generation(
                     bus_id: i32::from(spec.hydro_cell_index.bus_of(HydroCell::new(c))),
                     turbined_m3s,
                     generation_mw,
+                    duals: HydroCellDuals::default(),
                 });
             }
         }

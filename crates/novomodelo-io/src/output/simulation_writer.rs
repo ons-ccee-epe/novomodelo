@@ -485,6 +485,21 @@ pub struct HydroBusWriteRecord {
     pub turbined_m3s: f64,
     /// Active power generation in MW.
     pub generation_mw: f64,
+    /// Duals of the cell's own rows and turbine column.
+    pub duals: HydroCellDuals,
+}
+
+/// Duals of a hydro cell's rows and turbine column in one block, unscaled and
+/// divided by the block hours. `None` when the family is not exported.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HydroCellDuals {
+    /// Minimum turbined-flow row, per (m³/s)·h.
+    pub min_turbine: Option<f64>,
+    /// Minimum generation row, per `MWh`.
+    pub min_generation: Option<f64>,
+    /// Reduced cost of the turbine column, per (m³/s)·h: the price of the
+    /// active turbined-flow bound.
+    pub turbine_bounds: Option<f64>,
 }
 
 /// Generic constraint violation for one (stage, block, constraint) tuple.
@@ -1902,6 +1917,9 @@ fn build_hydro_bus_generation_batch<'a>(
     let mut turbined_m3s = Float64Builder::with_capacity(n);
     let mut generation_mw = Float64Builder::with_capacity(n);
     let mut generation_mwh = Float64Builder::with_capacity(n);
+    let mut min_turbine_dual = Float64Builder::with_capacity(n);
+    let mut min_generation_dual = Float64Builder::with_capacity(n);
+    let mut turbine_bounds_dual = Float64Builder::with_capacity(n);
 
     for r in records {
         let dur = block_duration(block_durations, r.stage_id, r.block_id);
@@ -1914,6 +1932,9 @@ fn build_hydro_bus_generation_batch<'a>(
         turbined_m3s.append_value(r.turbined_m3s);
         generation_mw.append_value(r.generation_mw);
         generation_mwh.append_value(r.generation_mw * dur);
+        min_turbine_dual.append_option(r.duals.min_turbine);
+        min_generation_dual.append_option(r.duals.min_generation);
+        turbine_bounds_dual.append_option(r.duals.turbine_bounds);
     }
 
     RecordBatch::try_new(
@@ -1928,6 +1949,9 @@ fn build_hydro_bus_generation_batch<'a>(
             Arc::new(turbined_m3s.finish()),
             Arc::new(generation_mw.finish()),
             Arc::new(generation_mwh.finish()),
+            Arc::new(min_turbine_dual.finish()),
+            Arc::new(min_generation_dual.finish()),
+            Arc::new(turbine_bounds_dual.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("hydro_bus_generation", e.to_string()))
@@ -4021,6 +4045,7 @@ mod tests {
                     bus_id: 1,
                     turbined_m3s: 80.0,
                     generation_mw: 50.0,
+                    duals: HydroCellDuals::default(),
                 },
                 HydroBusWriteRecord {
                     stage_id: 0,
@@ -4030,6 +4055,7 @@ mod tests {
                     bus_id: 1,
                     turbined_m3s: 80.0,
                     generation_mw: 50.0,
+                    duals: HydroCellDuals::default(),
                 },
             ],
             thermals: vec![],
@@ -4105,6 +4131,7 @@ mod tests {
                     bus_id: 11,
                     turbined_m3s: 30.0,
                     generation_mw: 12.0,
+                    duals: HydroCellDuals::default(),
                 },
                 HydroBusWriteRecord {
                     stage_id: 0,
@@ -4114,6 +4141,7 @@ mod tests {
                     bus_id: 22,
                     turbined_m3s: 45.0,
                     generation_mw: 18.0,
+                    duals: HydroCellDuals::default(),
                 },
             ],
             thermals: vec![],
@@ -4141,6 +4169,7 @@ mod tests {
                 bus_id: 9,
                 turbined_m3s: 13.0,
                 generation_mw: 1.0,
+                duals: HydroCellDuals::default(),
             }],
             thermals: vec![],
             exchanges: vec![],

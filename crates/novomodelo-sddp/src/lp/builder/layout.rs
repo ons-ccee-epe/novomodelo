@@ -2533,6 +2533,18 @@ impl StageGeometry {
         self.block_flat(&self.row_family(RowFamily::MaxOutflow), h.get(), blk)
     }
 
+    /// Cell `c`'s minimum turbined-flow row for block `blk`.
+    #[must_use]
+    pub(crate) fn min_turbine_row(&self, c: HydroCell, blk: BlockIdx) -> usize {
+        self.block_flat(&self.row_family(RowFamily::MinTurbine), c.get(), blk)
+    }
+
+    /// Cell `c`'s minimum generation row for block `blk`.
+    #[must_use]
+    pub(crate) fn min_generation_row(&self, c: HydroCell, blk: BlockIdx) -> usize {
+        self.block_flat(&self.row_family(RowFamily::MinGeneration), c.get(), blk)
+    }
+
     /// Plant-floor-local `local`'s minimum turbined-flow row for block `blk`.
     #[must_use]
     pub(crate) fn plant_min_turbine_row(&self, local: PlantFloorLocal, blk: BlockIdx) -> usize {

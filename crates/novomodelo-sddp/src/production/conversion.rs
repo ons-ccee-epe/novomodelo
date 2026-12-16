@@ -123,6 +123,7 @@ impl IntoWriteRecord for SimulationHydroBusResult {
             bus_id: s.bus_id,
             turbined_m3s: s.turbined_m3s,
             generation_mw: s.generation_mw,
+            duals: s.duals,
         }
     }
 }
@@ -472,6 +473,7 @@ mod tests {
             bus_id: 9,
             turbined_m3s: 40.0,
             generation_mw: 80.0,
+            duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
         }
     }
 

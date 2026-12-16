@@ -1301,6 +1301,7 @@ fn test_split_plant_hydro_bus_generation_output_shape() {
                 bus_id: 0,
                 turbined_m3s: 42.0,
                 generation_mw: 25.0,
+                duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
             });
             hydro_bus_generation.push(HydroBusWriteRecord {
                 stage_id,
@@ -1310,6 +1311,7 @@ fn test_split_plant_hydro_bus_generation_output_shape() {
                 bus_id: 1,
                 turbined_m3s: 28.0,
                 generation_mw: 15.0,
+                duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
             });
         }
         stages.push(empty_stage_write_payload(
@@ -1476,6 +1478,7 @@ fn test_single_bus_hydro_bus_generation_output_shape() {
             bus_id: 0,
             turbined_m3s: 40.0,
             generation_mw: 20.0,
+            duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
         }];
         stages.push(empty_stage_write_payload(
             stage_id,

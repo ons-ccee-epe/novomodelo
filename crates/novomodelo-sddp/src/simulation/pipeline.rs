@@ -28,6 +28,7 @@ use crate::{
     setup::ExtendedStageDates,
     setup::node_graph::{NodeId, NodePos, StageIdx, Traversal, advance_sampled_node},
     simulation::{
+        cell_duals::fill_hydro_cell_duals,
         config::SimulationConfig,
         error::SimulationError,
         extraction::EntityCounts,
@@ -616,6 +617,12 @@ pub(crate) fn extract_sim_stage_result(
     );
     fill_thermal_generation_bounds_duals(
         &mut result.thermals,
+        &view,
+        &spec,
+        extraction.duals_export,
+    );
+    fill_hydro_cell_duals(
+        &mut result.hydro_bus_generation,
         &view,
         &spec,
         extraction.duals_export,
