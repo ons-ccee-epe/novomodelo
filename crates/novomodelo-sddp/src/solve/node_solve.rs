@@ -1,6 +1,7 @@
 //! The per-node stage solve the forward and simulation drivers run: model load,
 //! prep, solve, stage cost, outgoing state.
 
+use novomodelo_io::config::DualFamily;
 use novomodelo_solver::{SolverInterface, StageTemplate};
 
 use crate::{
@@ -16,10 +17,11 @@ use crate::{
     indexer::{ChainRuleSlots, CutStateProjection},
     setup::node_graph::{NodePos, StageIdx},
     simulation::{
+        cut_duals::cut_duals,
         extraction::{SimLookups, SimStageIds, StudyExtractionInputs, extract_sim_stage_result},
         types::SimulationStageResult,
     },
-    workspace::{CapturedBasis, ScratchBuffers, SolverWorkspace},
+    workspace::{CapturedBasis, SolverWorkspace},
 };
 
 use super::{
@@ -300,7 +302,8 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
 
     if let Some(recording) = recording {
         record_stage(
-            &mut ws.scratch,
+            ws,
+            opening_solver,
             ctx,
             training_ctx,
             t,
@@ -314,8 +317,9 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
     Ok(stage_cost)
 }
 
-fn record_stage(
-    scratch: &mut ScratchBuffers,
+fn record_stage<S: SolverInterface>(
+    ws: &mut SolverWorkspace<S>,
+    opening_solver: &StageOpeningSolver,
     ctx: &StageContext<'_>,
     training_ctx: &TrainingContext<'_>,
     t: StageIdx,
@@ -330,8 +334,14 @@ fn record_stage(
         ids,
         out,
     } = recording;
-    let (extraction_cost, result) = extract_sim_stage_result(
-        scratch,
+    // Read before the extraction borrows the scratch: the cut rows' duals sit past
+    // the structural rows the extraction reads.
+    let mut cut_rows = Vec::new();
+    if extraction.duals_export.exports(DualFamily::Cuts) {
+        opening_solver.fill_cut_row_duals(ws, ctx.template(t).num_rows, &mut cut_rows);
+    }
+    let (extraction_cost, mut result) = extract_sim_stage_result(
+        &mut ws.scratch,
         view_objective,
         include_terminal_theta,
         ctx,
@@ -348,6 +358,7 @@ fn record_stage(
         "the kernel and the extraction price the stage differently: the template's theta \
          objective must equal the stage's discount factor"
     );
+    result.duals.extend(cut_duals(ids.stage_id_u32, &cut_rows));
     *out = Some(result);
 }
 
