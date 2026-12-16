@@ -766,4 +766,92 @@ mod tests {
             assert!(serde_json::from_str::<Config>(&json).is_err(), "{duals}");
         }
     }
+
+    const FORWARD_PASSES: &str = r#"{"iterations": {"method": "list", "values": [2]}}"#;
+    const ALL_DUALS: &str = r#"{"method": "all"}"#;
+
+    fn load_both(
+        training_enabled: bool,
+        simulation_enabled: bool,
+        forward_passes: Option<&str>,
+        duals: Option<&str>,
+    ) -> Result<Config, LoadError> {
+        let exports: Vec<String> = [("forward_passes", forward_passes), ("duals", duals)]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| format!(r#""{key}": {value}"#)))
+            .collect();
+        let json = format!(
+            r#"{{"training": {{"enabled": {training_enabled}, "selection": {{"method": "sampled", "forward_passes": 2}}, "stopping_rules": [{{"type": "iteration_limit", "limit": 5}}]}}, "simulation": {{"enabled": {simulation_enabled}}}, "exports": {{{}}}}}"#,
+            exports.join(", ")
+        );
+        let config: Config = serde_json::from_str(&json).unwrap();
+        validate_config(&config, Path::new("config.json")).map(|()| config)
+    }
+
+    fn refused_field(result: Result<Config, LoadError>) -> String {
+        match result {
+            Err(LoadError::SchemaError { field, .. }) => field,
+            other => panic!("expected a SchemaError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn both_export_keys_together_keep_each_setting() {
+        let config = load_both(
+            true,
+            true,
+            Some(FORWARD_PASSES),
+            Some(r#"{"method": "selected", "families": ["cuts"]}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            config.exports.forward_passes.unwrap().iterations,
+            IterationSelection::List { values: vec![2] }
+        );
+        assert_eq!(
+            config.exports.duals,
+            DualsExportConfig::Selected {
+                families: vec![DualFamily::Cuts]
+            }
+        );
+    }
+
+    #[test]
+    fn a_training_only_run_exports_the_forward_passes_with_the_default_duals_alone() {
+        for duals in [None, Some(r#"{"method": "default"}"#)] {
+            let config = load_both(true, false, Some(FORWARD_PASSES), duals).unwrap();
+            assert!(config.exports.forward_passes.is_some());
+            assert_eq!(config.exports.duals, DualsExportConfig::Default {});
+        }
+        assert_eq!(
+            refused_field(load_both(
+                true,
+                false,
+                Some(FORWARD_PASSES),
+                Some(ALL_DUALS)
+            )),
+            "exports.duals"
+        );
+    }
+
+    #[test]
+    fn every_duals_method_leaves_the_forward_pass_rules_unchanged() {
+        for duals in [None, Some(r#"{"method": "default"}"#), Some(ALL_DUALS)] {
+            assert_eq!(
+                refused_field(load_both(false, true, Some(FORWARD_PASSES), duals)),
+                "exports.forward_passes",
+                "{duals:?}"
+            );
+            assert_eq!(
+                refused_field(load_both(
+                    true,
+                    true,
+                    Some(r#"{"iterations": {"method": "last", "count": 0}}"#),
+                    duals
+                )),
+                "exports.forward_passes.iterations.count",
+                "{duals:?}"
+            );
+        }
+    }
 }
