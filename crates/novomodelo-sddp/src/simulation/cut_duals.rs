@@ -1,6 +1,6 @@
 //! The duals of the stage's cut rows, written as `duals` records.
 
-use novomodelo_io::config::DualFamily;
+use novomodelo_io::output::simulation_writer::DualRowFamily;
 
 use crate::simulation::types::SimulationDualResult;
 
@@ -13,7 +13,7 @@ pub(crate) fn cut_duals(stage_id: u32, rows: &[(usize, f64)]) -> Vec<SimulationD
         .map(|&(slot, dual)| SimulationDualResult {
             stage_id,
             block_id: None,
-            family: DualFamily::Cuts,
+            family: DualRowFamily::Cuts,
             entity_id: None,
             cell: None,
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
@@ -27,7 +27,7 @@ pub(crate) fn cut_duals(stage_id: u32, rows: &[(usize, f64)]) -> Vec<SimulationD
 #[cfg(test)]
 mod tests {
     use super::cut_duals;
-    use novomodelo_io::config::DualFamily;
+    use novomodelo_io::output::simulation_writer::DualRowFamily;
 
     #[test]
     fn one_record_per_cut_row_keyed_by_its_slot() {
@@ -36,7 +36,7 @@ mod tests {
         let keys: Vec<_> = records.iter().map(|r| (r.element, r.dual)).collect();
         assert_eq!(keys, [(Some(7), 0.25), (Some(2), 0.0), (Some(5), 0.75)]);
         assert!(records.iter().all(|r| r.stage_id == 4
-            && r.family == DualFamily::Cuts
+            && r.family == DualRowFamily::Cuts
             && r.block_id.is_none()
             && r.entity_id.is_none()
             && r.cell.is_none()

@@ -22,8 +22,9 @@
 
 use chrono::NaiveDate;
 
-use novomodelo_io::config::DualFamily;
-use novomodelo_io::output::simulation_writer::{DualUnit, HydroCellDuals, HydroRowDuals};
+use novomodelo_io::output::simulation_writer::{
+    DualRowFamily, DualUnit, HydroCellDuals, HydroRowDuals,
+};
 
 use crate::setup::NodeId;
 
@@ -518,8 +519,8 @@ pub struct SimulationDualResult {
     pub stage_id: u32,
     /// Block index within the stage, `None` for a stage-level row.
     pub block_id: Option<u32>,
-    /// The `exports.duals` family of the row.
-    pub family: DualFamily,
+    /// The kind of LP row.
+    pub family: DualRowFamily,
     /// The entity the row belongs to, where the family has one.
     pub entity_id: Option<i32>,
     /// The entity's cell the row belongs to, where the family has one.

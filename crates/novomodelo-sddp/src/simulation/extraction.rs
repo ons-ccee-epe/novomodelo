@@ -34,6 +34,7 @@ use crate::lp::indexer::{
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::setup::{ExtendedStageDates, NodeGraph, NodeId, NodePos, StageIdx, StageInterval};
+use crate::simulation::anticipated_duals::anticipated_dispatch_duals;
 use crate::simulation::cell_duals::fill_hydro_cell_duals;
 use crate::simulation::fpha_duals::fpha_plane_duals;
 use crate::simulation::generic_duals::generic_constraint_duals;
@@ -2424,6 +2425,12 @@ pub(crate) fn extract_sim_stage_result(
         extraction.duals_export,
     ));
     result.duals.extend(fpha_plane_duals(
+        &view,
+        &spec,
+        ids.stage_id_u32,
+        extraction.duals_export,
+    ));
+    result.duals.extend(anticipated_dispatch_duals(
         &view,
         &spec,
         ids.stage_id_u32,

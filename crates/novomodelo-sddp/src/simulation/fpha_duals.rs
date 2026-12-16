@@ -1,7 +1,7 @@
 //! The duals of the FPHA plane rows, written as `duals` records.
 
 use novomodelo_io::config::{DualFamily, DualsExportConfig};
-use novomodelo_io::output::simulation_writer::DualUnit;
+use novomodelo_io::output::simulation_writer::{DualRowFamily, DualUnit};
 
 use crate::lp::indexer::HydroCell;
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
@@ -42,7 +42,7 @@ pub(crate) fn fpha_plane_duals(
                         stage_id,
                         #[allow(clippy::cast_possible_truncation)]
                         block_id: Some(b as u32),
-                        family: DualFamily::Fpha,
+                        family: DualRowFamily::Fpha,
                         entity_id: Some(hydro_id),
                         cell: Some(bus_id),
                         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]

@@ -5,6 +5,7 @@
 //! a background I/O thread for Parquet output writing.
 
 pub mod aggregation;
+pub(crate) mod anticipated_duals;
 pub(crate) mod cell_duals;
 pub mod config;
 pub(crate) mod cut_duals;

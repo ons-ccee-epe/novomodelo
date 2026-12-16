@@ -31,15 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `turbine_bounds_dual`). The columns that already existed keep their order
   and type.
 - `simulation/duals/` holds the duals no table has a column for, one row per
-  LP row: generic constraints, FPHA planes, cuts and travel time. Each row
-  names its `family`, `entity_id`, `cell`, `element` and `unit`; the partition
-  is written only when it has rows.
+  LP row: generic constraints, FPHA planes, cuts, travel time and anticipated
+  dispatch. Each row names its `family`, `entity_id`, `cell`, `element` and
+  `unit`; the partition is written only when it has rows. The
+  `anticipated_dispatch` family writes three kinds of row, each under its own
+  `family`: `anticipated_maturity`, `anticipated_decision` and
+  `anticipated_carry`.
 
 ### Changed
 
-- A study with travel time, or with line flow bounds, writes more by default:
-  `simulation/duals/` holds the travel-time duals, and `exchanges` fills
-  `direct_flow_bounds_dual` and `reverse_flow_bounds_dual`.
+- A study with travel time, anticipated dispatch or line flow bounds writes
+  more by default: `simulation/duals/` holds the travel-time and
+  anticipated-dispatch duals, and `exchanges` fills `direct_flow_bounds_dual`
+  and `reverse_flow_bounds_dual`.
 
 ## [0.23.2] - 2026-12-08
 

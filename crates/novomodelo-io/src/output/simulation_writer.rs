@@ -533,8 +533,8 @@ pub struct DualWriteRecord {
     pub node_id: i32,
     /// Block index, or `None` for a row that holds for every block of the stage.
     pub block_id: Option<u32>,
-    /// The `exports.duals` family of the row.
-    pub family: DualFamily,
+    /// The kind of LP row.
+    pub family: DualRowFamily,
     /// The entity the row belongs to, where the family has one.
     pub entity_id: Option<i32>,
     /// The entity's cell the row belongs to, where the family has one.
@@ -545,6 +545,56 @@ pub struct DualWriteRecord {
     pub dual: f64,
     /// The unit of the row, or `None` where it is that of the entity.
     pub unit: Option<DualUnit>,
+}
+
+/// The `family` of a `duals` row: the `exports.duals` family that writes it,
+/// except that `anticipated_dispatch` writes three kinds of row, one name each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DualRowFamily {
+    /// A generic-constraint row.
+    GenericConstraint,
+    /// An FPHA plane row.
+    Fpha,
+    /// A cut row.
+    Cuts,
+    /// A water travel-time bucket row.
+    TravelTime,
+    /// The maturity row of an anticipated commitment due this stage.
+    AnticipatedMaturity,
+    /// The decision row of an anticipated commitment taken this stage.
+    AnticipatedDecision,
+    /// The carry row of an anticipated commitment still in transit.
+    AnticipatedCarry,
+}
+
+impl DualRowFamily {
+    /// The `family` value written to `duals`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::GenericConstraint => DualFamily::GenericConstraint.name(),
+            Self::Fpha => DualFamily::Fpha.name(),
+            Self::Cuts => DualFamily::Cuts.name(),
+            Self::TravelTime => DualFamily::TravelTime.name(),
+            Self::AnticipatedMaturity => "anticipated_maturity",
+            Self::AnticipatedDecision => "anticipated_decision",
+            Self::AnticipatedCarry => "anticipated_carry",
+        }
+    }
+
+    /// The `exports.duals` family that writes rows of this kind.
+    #[must_use]
+    pub const fn exported_by(self) -> DualFamily {
+        match self {
+            Self::GenericConstraint => DualFamily::GenericConstraint,
+            Self::Fpha => DualFamily::Fpha,
+            Self::Cuts => DualFamily::Cuts,
+            Self::TravelTime => DualFamily::TravelTime,
+            Self::AnticipatedMaturity | Self::AnticipatedDecision | Self::AnticipatedCarry => {
+                DualFamily::AnticipatedDispatch
+            }
+        }
+    }
 }
 
 /// The unit of an LP row whose dual is written to `duals`.
@@ -4477,7 +4527,7 @@ mod tests {
             stage_id: 0,
             node_id: 0,
             block_id: Some(1),
-            family: DualFamily::GenericConstraint,
+            family: DualRowFamily::GenericConstraint,
             entity_id: Some(701),
             cell: None,
             element: None,
@@ -4488,7 +4538,7 @@ mod tests {
             stage_id: 1,
             node_id: 1,
             block_id: None,
-            family: DualFamily::Cuts,
+            family: DualRowFamily::Cuts,
             entity_id: Some(31),
             cell: Some(1),
             element: Some(4),

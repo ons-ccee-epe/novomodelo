@@ -1,7 +1,7 @@
 //! The duals of the water travel-time rows, written as `duals` records.
 
 use novomodelo_io::config::{DualFamily, DualsExportConfig};
-use novomodelo_io::output::simulation_writer::DualUnit;
+use novomodelo_io::output::simulation_writer::{DualRowFamily, DualUnit};
 
 use crate::lp::builder::RowFamily;
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
@@ -27,7 +27,7 @@ pub(crate) fn travel_time_duals(
         .map(|(row, &(hydro, lag))| SimulationDualResult {
             stage_id,
             block_id: None,
-            family: DualFamily::TravelTime,
+            family: DualRowFamily::TravelTime,
             entity_id: Some(spec.entity_counts.hydro_ids[hydro.get()]),
             cell: None,
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]

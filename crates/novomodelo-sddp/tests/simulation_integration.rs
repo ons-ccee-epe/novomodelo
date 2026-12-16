@@ -2751,7 +2751,9 @@ mod duals_export {
     use std::path::Path;
 
     use novomodelo_io::config::{DualFamily, DualsExportConfig, SimulationSelection};
-    use novomodelo_io::output::simulation_writer::{DualUnit, HydroCellDuals, HydroRowDuals};
+    use novomodelo_io::output::simulation_writer::{
+        DualRowFamily, DualUnit, HydroCellDuals, HydroRowDuals,
+    };
     use novomodelo_sddp::simulation::types::{SimulationDualResult, SimulationStageResult};
 
     use super::common::{fresh_setup_with, run_simulation};
@@ -2966,7 +2968,7 @@ mod duals_export {
             stages
                 .iter()
                 .flat_map(|s| &s.duals)
-                .all(|d| d.family != DualFamily::Cuts)
+                .all(|d| d.family != DualRowFamily::Cuts)
         );
     }
 
@@ -2983,7 +2985,7 @@ mod duals_export {
             let cuts: Vec<_> = stage
                 .duals
                 .iter()
-                .filter(|d| d.family == DualFamily::Cuts)
+                .filter(|d| d.family == DualRowFamily::Cuts)
                 .collect();
             assert!(cuts.iter().all(|d| d.element.is_some()
                 && d.block_id.is_none()
@@ -3062,7 +3064,7 @@ mod duals_export {
                 .collect();
             assert_eq!(duals, rows, "stage {}", stage.stage_id);
             assert!(stage.duals.iter().all(|d| {
-                d.family == DualFamily::GenericConstraint
+                d.family == DualRowFamily::GenericConstraint
                     && d.cell.is_none()
                     && d.element.is_none()
                     && d.unit.is_none()
@@ -3113,7 +3115,10 @@ mod duals_export {
     }
 
     fn fpha_duals(stage: &SimulationStageResult) -> impl Iterator<Item = &SimulationDualResult> {
-        stage.duals.iter().filter(|d| d.family == DualFamily::Fpha)
+        stage
+            .duals
+            .iter()
+            .filter(|d| d.family == DualRowFamily::Fpha)
     }
 
     #[test]
@@ -3206,7 +3211,7 @@ mod duals_export {
             for d in stage
                 .duals
                 .iter()
-                .filter(|d| d.family == DualFamily::TravelTime)
+                .filter(|d| d.family == DualRowFamily::TravelTime)
             {
                 written += 1;
                 assert_eq!(d.unit, Some(DualUnit::Hm3));
@@ -3372,5 +3377,62 @@ mod duals_export {
         let one = rows(1);
         assert!(!one.is_empty(), "d13 writes duals rows under all");
         assert_eq!(one, rows(4));
+    }
+
+    const D37: &str = "../../examples/deterministic/d37-anticipated-commissioning";
+
+    fn anticipated_rows(duals: DualsExportConfig) -> Vec<SimulationDualResult> {
+        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D37);
+        let mut setup = fresh_setup_with(&case, |config| {
+            config.simulation.enabled = true;
+            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
+            config.exports.duals = duals;
+        });
+        run_simulation(&mut setup, 1)
+            .into_iter()
+            .flat_map(|scenario| scenario.stages)
+            .flat_map(|stage| stage.duals)
+            .filter(|d| d.family.exported_by() == DualFamily::AnticipatedDispatch)
+            .collect()
+    }
+
+    /// `anticipated_dispatch` is a default family. d37's anticipated thermal, two
+    /// stages ahead, so a commitment stays in transit a stage, writes each kind
+    /// of row under its own family name, keyed by the thermal:
+    /// no two rows of a stage share their key, the carry rows name their
+    /// delivery stage, and each kind carries its unit.
+    #[test]
+    fn default_writes_the_three_anticipated_rows_apart() {
+        let rows = anticipated_rows(DualsExportConfig::Default {});
+
+        for family in [
+            DualRowFamily::AnticipatedMaturity,
+            DualRowFamily::AnticipatedDecision,
+            DualRowFamily::AnticipatedCarry,
+        ] {
+            assert!(
+                rows.iter().any(|d| d.family == family),
+                "d37 writes no {} row",
+                family.name()
+            );
+        }
+        for d in &rows {
+            assert!(d.block_id.is_none() && d.cell.is_none() && d.entity_id.is_some());
+            let (element, unit) = match d.family {
+                DualRowFamily::AnticipatedMaturity => (false, DualUnit::Mwh),
+                DualRowFamily::AnticipatedDecision => (false, DualUnit::Mw),
+                _ => (true, DualUnit::Mw),
+            };
+            assert_eq!(d.element.is_some(), element, "{d:?}");
+            assert_eq!(d.unit, Some(unit), "{d:?}");
+        }
+        let mut keys: Vec<_> = rows
+            .iter()
+            .map(|d| (d.stage_id, d.family.name(), d.entity_id, d.element))
+            .collect();
+        let n = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "two anticipated rows share a key");
     }
 }

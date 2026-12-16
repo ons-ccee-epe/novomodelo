@@ -2,6 +2,7 @@
 
 use novomodelo_core::{PenaltyBasis, SlackConfig};
 use novomodelo_io::config::{DualFamily, DualsExportConfig};
+use novomodelo_io::output::simulation_writer::DualRowFamily;
 
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
 use crate::simulation::thermal_duals::per_hour;
@@ -37,7 +38,7 @@ pub(crate) fn generic_constraint_duals(
                 stage_id,
                 #[allow(clippy::cast_possible_truncation)]
                 block_id: (!entry.is_stage_level).then_some(entry.block_idx as u32),
-                family: DualFamily::GenericConstraint,
+                family: DualRowFamily::GenericConstraint,
                 entity_id: Some(entry.entity_id),
                 cell: None,
                 element: None,

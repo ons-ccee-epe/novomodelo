@@ -1056,7 +1056,9 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "duals",
         "family",
-        "The exports.duals family of the LP row, such as generic_constraint",
+        "The exports.duals family of the LP row, such as generic_constraint; the \
+         anticipated_dispatch family writes anticipated_maturity, anticipated_decision and \
+         anticipated_carry rows",
     ),
     (
         "duals",
