@@ -134,19 +134,6 @@ pub(crate) enum IterationOutcome {
     Shutdown,
 }
 
-/// What the forward upper-bound estimator was handed, as `sync_forward` read it; a vector is empty
-/// when the estimator in use takes no such input.
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug, Default)]
-pub struct ForwardObservation {
-    /// This rank's per-pass trajectory costs.
-    pub scenario_costs: Vec<f64>,
-    /// The path weights of an enumerated traversal under the risk-neutral bound.
-    pub path_weights: Vec<f64>,
-    /// The per-path per-stage costs of the nested-risk bound, path-major.
-    pub stage_costs: Vec<f64>,
-}
-
 // ---------------------------------------------------------------------------
 // TrainingSession
 // ---------------------------------------------------------------------------
@@ -594,6 +581,12 @@ where
             .filter(|&p| node_graph.pool_stage[p] >= StageIdx(1))
             .map(|p| self.scratch.freeze_row_batches[p].num_rows)
             .sum()
+    }
+
+    /// The path weights and the per-stage costs the last forward synchronisation handed the upper-bound estimator.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn upper_bound_inputs(&self) -> (&[f64], &[f64]) {
+        (&self.scratch.ub_path_weights, &self.scratch.ub_stage_costs)
     }
 
     /// Largest resident-set size observed across this rank's forward-pass
@@ -1114,33 +1107,6 @@ where
         &mut self,
         iteration: u64,
     ) -> Result<(ForwardResult, SyncResult, f64), SddpError> {
-        self.run_forward_phase_observing(
-            iteration,
-            #[cfg(any(test, feature = "test-support"))]
-            None,
-        )
-    }
-
-    /// Runs [`Self::run_forward_phase`] and returns what its upper-bound estimator was handed.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the phase's [`SddpError`].
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn run_forward_phase_observed(
-        &mut self,
-        iteration: u64,
-    ) -> Result<ForwardObservation, SddpError> {
-        let mut observation = ForwardObservation::default();
-        self.run_forward_phase_observing(iteration, Some(&mut observation))
-            .map(|_| observation)
-    }
-
-    fn run_forward_phase_observing(
-        &mut self,
-        iteration: u64,
-        #[cfg(any(test, feature = "test-support"))] observation: Option<&mut ForwardObservation>,
-    ) -> Result<(ForwardResult, SyncResult, f64), SddpError> {
         let fwd_stats_before = aggregate_solver_statistics(
             self.fwd_pool
                 .workspaces
@@ -1259,19 +1225,6 @@ where
                 self.comm,
                 &mut self.fwd_state.reconcile_scratch,
             )?;
-        }
-
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(observation) = observation {
-            observation
-                .scenario_costs
-                .clone_from(&forward_result.scenario_costs);
-            observation
-                .path_weights
-                .clone_from(&self.scratch.ub_path_weights);
-            observation
-                .stage_costs
-                .clone_from(&self.scratch.ub_stage_costs);
         }
 
         emit(

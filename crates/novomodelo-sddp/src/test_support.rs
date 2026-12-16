@@ -132,7 +132,6 @@ pub mod table_resolution;
 pub mod template_structure;
 pub mod unmigrated_inputs;
 
-pub use crate::training::session::ForwardObservation;
 pub use table_resolution::{build_with_resolved_tables, resolved_tables};
 
 pub(crate) mod ctx_fixture;
@@ -2155,6 +2154,18 @@ pub fn opening_cut_for_probe<S: SolverInterface + Send>(
     Ok(())
 }
 
+/// What the forward upper-bound estimator was handed, as `sync_forward` read it; a vector is empty
+/// when the estimator in use takes no such input.
+#[derive(Debug)]
+pub struct ForwardObservation {
+    /// This rank's per-pass trajectory costs.
+    pub scenario_costs: Vec<f64>,
+    /// The path weights of an enumerated traversal under the risk-neutral bound.
+    pub path_weights: Vec<f64>,
+    /// The per-path per-stage costs of the nested-risk bound, path-major.
+    pub stage_costs: Vec<f64>,
+}
+
 /// A training session whose iteration phases run one at a time, so a test can arm a counter around the backward phase alone.
 pub struct BackwardPhaseProbe<'a, C: Communicator> {
     session: TrainingSession<'a, ActiveSolver, C>,
@@ -2189,7 +2200,13 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
         &mut self,
         iteration: u64,
     ) -> Result<ForwardObservation, SddpError> {
-        self.session.run_forward_phase_observed(iteration)
+        let (forward_result, _, _) = self.session.run_forward_phase(iteration)?;
+        let (path_weights, stage_costs) = self.session.upper_bound_inputs();
+        Ok(ForwardObservation {
+            scenario_costs: forward_result.scenario_costs,
+            path_weights: path_weights.to_vec(),
+            stage_costs: stage_costs.to_vec(),
+        })
     }
 
     /// Runs the rank-local forward pass alone, without synchronisation.
