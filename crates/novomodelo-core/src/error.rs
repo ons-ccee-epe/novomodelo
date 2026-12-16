@@ -306,6 +306,20 @@ pub enum HydroUnitViolation {
         /// Declared minimum down time \[h\].
         min_down_time_hours: f64,
     },
+    /// The unit minimum generation exceeds the group's declared maximum.
+    MinGenerationAboveGroupMax {
+        /// Declared minimum generation \[MW\].
+        min_generation_mw: f64,
+        /// Declared group maximum generation \[MW\].
+        group_max_mw: f64,
+    },
+    /// The unit minimum turbined flow exceeds the group's declared maximum.
+    MinTurbinedAboveGroupMax {
+        /// Declared minimum turbined flow \[m³/s\].
+        min_turbined_m3s: f64,
+        /// Declared group maximum turbined flow \[m³/s\].
+        group_max_m3s: f64,
+    },
 }
 
 /// Rule a hydro unit initial state breaks, carried by
@@ -597,6 +611,20 @@ impl fmt::Display for HydroUnitViolation {
                 f,
                 "min_down_time_hours must be finite and >= 0, got {min_down_time_hours}"
             ),
+            Self::MinGenerationAboveGroupMax {
+                min_generation_mw,
+                group_max_mw,
+            } => write!(
+                f,
+                "min_generation_mw {min_generation_mw} exceeds the group maximum of {group_max_mw} MW"
+            ),
+            Self::MinTurbinedAboveGroupMax {
+                min_turbined_m3s,
+                group_max_m3s,
+            } => write!(
+                f,
+                "min_turbined_m3s {min_turbined_m3s} exceeds the group maximum of {group_max_m3s} m³/s"
+            ),
         }
     }
 }
@@ -877,7 +905,7 @@ mod tests {
             unit_id: EntityId(9),
             violation,
         };
-        let cases: [(ValidationError, &[&str]); 5] = [
+        let cases: [(ValidationError, &[&str]); 7] = [
             (
                 error(HydroUnitViolation::DuplicateId),
                 &[
@@ -910,6 +938,20 @@ mod tests {
                     min_down_time_hours: -3.5,
                 }),
                 &["min_down_time_hours", "-3.5"],
+            ),
+            (
+                error(HydroUnitViolation::MinGenerationAboveGroupMax {
+                    min_generation_mw: 120.5,
+                    group_max_mw: 100.5,
+                }),
+                &["min_generation_mw 120.5 exceeds the group maximum of 100.5 MW"],
+            ),
+            (
+                error(HydroUnitViolation::MinTurbinedAboveGroupMax {
+                    min_turbined_m3s: 90.5,
+                    group_max_m3s: 80.5,
+                }),
+                &["min_turbined_m3s 90.5 exceeds the group maximum of 80.5 m³/s"],
             ),
         ];
         for (err, needles) in cases {

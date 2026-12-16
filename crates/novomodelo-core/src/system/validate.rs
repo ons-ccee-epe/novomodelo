@@ -765,8 +765,9 @@ pub(crate) fn validate_thermal_unit_past_generation(
 }
 
 /// Appends every unit violation and group capacity shortfall to `errors`. A unit with invalid
-/// generation or turbined bounds exempts its group from both capacity rules, so one bad bound
-/// reports once; a group without units has no capacity rule.
+/// generation or turbined bounds exempts its group from both capacity rules and skips the
+/// group-maximum rule of that quantity, so one bad bound reports once; a group without units has
+/// no capacity rule.
 pub(crate) fn validate_hydro_units(hydros: &[Hydro], errors: &mut Vec<ValidationError>) {
     for hydro in hydros {
         for group in &hydro.unit_groups {
@@ -799,6 +800,24 @@ pub(crate) fn validate_hydro_units(hydros: &[Hydro], errors: &mut Vec<Validation
                 if !is_finite_non_negative(unit.min_down_time_hours) {
                     reject(HydroUnitViolation::InvalidMinDownTime {
                         min_down_time_hours: unit.min_down_time_hours,
+                    });
+                }
+                if bounds_are_valid(unit.min_generation_mw, unit.max_generation_mw)
+                    && group.max_generation_mw.is_finite()
+                    && unit.min_generation_mw > group.max_generation_mw
+                {
+                    reject(HydroUnitViolation::MinGenerationAboveGroupMax {
+                        min_generation_mw: unit.min_generation_mw,
+                        group_max_mw: group.max_generation_mw,
+                    });
+                }
+                if bounds_are_valid(unit.min_turbined_m3s, unit.max_turbined_m3s)
+                    && group.max_turbined_m3s.is_finite()
+                    && unit.min_turbined_m3s > group.max_turbined_m3s
+                {
+                    reject(HydroUnitViolation::MinTurbinedAboveGroupMax {
+                        min_turbined_m3s: unit.min_turbined_m3s,
+                        group_max_m3s: group.max_turbined_m3s,
                     });
                 }
             }
@@ -921,11 +940,12 @@ pub(crate) fn validate_hydro_unit_states(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_index, check_duplicate_hydro_unit_group_ids, check_duplicate_hydro_unit_ids,
-        check_duplicate_hydro_unit_states, check_duplicate_thermal_unit_ids,
-        check_duplicate_thermal_unit_states, generation_bounds_are_valid,
-        validate_hydro_unit_states, validate_hydro_units, validate_thermal_unit_past_generation,
-        validate_thermal_unit_states, validate_thermal_units,
+        build_index, capacity_shortfall, check_duplicate_hydro_unit_group_ids,
+        check_duplicate_hydro_unit_ids, check_duplicate_hydro_unit_states,
+        check_duplicate_thermal_unit_ids, check_duplicate_thermal_unit_states,
+        generation_bounds_are_valid, validate_hydro_unit_states, validate_hydro_units,
+        validate_thermal_unit_past_generation, validate_thermal_unit_states,
+        validate_thermal_units,
     };
     use chrono::NaiveDateTime;
 
@@ -2696,34 +2716,38 @@ mod tests {
 
     #[test]
     fn hydro_unit_scalar_rules_accept_equal_and_zero_bounds_and_zero_durations() {
-        let errors = hydro_unit_errors(vec![
-            make_hydro_unit(HydroUnitSpec {
-                id: 1,
-                min_generation_mw: 5.0,
-                max_generation_mw: 5.0,
-                min_turbined_m3s: 3.0,
-                max_turbined_m3s: 3.0,
-                ..Default::default()
-            }),
-            make_hydro_unit(HydroUnitSpec {
-                id: 2,
-                min_generation_mw: 0.0,
-                max_generation_mw: 0.0,
-                min_turbined_m3s: 0.0,
-                max_turbined_m3s: 0.0,
-                ..Default::default()
-            }),
-            make_hydro_unit(HydroUnitSpec {
-                id: 3,
-                min_generation_mw: -0.0,
-                max_generation_mw: 0.0,
-                min_turbined_m3s: -0.0,
-                max_turbined_m3s: 0.0,
-                min_up_time_hours: -0.0,
-                min_down_time_hours: 0.0,
-                ..Default::default()
-            }),
-        ]);
+        let errors = group_capacity_errors(
+            5.0,
+            3.0,
+            vec![
+                make_hydro_unit(HydroUnitSpec {
+                    id: 1,
+                    min_generation_mw: 5.0,
+                    max_generation_mw: 5.0,
+                    min_turbined_m3s: 3.0,
+                    max_turbined_m3s: 3.0,
+                    ..Default::default()
+                }),
+                make_hydro_unit(HydroUnitSpec {
+                    id: 2,
+                    min_generation_mw: 0.0,
+                    max_generation_mw: 0.0,
+                    min_turbined_m3s: 0.0,
+                    max_turbined_m3s: 0.0,
+                    ..Default::default()
+                }),
+                make_hydro_unit(HydroUnitSpec {
+                    id: 3,
+                    min_generation_mw: -0.0,
+                    max_generation_mw: 0.0,
+                    min_turbined_m3s: -0.0,
+                    max_turbined_m3s: 0.0,
+                    min_up_time_hours: -0.0,
+                    min_down_time_hours: 0.0,
+                    ..Default::default()
+                }),
+            ],
+        );
 
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     }
@@ -2827,7 +2851,7 @@ mod tests {
 
         accepts(300.3, 300.3, &[(100.1, 100.1), (200.2, 200.2)]);
         accepts(300.0, 150.0, &[(150.0, 75.0), (150.0, 75.0)]);
-        accepts(-5.0, -5.0, &[(1.0, 1.0)]);
+        assert_eq!(capacity_shortfall(-5.0, [1.0].into_iter()), None);
     }
 
     #[test]
@@ -2973,6 +2997,138 @@ mod tests {
     #[test]
     fn hydro_unit_capacity_skips_groups_without_units() {
         assert!(group_capacity_errors(100.0, 100.0, Vec::new()).is_empty());
+    }
+
+    fn boxed_unit(id: i32, generation: (f64, f64), turbined: (f64, f64)) -> HydroUnit {
+        make_hydro_unit(HydroUnitSpec {
+            id,
+            min_generation_mw: generation.0,
+            max_generation_mw: generation.1,
+            min_turbined_m3s: turbined.0,
+            max_turbined_m3s: turbined.1,
+            ..Default::default()
+        })
+    }
+
+    fn invalid_hydro_unit_1(violation: HydroUnitViolation) -> ValidationError {
+        ValidationError::InvalidHydroUnit {
+            hydro_id: EntityId(1),
+            group_id: EntityId(0),
+            unit_id: EntityId(1),
+            violation,
+        }
+    }
+
+    #[test]
+    fn hydro_unit_minimum_above_the_group_maximum_is_refused_per_quantity() {
+        let generation = HydroUnitViolation::MinGenerationAboveGroupMax {
+            min_generation_mw: 120.0,
+            group_max_mw: 100.0,
+        };
+        let turbined = HydroUnitViolation::MinTurbinedAboveGroupMax {
+            min_turbined_m3s: 90.0,
+            group_max_m3s: 80.0,
+        };
+        let errors_for = |min_mw, min_m3s| {
+            group_capacity_errors(
+                100.0,
+                80.0,
+                vec![boxed_unit(1, (min_mw, 150.0), (min_m3s, 130.0))],
+            )
+        };
+
+        assert_eq!(
+            errors_for(120.0, 0.0),
+            vec![invalid_hydro_unit_1(generation)]
+        );
+        assert_eq!(errors_for(0.0, 90.0), vec![invalid_hydro_unit_1(turbined)]);
+        assert_eq!(
+            errors_for(120.0, 90.0),
+            vec![
+                invalid_hydro_unit_1(generation),
+                invalid_hydro_unit_1(turbined)
+            ]
+        );
+    }
+
+    #[test]
+    fn hydro_unit_minimum_at_and_maximum_above_the_group_maximum_are_accepted() {
+        let errors = group_capacity_errors(
+            100.0,
+            80.0,
+            vec![boxed_unit(1, (100.0, 150.0), (80.0, 130.0))],
+        );
+
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    }
+
+    #[test]
+    fn hydro_unit_minimum_rule_is_skipped_only_for_the_quantity_with_invalid_bounds() {
+        let generation_invalid = group_capacity_errors(
+            100.0,
+            80.0,
+            vec![boxed_unit(1, (120.0, 110.0), (90.0, 130.0))],
+        );
+        let turbined_invalid = group_capacity_errors(
+            100.0,
+            80.0,
+            vec![boxed_unit(1, (120.0, 150.0), (90.0, 85.0))],
+        );
+
+        assert_eq!(
+            generation_invalid,
+            vec![
+                invalid_hydro_unit_1(HydroUnitViolation::InvalidGenerationBounds {
+                    min_generation_mw: 120.0,
+                    max_generation_mw: 110.0,
+                }),
+                invalid_hydro_unit_1(HydroUnitViolation::MinTurbinedAboveGroupMax {
+                    min_turbined_m3s: 90.0,
+                    group_max_m3s: 80.0,
+                }),
+            ]
+        );
+        assert_eq!(
+            turbined_invalid,
+            vec![
+                invalid_hydro_unit_1(HydroUnitViolation::InvalidTurbinedBounds {
+                    min_turbined_m3s: 90.0,
+                    max_turbined_m3s: 85.0,
+                }),
+                invalid_hydro_unit_1(HydroUnitViolation::MinGenerationAboveGroupMax {
+                    min_generation_mw: 120.0,
+                    group_max_mw: 100.0,
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn hydro_unit_minimum_rule_is_skipped_for_a_non_finite_group_maximum() {
+        for group_max in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let errors = group_capacity_errors(
+                group_max,
+                group_max,
+                vec![boxed_unit(1, (120.0, 150.0), (90.0, 130.0))],
+            );
+
+            assert!(
+                matches!(
+                    errors.as_slice(),
+                    [
+                        ValidationError::InvalidHydroUnitGroup {
+                            violation: HydroUnitGroupViolation::InsufficientGenerationCapacity { .. },
+                            ..
+                        },
+                        ValidationError::InvalidHydroUnitGroup {
+                            violation: HydroUnitGroupViolation::InsufficientTurbinedCapacity { .. },
+                            ..
+                        },
+                    ]
+                ),
+                "group max {group_max}: {errors:?}"
+            );
+        }
     }
 
     const HYDRO_T0: &str = "2026-04-02T00:00:00";
