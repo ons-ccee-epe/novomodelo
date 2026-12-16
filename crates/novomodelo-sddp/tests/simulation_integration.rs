@@ -2957,6 +2957,55 @@ mod duals_export {
         );
     }
 
+    #[test]
+    fn default_writes_no_cut_dual() {
+        let stages = simulate(DualsExportConfig::Default {});
+
+        assert!(
+            stages
+                .iter()
+                .flat_map(|s| &s.duals)
+                .all(|d| d.family != DualFamily::Cuts)
+        );
+    }
+
+    /// d53 discounts nothing, so theta's objective coefficient is 1; wherever theta
+    /// is priced by its cuts, their duals sum to that coefficient.
+    #[test]
+    fn the_cut_duals_of_a_stage_sum_to_its_discount_factor() {
+        let stages = simulate(DualsExportConfig::Selected {
+            families: vec![DualFamily::Cuts],
+        });
+
+        let mut priced = 0;
+        for stage in &stages {
+            let cuts: Vec<_> = stage
+                .duals
+                .iter()
+                .filter(|d| d.family == DualFamily::Cuts)
+                .collect();
+            assert!(cuts.iter().all(|d| d.element.is_some()
+                && d.block_id.is_none()
+                && d.entity_id.is_none()
+                && d.cell.is_none()
+                && d.unit.is_none()));
+            let mut slots: Vec<_> = cuts.iter().map(|d| d.element).collect();
+            slots.sort_unstable();
+            slots.dedup();
+            assert_eq!(slots.len(), cuts.len(), "one record per cut slot");
+            if cuts.is_empty() {
+                continue;
+            }
+            priced += 1;
+            let sum: f64 = cuts.iter().map(|d| d.dual).sum();
+            assert!(
+                (sum.abs() - 1.0).abs() < 1e-6,
+                "the cut duals sum to {sum}, not the discount factor 1"
+            );
+        }
+        assert!(priced > 0, "some stage must hold cuts");
+    }
+
     const D13: &str = "../../examples/deterministic/d13-generic-constraint";
     /// derived: d13's `generic_constraints.json`, constraint 1 (`cap_T0`), whose
     /// slack is priced `per_hour`.

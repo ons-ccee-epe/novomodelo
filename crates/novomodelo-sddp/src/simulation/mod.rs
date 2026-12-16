@@ -7,6 +7,7 @@
 pub mod aggregation;
 pub(crate) mod cell_duals;
 pub mod config;
+pub(crate) mod cut_duals;
 pub(crate) mod enumerated;
 pub mod error;
 pub mod extraction;
