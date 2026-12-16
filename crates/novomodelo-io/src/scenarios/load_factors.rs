@@ -43,12 +43,12 @@ struct RawLoadFactorEntry {
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-struct RawBlockFactor {
+pub(crate) struct RawBlockFactor {
     /// Block identifier.
-    block_id: i32,
-    /// Scaling factor. Non-negative and finite; `0.0` zeroes the block load.
+    pub(crate) block_id: i32,
+    /// Scaling factor. Non-negative and finite; `0.0` zeroes that block's limit.
     #[cfg_attr(feature = "schema", schemars(range(min = 0.0)))]
-    factor: f64,
+    pub(crate) factor: f64,
 }
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -67,7 +67,7 @@ struct RawBlockFactor {
 pub struct BlockFactor {
     /// Block identifier (0-based).
     pub block_id: i32,
-    /// Scaling factor applied to the stochastic load realization. Must be >= 0.0.
+    /// Scaling factor for the block's load or NCS generation; finite and non-negative.
     pub factor: f64,
 }
 
@@ -116,7 +116,7 @@ pub struct LoadFactorEntry {
 /// | ----------------------------------------------------- | -------------------------- |
 /// | File not found / read failure                         | [`LoadError::IoError`]     |
 /// | Invalid JSON syntax or missing required field         | [`LoadError::ParseError`]  |
-/// | `factor` not finite or `< 0.0`                        | [`LoadError::SchemaError`] |
+/// | `factor` not finite, negative or `-0.0`               | [`LoadError::SchemaError`] |
 /// | Duplicate `(bus_id, stage_id)` pair                   | [`LoadError::SchemaError`] |
 ///
 /// # Examples
@@ -147,7 +147,7 @@ pub fn parse_load_factors(path: &Path) -> Result<Vec<LoadFactorEntry>, LoadError
 fn validate_raw(raw: &RawLoadFactorsFile, path: &Path) -> Result<(), LoadError> {
     validate_no_duplicate_entries(&raw.load_factors, path)?;
     for (i, entry) in raw.load_factors.iter().enumerate() {
-        validate_block_factors(&entry.block_factors, i, path)?;
+        validate_block_factors(&entry.block_factors, "load_factors", i, path)?;
     }
     Ok(())
 }
@@ -173,17 +173,21 @@ fn validate_no_duplicate_entries(
     Ok(())
 }
 
-fn validate_block_factors(
+pub(crate) fn validate_block_factors(
     block_factors: &[RawBlockFactor],
+    field_prefix: &str,
     entry_idx: usize,
     path: &Path,
 ) -> Result<(), LoadError> {
     for (j, bf) in block_factors.iter().enumerate() {
-        if !bf.factor.is_finite() || bf.factor < 0.0 {
+        if !bf.factor.is_finite() || bf.factor.is_sign_negative() {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
-                field: format!("load_factors[{entry_idx}].block_factors[{j}].factor"),
-                message: format!("factor must be finite and >= 0.0, got {}", bf.factor),
+                field: format!("{field_prefix}[{entry_idx}].block_factors[{j}].factor"),
+                message: format!(
+                    "factor must be finite, >= 0.0 and not -0.0, got {}",
+                    bf.factor
+                ),
             });
         }
     }
@@ -376,6 +380,33 @@ mod tests {
       "bus_id": 0,
       "stage_id": 0,
       "block_factors": [{ "block_id": 0, "factor": -0.5 }]
+    }
+  ]
+}"#;
+        let tmp = write_json(json);
+        let err = parse_load_factors(tmp.path()).unwrap_err();
+
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                assert!(
+                    field.contains("factor"),
+                    "field should contain 'factor', got: {field}"
+                );
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    // ── factor = -0.0 -> SchemaError ─────────────────────────────────────────
+
+    #[test]
+    fn test_negative_zero_factor_rejected() {
+        let json = r#"{
+  "load_factors": [
+    {
+      "bus_id": 0,
+      "stage_id": 0,
+      "block_factors": [{ "block_id": 0, "factor": -0.0 }]
     }
   ]
 }"#;

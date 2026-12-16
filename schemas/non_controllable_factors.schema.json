@@ -10,7 +10,7 @@
           "type": "integer"
         },
         "factor": {
-          "description": "Scaling factor. Non-negative and finite; `0.0` zeroes the block generation limit.",
+          "description": "Scaling factor. Non-negative and finite; `0.0` zeroes that block's limit.",
           "format": "double",
           "minimum": 0.0,
           "type": "number"
