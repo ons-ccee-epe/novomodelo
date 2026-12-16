@@ -1,7 +1,7 @@
 //! The stage kernel returns the same stage results for the same inputs, whichever
 //! caller's descriptor values drive it.
 
-use novomodelo_io::config::{StoppingRuleConfig, TrainingSelection};
+use novomodelo_io::config::{DualsExportConfig, StoppingRuleConfig, TrainingSelection};
 use novomodelo_sddp::SimulationStageResult;
 use novomodelo_sddp::test_support::stage_node_probe::{ProbePolicy, walk_trajectory};
 use serde_json::Value;
@@ -15,12 +15,19 @@ const SCENARIO: usize = 0;
 const OPENINGS: usize = 3;
 const MIN_STAGES: usize = 3;
 const COST_RELATIVE_TOLERANCE: f64 = 1.0e-9;
+const DUAL_RELATIVE_TOLERANCE: f64 = 1.0e-7;
 
 fn walk(policy: ProbePolicy) -> Vec<SimulationStageResult> {
+    walk_exporting(policy, DualsExportConfig::Default {})
+}
+
+fn walk_exporting(policy: ProbePolicy, duals: DualsExportConfig) -> Vec<SimulationStageResult> {
     let (system, mut config, hydro_models) = fpha_lag_study_with(FphaLagOptions {
         openings: OPENINGS,
         ..FphaLagOptions::default()
     });
+    config.simulation.enabled = true;
+    config.exports.duals = duals;
     config.training.selection = Some(TrainingSelection::sampled(FORWARD_PASSES));
     config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
         limit: ITERATIONS,
@@ -152,4 +159,94 @@ fn forward_and_simulation_values_agree_on_costs() {
             );
         }
     }
+}
+
+/// Every number at a dual of `stage`: the `duals` rows and the `*_dual` columns of
+/// the entity tables, keyed by where it sits.
+fn dual_values(stage: &Value) -> Vec<(String, Option<f64>)> {
+    let mut out = Vec::new();
+    for (table, rows) in stage.as_object().unwrap() {
+        let Some(rows) = rows.as_array() else {
+            continue;
+        };
+        for (row, fields) in rows.iter().enumerate() {
+            let Some(fields) = fields.as_object() else {
+                continue;
+            };
+            for (field, value) in fields {
+                if (table == "duals" && field == "dual") || field.ends_with("_dual") {
+                    out.push((format!("{table}[{row}].{field}"), value.as_f64()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// R7: on the same trajectory, the forward pass and the simulation write the
+/// same duals: the same `duals` rows and dual columns, null where the other is
+/// null, and values equal within the tolerance the stage costs agree to.
+#[test]
+fn forward_and_simulation_write_the_same_duals() {
+    let forward = walk_exporting(
+        ProbePolicy::forward(u64::from(ITERATIONS)),
+        DualsExportConfig::All {},
+    );
+    let simulation = walk_exporting(
+        ProbePolicy {
+            cut_set_all: false,
+            ..ProbePolicy::simulation()
+        },
+        DualsExportConfig::All {},
+    );
+
+    assert_eq!(forward.len(), simulation.len(), "stages walked");
+    let mut compared = 0;
+    for (stage, (f, s)) in forward.iter().zip(&simulation).enumerate() {
+        let (f, s) = (to_value(f), to_value(s));
+        assert_eq!(
+            row_count_and_id_difference(&format!("stage {stage}"), &f, &s),
+            None
+        );
+        assert_eq!(
+            f["duals"].as_array().unwrap().len(),
+            s["duals"].as_array().unwrap().len()
+        );
+        for (fr, sr) in f["duals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(s["duals"].as_array().unwrap())
+        {
+            for key in ["family", "block_id", "entity_id", "cell", "element", "unit"] {
+                assert_eq!(fr[key], sr[key], "stage {stage}: duals row key {key}");
+            }
+        }
+        let (fd, sd) = (dual_values(&f), dual_values(&s));
+        assert_eq!(fd.len(), sd.len(), "stage {stage}: dual fields");
+        for ((at, fv), (_, sv)) in fd.iter().zip(&sd) {
+            match (fv, sv) {
+                (Some(fv), Some(sv)) => {
+                    let scale = fv.abs().max(sv.abs()).max(1.0);
+                    assert!(
+                        (fv - sv).abs() <= DUAL_RELATIVE_TOLERANCE * scale,
+                        "stage {stage} {at}: forward {fv} against simulation {sv}"
+                    );
+                    compared += 1;
+                }
+                (None, None) => {}
+                _ => panic!("stage {stage} {at}: forward {fv:?} against simulation {sv:?}"),
+            }
+        }
+    }
+    assert!(compared > 0, "no dual was compared");
+    let families: std::collections::BTreeSet<_> = forward
+        .iter()
+        .flat_map(|stage| &stage.duals)
+        .map(|dual| dual.family.name())
+        .collect();
+    assert!(
+        families.contains("fpha") && families.contains("cuts"),
+        "the forward pass writes the FPHA plane and cut duals: {families:?}"
+    );
 }
