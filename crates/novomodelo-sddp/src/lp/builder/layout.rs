@@ -2514,7 +2514,7 @@ impl StageGeometry {
     }
 
     /// The rows of `family` at this stage, read from [`Self::row_families`].
-    fn row_family(&self, family: RowFamily) -> Range<usize> {
+    pub(crate) fn row_family(&self, family: RowFamily) -> Range<usize> {
         let rows = self
             .row_families
             .iter()

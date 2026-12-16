@@ -3122,4 +3122,48 @@ mod duals_export {
         }
         assert!(two_cell_plant, "d51 splits a plant across two buses");
     }
+
+    const D44: &str = "../../examples/deterministic/d44-travel-time-substage";
+
+    fn travel_time_duals_of_d44(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
+        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D44);
+        let mut setup = fresh_setup_with(&case, |config| {
+            config.simulation.enabled = true;
+            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
+            config.exports.duals = duals;
+        });
+        run_simulation(&mut setup, 1)
+            .into_iter()
+            .flat_map(|scenario| scenario.stages)
+            .collect()
+    }
+
+    /// `travel_time` is a default family: every stage with transit buckets writes
+    /// one volume dual per bucket row, named by the downstream hydro.
+    #[test]
+    fn default_writes_the_travel_time_duals_of_every_bucket_row() {
+        let stages = travel_time_duals_of_d44(DualsExportConfig::Default {});
+        let mut written = 0;
+        for stage in &stages {
+            let hydros: Vec<i32> = stage.transit_buckets.iter().map(|b| b.hydro_id).collect();
+            for d in stage
+                .duals
+                .iter()
+                .filter(|d| d.family == DualFamily::TravelTime)
+            {
+                written += 1;
+                assert_eq!(d.unit, Some(DualUnit::Hm3));
+                assert_eq!(d.block_id, None);
+                assert!(d.dual.is_finite());
+                let hydro = d.entity_id.expect("a travel-time dual names its hydro");
+                assert!(
+                    hydros.contains(&hydro),
+                    "hydro {hydro} has no bucket at stage {}",
+                    stage.stage_id
+                );
+                assert!(d.element.is_some_and(|lag| lag >= 0));
+            }
+        }
+        assert!(written > 0, "d44 has transit-bucket rows");
+    }
 }

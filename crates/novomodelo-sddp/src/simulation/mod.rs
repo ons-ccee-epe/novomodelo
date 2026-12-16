@@ -18,6 +18,7 @@ pub mod pipeline;
 pub(crate) mod state;
 pub mod tailrace;
 pub(crate) mod thermal_duals;
+pub(crate) mod travel_time_duals;
 pub mod types;
 
 pub use aggregation::{SimulationWeighting, aggregate_simulation};

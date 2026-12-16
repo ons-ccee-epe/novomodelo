@@ -43,6 +43,7 @@ use crate::{
         line_duals::fill_exchange_benefit_duals,
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
         thermal_duals::fill_thermal_generation_bounds_duals,
+        travel_time_duals::travel_time_duals,
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
     },
     solve::{
@@ -657,6 +658,12 @@ pub(crate) fn extract_sim_stage_result(
     );
     result.duals =
         generic_constraint_duals(&view, &spec, ids.stage_id_u32, extraction.duals_export);
+    result.duals.extend(travel_time_duals(
+        &view,
+        &spec,
+        ids.stage_id_u32,
+        extraction.duals_export,
+    ));
     result.duals.extend(fpha_plane_duals(
         &view,
         &spec,
