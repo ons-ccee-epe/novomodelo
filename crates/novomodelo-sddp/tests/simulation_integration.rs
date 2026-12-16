@@ -3180,6 +3180,48 @@ mod duals_export {
         assert!(priced_cols > 0, "some column must carry a reduced cost");
     }
 
+    /// The water and load balances keep their prices: exporting every dual
+    /// family leaves `water_value_per_hm3` and `spot_price` bit for bit as
+    /// `default` writes them, on every hydro, bus, stage and block of d13.
+    #[test]
+    fn exporting_every_family_keeps_the_balance_prices_bit_for_bit() {
+        let default = simulate_d13(DualsExportConfig::Default {});
+        let all = simulate_d13(DualsExportConfig::All {});
+        assert_eq!(default.len(), all.len());
+        let mut compared = 0;
+        for (d, a) in default.iter().zip(&all) {
+            assert_eq!(d.hydros.len(), a.hydros.len());
+            assert_eq!(d.buses.len(), a.buses.len());
+            assert!(
+                d.duals.len() < a.duals.len(),
+                "all must write more duals rows"
+            );
+            for (dh, ah) in d.hydros.iter().zip(&a.hydros) {
+                assert_eq!(
+                    dh.water_value_per_hm3.to_bits(),
+                    ah.water_value_per_hm3.to_bits(),
+                    "stage {} hydro {} block {:?}",
+                    d.stage_id,
+                    dh.hydro_id,
+                    dh.block_id
+                );
+                compared += 1;
+            }
+            for (db, ab) in d.buses.iter().zip(&a.buses) {
+                assert_eq!(
+                    db.spot_price.to_bits(),
+                    ab.spot_price.to_bits(),
+                    "stage {} bus {} block {:?}",
+                    d.stage_id,
+                    db.bus_id,
+                    db.block_id
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > 0, "d13 has hydros and buses to compare");
+    }
+
     const D51: &str = "../../examples/deterministic/d51-split-plant-two-bus";
 
     fn simulate_d51(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
