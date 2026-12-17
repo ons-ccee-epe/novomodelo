@@ -33,7 +33,7 @@ impl PenaltyRange {
 }
 
 /// Names the entity a refused cost belongs to; `kind` is the stem of its id column.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(crate) struct PenaltyOwner {
     kind: &'static str,
     id: i32,

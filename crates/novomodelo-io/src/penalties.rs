@@ -116,6 +116,85 @@ pub(crate) struct RawHydroPenalties {
     inflow_nonnegativity_cost: Option<f64>,
 }
 
+impl RawHydroPenalties {
+    fn costs(&self) -> [(&'static str, Option<f64>); 17] {
+        let Self {
+            spillage_cost,
+            turbined_cost,
+            diversion_cost,
+            storage_violation_below_cost,
+            filling_target_violation_cost,
+            turbined_violation_below_cost,
+            outflow_violation_below_cost,
+            outflow_violation_above_cost,
+            generation_violation_below_cost,
+            fpha_violation_cost,
+            evaporation_violation_cost,
+            water_withdrawal_violation_cost,
+            water_withdrawal_violation_pos_cost,
+            water_withdrawal_violation_neg_cost,
+            evaporation_violation_pos_cost,
+            evaporation_violation_neg_cost,
+            inflow_nonnegativity_cost,
+        } = self;
+        [
+            ("spillage_cost", Some(*spillage_cost)),
+            ("turbined_cost", Some(*turbined_cost)),
+            ("diversion_cost", Some(*diversion_cost)),
+            (
+                "storage_violation_below_cost",
+                Some(*storage_violation_below_cost),
+            ),
+            (
+                "filling_target_violation_cost",
+                Some(*filling_target_violation_cost),
+            ),
+            (
+                "turbined_violation_below_cost",
+                Some(*turbined_violation_below_cost),
+            ),
+            (
+                "outflow_violation_below_cost",
+                Some(*outflow_violation_below_cost),
+            ),
+            (
+                "outflow_violation_above_cost",
+                Some(*outflow_violation_above_cost),
+            ),
+            (
+                "generation_violation_below_cost",
+                Some(*generation_violation_below_cost),
+            ),
+            ("fpha_violation_cost", Some(*fpha_violation_cost)),
+            (
+                "evaporation_violation_cost",
+                Some(*evaporation_violation_cost),
+            ),
+            (
+                "water_withdrawal_violation_cost",
+                Some(*water_withdrawal_violation_cost),
+            ),
+            (
+                "water_withdrawal_violation_pos_cost",
+                *water_withdrawal_violation_pos_cost,
+            ),
+            (
+                "water_withdrawal_violation_neg_cost",
+                *water_withdrawal_violation_neg_cost,
+            ),
+            (
+                "evaporation_violation_pos_cost",
+                *evaporation_violation_pos_cost,
+            ),
+            (
+                "evaporation_violation_neg_cost",
+                *evaporation_violation_neg_cost,
+            ),
+            ("inflow_nonnegativity_cost", *inflow_nonnegativity_cost),
+        ]
+    }
+}
+
 /// The `non_controllable_source` section.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,81 +266,7 @@ fn validate_line(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
 }
 
 fn validate_hydro(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
-    let RawHydroPenalties {
-        spillage_cost,
-        turbined_cost,
-        diversion_cost,
-        storage_violation_below_cost,
-        filling_target_violation_cost,
-        turbined_violation_below_cost,
-        outflow_violation_below_cost,
-        outflow_violation_above_cost,
-        generation_violation_below_cost,
-        fpha_violation_cost,
-        evaporation_violation_cost,
-        water_withdrawal_violation_cost,
-        water_withdrawal_violation_pos_cost,
-        water_withdrawal_violation_neg_cost,
-        evaporation_violation_pos_cost,
-        evaporation_violation_neg_cost,
-        inflow_nonnegativity_cost,
-    } = &raw.hydro;
-
-    for (key, value) in [
-        ("spillage_cost", Some(*spillage_cost)),
-        ("turbined_cost", Some(*turbined_cost)),
-        ("diversion_cost", Some(*diversion_cost)),
-        (
-            "storage_violation_below_cost",
-            Some(*storage_violation_below_cost),
-        ),
-        (
-            "filling_target_violation_cost",
-            Some(*filling_target_violation_cost),
-        ),
-        (
-            "turbined_violation_below_cost",
-            Some(*turbined_violation_below_cost),
-        ),
-        (
-            "outflow_violation_below_cost",
-            Some(*outflow_violation_below_cost),
-        ),
-        (
-            "outflow_violation_above_cost",
-            Some(*outflow_violation_above_cost),
-        ),
-        (
-            "generation_violation_below_cost",
-            Some(*generation_violation_below_cost),
-        ),
-        ("fpha_violation_cost", Some(*fpha_violation_cost)),
-        (
-            "evaporation_violation_cost",
-            Some(*evaporation_violation_cost),
-        ),
-        (
-            "water_withdrawal_violation_cost",
-            Some(*water_withdrawal_violation_cost),
-        ),
-        (
-            "water_withdrawal_violation_pos_cost",
-            *water_withdrawal_violation_pos_cost,
-        ),
-        (
-            "water_withdrawal_violation_neg_cost",
-            *water_withdrawal_violation_neg_cost,
-        ),
-        (
-            "evaporation_violation_pos_cost",
-            *evaporation_violation_pos_cost,
-        ),
-        (
-            "evaporation_violation_neg_cost",
-            *evaporation_violation_neg_cost,
-        ),
-        ("inflow_nonnegativity_cost", *inflow_nonnegativity_cost),
-    ] {
+    for (key, value) in raw.hydro.costs() {
         if let Some(value) = value {
             check_global(path, "hydro", key, value)?;
         }
