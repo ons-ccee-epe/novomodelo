@@ -2,15 +2,18 @@
 
 use std::fmt;
 
+use crate::penalty_range::PenaltyRange;
+use crate::schema_reason::penalties::PenaltyDefect;
+
 /// A rule a deficit-segment curve breaks; `Display` is the English text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeficitCurveDefect {
     /// The curve has no segments.
     EmptyCurve,
-    /// A segment cost that is not strictly positive.
-    SegmentCostNotPositive {
-        /// The offending cost.
-        cost: f64,
+    /// A segment cost outside the range every penalty cost lies in.
+    SegmentCost {
+        /// How the cost misses its range.
+        defect: PenaltyDefect,
     },
     /// The last segment has a finite depth instead of `null`.
     LastSegmentCapped,
@@ -43,9 +46,7 @@ impl fmt::Display for DeficitCurveDefect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyCurve => f.write_str("deficit_segments must not be empty"),
-            Self::SegmentCostNotPositive { cost } => {
-                write!(f, "penalty value must be > 0.0, got {cost}")
-            }
+            Self::SegmentCost { defect } => fmt::Display::fmt(defect, f),
             Self::LastSegmentCapped => f.write_str(
                 "the last deficit segment must have depth_mw: null (uncapped final segment)",
             ),
@@ -76,8 +77,10 @@ impl DeficitCurveDefect {
         vec![
             ("EmptyCurve", Self::EmptyCurve),
             (
-                "SegmentCostNotPositive",
-                Self::SegmentCostNotPositive { cost: 0.0 },
+                "SegmentCost",
+                Self::SegmentCost {
+                    defect: PenaltyDefect::NotPositive { value: 0.0 },
+                },
             ),
             ("LastSegmentCapped", Self::LastSegmentCapped),
             (
@@ -162,11 +165,14 @@ where
     let last = len - 1;
     let costs = || segments.clone().map(|(_, cost)| cost);
 
-    if let Some((j, cost)) = costs().enumerate().find(|&(_, cost)| cost <= 0.0) {
+    if let Some((j, defect)) = costs()
+        .enumerate()
+        .find_map(|(j, cost)| PenaltyRange::Positive.check(cost).err().map(|d| (j, d)))
+    {
         return Err(CurveDefect::segment(
             j,
             SegmentField::Cost,
-            DeficitCurveDefect::SegmentCostNotPositive { cost },
+            DeficitCurveDefect::SegmentCost { defect },
         ));
     }
 
@@ -225,13 +231,15 @@ pub(crate) fn indices_cover_curve(distinct_sorted_indices: &[i32], n_segments: u
 mod tests {
     use super::DeficitCurveDefect::{
         CostsNotIncreasing, DepthNegative, DepthNotFinite, EmptyCurve, LastSegmentCapped,
-        SegmentCostNotPositive, UncappedBeforeLast,
+        SegmentCost, UncappedBeforeLast,
     };
     use super::{
         CurveDefect, CurveLocation, DeficitCurveDefect, SegmentField, check_deficit_curve,
         indices_cover_curve,
     };
     use novomodelo_core::test_support::sample_coverage::assert_samples_cover;
+
+    use crate::schema_reason::penalties::PenaltyDefect;
 
     fn refused(location: CurveLocation, message: &str) -> Result<(), (CurveLocation, String)> {
         Err((location, message.to_string()))
@@ -259,7 +267,9 @@ mod tests {
         let table: [(DeficitCurveDefect, &str); 7] = [
             (EmptyCurve, "deficit_segments must not be empty"),
             (
-                SegmentCostNotPositive { cost: 0.0 },
+                SegmentCost {
+                    defect: PenaltyDefect::NotPositive { value: 0.0 },
+                },
                 "penalty value must be > 0.0, got 0",
             ),
             (
@@ -348,6 +358,19 @@ mod tests {
                 refused(
                     CurveLocation::Segment(0, SegmentField::DepthMw),
                     &format!("depth_mw must be finite, got {shown}"),
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn non_finite_cost_is_refused() {
+        for (cost, shown) in [(f64::NAN, "NaN"), (f64::INFINITY, "inf")] {
+            assert_eq!(
+                check([(None, cost)]),
+                refused(
+                    CurveLocation::Segment(0, SegmentField::Cost),
+                    &format!("penalty value must be finite, got {shown}"),
                 ),
             );
         }

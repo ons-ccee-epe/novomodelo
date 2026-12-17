@@ -23,7 +23,7 @@ DuplicateWindowStart = (thermal_id 7, start_date 2026-01-01) duplicado em therma
 BoundValueNotFinite = min_mw deve ser um número finito; recebido NaN
 MaxBelowMinForCell = max_mw (5) deve ser >= min_mw (10) para thermal_id 1, stage_id 3
 DuplicateListId = hydro_id 5 duplicado em hydros
-UnknownPostStudyStage = stage_id 99 de thermal_id 86 não é um id de post_study_thermal_stages em stages.json (declarados: [121, 122])
+UnknownPostStudyStage = stage_id 99 não é um id de post_study_thermal_stages em stages.json (declarados: [121, 122])
 
 # case: schema-reason.Column
 RetiredColumn = a coluna "residual_std_ratio" não é mais lida; ela é derivada dos coeficientes AR na carga de dados; remova a coluna
@@ -48,6 +48,14 @@ CheckpointForeignEntry = gravação do checkpoint recusada: out/policy/notes.txt
 PolicyPathCoversOutputDir = ".." indica o diretório de saída ou um de seus ancestrais, que a gravação de um checkpoint substituiria; escolha outro diretório, como "./policy"
 PolicyPathInRemovedDir = "training" fica dentro de training, que uma execução remove por inteiro antes de gravar suas saídas; escolha um diretório que não o contenha nem fique dentro dele, como "./policy"
 PolicyPathInWrittenDir = "simulation" indica simulation, que contém arquivos que uma execução grava e que a gravação de um checkpoint substituiria; escolha um diretório que não o indique nem o contenha, como "./policy"
+ForwardPassExportWithoutTraining = as simulações forward só são exportadas por uma execução que treina, mas training.enabled é false; defina training.enabled como true ou remova exports.forward_passes
+IterationCountZero = count deve ser pelo menos 1
+IterationIntervalZero = interval_iterations deve ser pelo menos 1
+IterationListEmpty = values está vazio; liste ao menos uma iteração
+IterationListHoldsZero = as iterações começam em 1; remova 0 de values
+IterationListedTwice = a iteração 3 está listada mais de uma vez; liste cada iteração uma única vez
+IterationListNotIncreasing = values deve estar em ordem crescente, mas 2 vem depois de 4; ordene a lista
+IterationAboveLimit = a iteração 6 está acima do maior iteration_limit (5) em training.stopping_rules, de modo que a execução nunca a alcança; remova-a ou aumente o limite
 
 # case: schema-reason.Constraints
 NoRoomForDataIds = os ids de parâmetros escalares não deixam espaço para os termos de dados e os seletores das restrições
@@ -137,8 +145,8 @@ UnitGroupsRequired = unit_groups é obrigatório: declare ao menos um grupo com 
 MustBeAtLeastZero = min_storage_hm3 deve ser >= 0; recebido -1.5
 StorageBoundsInverted = min_storage_hm3 (200) deve ser <= max_storage_hm3 (100)
 MustBeFiniteAtLeastZero = own_outflow_factor deve ser finito e >= 0; recebido NaN
-InfluenceListedTwice = a UHE 3 está listada mais de uma vez em outflow_influences
-InfluenceListsItself = a UHE 3 lista a si mesma em outflow_influences; a vazão defluente da própria UHE é definida por own_outflow_factor, e não por ela listar a si mesma
+InfluenceListedTwice = UHE "LAJES" (id=3) está listada mais de uma vez em outflow_influences
+InfluenceListsItself = a UHE lista a si mesma em outflow_influences; a vazão defluente da própria UHE é definida por own_outflow_factor, e não por ela listar a si mesma
 EvaporationArrayLength = evaporation.coefficients_mm deve ter exatamente 12 elementos (um por mês do calendário); recebido 11
 ReferenceVolumeNotFinite = evaporation.reference_volumes_hm3[4] deve ser finito; recebido inf
 ReferenceVolumeBelowMin = evaporation.reference_volumes_hm3[0] (5) deve ser >= min_storage_hm3 (10)
@@ -153,8 +161,10 @@ DuplicateHydroId = hydro_id 7 duplicado em storage
 HydroInBothArrays = hydro_id 7 aparece em ambos os arrays, storage e filling_storage; uma UHE deve aparecer em exatamente um dos dois arrays
 
 # case: schema-reason.Penalties
-PenaltyNotPositive = o valor da penalidade deve ser > 0.0; recebido 0
-PenaltyNegative = o valor da penalidade deve ser >= 0.0; recebido -1.5
+Penalty = o valor da penalidade deve ser > 0.0; recebido 0
+LinePenalty = o valor da penalidade deve ser > 0.0; recebido 0 (linha 7, estágio 4)
+NcsPenalty = o valor da penalidade deve ser >= 0.0; recebido -1.5 (NCS 3)
+StagePenalty = UHE (id=124), estágio 4: o valor da penalidade deve ser finito; recebido NaN
 DeficitCurve = depth_mw deve ser >= 0.0; recebido -5
 
 # case: schema-reason.Production
@@ -195,6 +205,7 @@ MeanOutOfUnitRange = o valor deve ser finito e estar em [0, 1]; recebido 1.5
 WindowedColumnsRequired = scenarios/inflow_history.parquet deve conter as colunas de janela "start_date"/"end_date"; a coluna "date", de data pontual, não é lida
 InvalidDate32 = não foi possível converter o valor date32 2147483647 em uma data do calendário válida
 DuplicateFactorEntry = (bus_id=3, stage_id=12) duplicado em load_factors
+BlockFactorInvalid = o fator deve ser finito, >= 0.0 e diferente de -0.0; recebido -0
 DuplicateAnnualRow = linha duplicada para (hydro_id=1, stage_id=0)
 OrphanedRows = coeficientes AR órfãos para (hydro_id=5, stage_id=0), (hydro_id=7, stage_id=3) não têm linha correspondente em inflow_seasonal_stats
 NullInNonNullColumn = valor nulo na coluna annual_mean_m3s, que não aceita nulos
@@ -244,7 +255,9 @@ SeasonIdMismatch = o estágio 7 declara season_id 5, mas start_date 2024-03-01 c
 
 # case: schema-reason.System
 LeadStagesZero = lead_stages deve ser >= 1; recebido 0
-MustBeFiniteNonNegative = curtailment_cost deve ser finito e >= 0.0; recebido NaN
+
+# case: schema-reason.Cited
+Cited = UHE "LAJES" (id=124): o valor não pode ser nulo
 
 # case: schema-reason.StageResolve
 StageResolve = stage_id 5 não corresponde a nenhum estágio declarado do estudo; ids declarados de estágio do estudo: [0, 1]
@@ -254,11 +267,11 @@ DeserializerWithPosition = dado inválido na linha 1, coluna 3: invalid type: st
 DeserializerWithoutPosition = dado inválido: invalid type: string "x", expected u8
 
 # case: core-validation-error
-InvalidReference = UHE 3 tem referência inválida no campo 'bus_id': não existe barramento com id 99
+InvalidReference = UHE "LAJES" (id=3) tem referência inválida no campo 'bus_id': não existe barramento com id 99
 DuplicateId = id de UTE duplicado: 5
 CascadeCycle = a cascata de usinas hidrelétricas contém um ciclo: [1, 2, 3]
-InvalidFillingConfig = a UHE 4 tem configuração de filling inválida: entry_stage_id is required
-MissingUnitGroups = a UHE 7 não declara grupos de unidades geradoras: é exigido ao menos um grupo de unidades geradoras
+InvalidFillingConfig = UHE "FURNAS" (id=4) tem configuração de filling inválida: entry_stage_id is required
+MissingUnitGroups = UHE "ITAIPU" (id=7) não declara grupos de unidades geradoras: é exigido ao menos um grupo de unidades geradoras
 UnsortedModelTable = a tabela inflow_models não está ordenada pela chave documentada (id, stage_id): a linha 2 está fora de ordem
 
 # case: constraint-reason.Findings
@@ -268,7 +281,7 @@ Findings = [FileNotFound] system/hydros.json (hydro_042): arquivo obrigatório '
 SchemaPhaseIncomplete = schema validation failed but no errors were collected
 
 # case: constraint-reason.SystemBuild
-SystemBuild = id de barramento duplicado: 1\na UHE 7 não declara grupos de unidades geradoras: é exigido ao menos um grupo de unidades geradoras
+SystemBuild = id de barramento duplicado: 1\nUHE "FURNAS" (id=7) não declara grupos de unidades geradoras: é exigido ao menos um grupo de unidades geradoras
 
 # case: constraint-reason.EstimationStatsMissing
 EstimationStatsMissing = o manifesto indica que inflow_seasonal_stats.parquet está presente, mas system.inflow_models() está vazio; não há estatísticas fornecidas pelo usuário para a estimação parcial
@@ -277,13 +290,13 @@ EstimationStatsMissing = o manifesto indica que inflow_seasonal_stats.parquet es
 EstimationStatsUncovered = estimação parcial: os coeficientes AR foram estimados para as UHEs [1, 2], mas inflow_seasonal_stats.parquet não tem linha para elas; todas as UHEs com AR estimado devem ter estatísticas fornecidas pelo usuário
 
 # case: constraint-reason.ResidualDerivation
-ResidualDerivation.NoResolvableSeason = hydro_id=7 stage_id=3 tem ordem do modelo AR > 0 ou componente anual, mas nenhum período sazonal resolvível; não é possível derivar residual_std_ratio
-ResidualDerivation.SingularClosure = o fechamento de residual_std_ratio é singular para hydro_id=7
-ResidualDerivation.NonFiniteResidualRatio = o residual_std_ratio derivado não é finito para hydro_id=9 season=2: os coeficientes implicam um processo não estacionário (a variância residual implícita 1 - sum(psi*rho) é negativa)
+ResidualDerivation.NoResolvableSeason = UHE "LAJES" (id=7) stage_id=3 tem ordem do modelo AR > 0 ou componente anual, mas nenhum período sazonal resolvível; não é possível derivar residual_std_ratio
+ResidualDerivation.SingularClosure = o fechamento de residual_std_ratio é singular para a UHE "LAJES" (id=7)
+ResidualDerivation.NonFiniteResidualRatio = o residual_std_ratio derivado não é finito para a UHE "LAJES" (id=9) season=2: os coeficientes implicam um processo não estacionário (a variância residual implícita 1 - sum(psi*rho) é negativa)
 
 # case: deficit-curve-defect
 EmptyCurve = deficit_segments não pode ser vazio
-SegmentCostNotPositive = o valor da penalidade deve ser > 0.0; recebido 0
+SegmentCost = o valor da penalidade deve ser > 0.0; recebido 0
 LastSegmentCapped = o último segmento de déficit deve ter depth_mw: null (segmento final sem limite)
 CostsNotIncreasing = os custos dos segmentos de déficit devem ser monotonicamente crescentes: segment[1].cost (500) deve ser > segment[0].cost (5000)
 UncappedBeforeLast = apenas o último segmento de déficit pode ter depth_mw: null

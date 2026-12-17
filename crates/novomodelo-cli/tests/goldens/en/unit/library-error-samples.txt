@@ -39,6 +39,8 @@ SddpError::BasisShapeMismatch = stored basis was captured against a different LP
 SddpError::WireVersionMismatch = wire format version mismatch: encoded=3, expected=4; restart all ranks with the same binary
 SddpError::PolicySoftwareMismatch = policy was written by software that recorded no name, version 0.1.0, but this is novomodelo 0.23.2; a policy loads only in the software and version that wrote it: re-run the program that produced it with novomodelo 0.23.2; for a converted boundary policy, convert it again
 SddpError::CheckpointWrite = checkpoint write at iteration 2 failed: serialization error for entity stage_cuts: buffer too large
+SddpError::ForwardPassExport::ReceiverClosed = forward-pass export error: forward-pass export receiver closed at iteration 2, forward pass 5
+SddpError::ForwardPassExport::WriteFailed = forward-pass export error: forward-pass export write failed at iteration 2
 
 # case: simulation-error
 SimulationError::LpInfeasible = LP infeasible at scenario 5, stage 3: primal infeasible

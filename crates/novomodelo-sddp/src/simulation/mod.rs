@@ -18,8 +18,8 @@ pub use aggregation::{SimulationWeighting, aggregate_simulation};
 pub use config::SimulationConfig;
 pub use error::SimulationError;
 pub use extraction::{
-    EntityCounts, SolutionView, StageExtractionSpec, accumulate_category_costs, assign_scenarios,
-    extract_stage_result,
+    EntityCounts, SolutionView, StageExtractionSpec, StudyExtractionInputs, TransitSeedInputs,
+    accumulate_category_costs, assign_scenarios, extract_stage_result,
 };
 pub use pipeline::{SimulationOutputSpec, SimulationRunResult, simulate};
 pub use tailrace::SimulationTailrace;

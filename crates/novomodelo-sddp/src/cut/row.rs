@@ -3,7 +3,7 @@
 //! Owns the cut-sign convention: `push_scaled_coefficient` negates the stored
 //! raw subgradient so each row reads `−∇·x + θ ≥ row_lower`, the Benders cut
 //! `θ ≥ Q(x̂) + π'(x − x̂)`. The subgradient-extraction side lives in
-//! `training::backward::duals_extraction::extract_opening_duals`.
+//! `cut::duals_extraction::extract_opening_duals`.
 //!
 //! The forward training loop uses pre-frozen templates and does not call these
 //! builders; the backward pass, simulation, lower-bound evaluation, and DCS do.

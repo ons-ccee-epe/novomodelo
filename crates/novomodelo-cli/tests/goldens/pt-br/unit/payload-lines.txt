@@ -1,8 +1,8 @@
 # case: thermal
-UTE 3: a linha de thermal_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+UTE "ANGRA 1" (id=3): a linha de thermal_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: hydro
-UHE 3: a linha de hydro_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+UHE "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: line
 linha 3: a linha de line_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
@@ -14,13 +14,13 @@ usina elevatória 3: a linha de pumping_bounds em stage_id=2 tem block_id=5, mas
 contrato de energia 3: a linha de contract_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: hydro-unit-group
-UHE 3, grupo de unidades geradoras 2: a linha de hydro_unit_group_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+UHE "FURNAS" (id=3), grupo de unidades geradoras 2: a linha de hydro_unit_group_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: generic-constraint
 restrição genérica 3: a linha de generic_constraint_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: bus
-barramento 3: a linha de penalty_overrides_bus em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+barramento "SE" (id=3): a linha de penalty_overrides_bus em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: non-controllable-source
 fonte não despachável 3: a linha de penalty_overrides_ncs em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)

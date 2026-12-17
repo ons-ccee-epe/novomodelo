@@ -9,13 +9,16 @@
 use chrono::NaiveDate;
 use console::Term;
 use novomodelo_comm::ExecutionTopology;
+use novomodelo_core::Hydro;
 use novomodelo_io::SetupTimings;
 
 use std::fmt::Display;
 use std::ops::Add;
 use std::path::Path;
 
-use novomodelo_sddp::{BoundaryReconciliationReport, HydroModelSummary, ModelProvenanceReport};
+use novomodelo_sddp::{
+    BoundaryReconciliation, BoundaryReconciliationReport, HydroModelSummary, ModelProvenanceReport,
+};
 
 use crate::i18n::{Active as T, NumberText, PayloadText, SummaryText};
 
@@ -231,20 +234,22 @@ fn format_boundary_reconciliation_row(report: &BoundaryReconciliationReport) -> 
 
 fn boundary_summary_lines(
     loaded: usize,
+    active: usize,
     boundary_date: NaiveDate,
     path: &Path,
     report: &BoundaryReconciliationReport,
+    hydros: &[Hydro],
 ) -> Vec<String> {
     let mut lines = vec![
         console::style(T::BOUNDARY_HEADER).bold().to_string(),
-        T.boundary_cuts_loaded(loaded, boundary_date),
+        T.boundary_cuts_loaded(loaded, active, boundary_date),
         T.boundary_source(path.display()),
         T.boundary_reconciliation(format_boundary_reconciliation_row(report)),
     ];
     if let Some(detail) = report.dropped_source_detail() {
         lines.push(T.boundary_dropped(console::style(T.boundary_dropped_detail(&detail)).yellow()));
     }
-    if let Some(detail) = report.par_order_detail() {
+    if let Some(detail) = report.par_order_detail(hydros) {
         lines.extend(
             T.par_order_detail(&detail)
                 .into_iter()
@@ -254,15 +259,17 @@ fn boundary_summary_lines(
     lines
 }
 
-/// Print boundary-policy load summary to `out`.
-pub fn print_boundary_summary(
-    out: &Term,
-    loaded: usize,
-    boundary_date: NaiveDate,
-    path: &Path,
-    report: &BoundaryReconciliationReport,
-) {
-    for line in boundary_summary_lines(loaded, boundary_date, path, report) {
+/// Print boundary-policy load summary to `out`. `hydros` are the study's plants, by which a
+/// PAR-order difference names its plant.
+pub fn print_boundary_summary(out: &Term, reconciled: &BoundaryReconciliation, hydros: &[Hydro]) {
+    for line in boundary_summary_lines(
+        reconciled.cuts.len(),
+        reconciled.cuts.active_count(),
+        reconciled.boundary_date,
+        &reconciled.checkpoint_path,
+        reconciled.cuts.report(),
+        hydros,
+    ) {
         let _ = out.write_line(&line);
     }
 }
@@ -2099,7 +2106,10 @@ mod tests {
 
     use super::{BoundaryReconciliationReport, boundary_summary_lines, print_boundary_summary};
     use novomodelo_io::config::RawSamplingScheme;
-    use novomodelo_sddp::{AnticipatedCoverage, FamilyTally, ParOrderDifference};
+    use novomodelo_sddp::{
+        AnticipatedCoverage, BoundaryReconciliation, FamilyTally, ParOrderDifference,
+        ValidatedBoundaryCuts,
+    };
 
     fn make_reconciled_boundary_report() -> BoundaryReconciliationReport {
         BoundaryReconciliationReport {
@@ -2136,8 +2146,14 @@ mod tests {
     fn format_boundary_summary_reconciled_renders_house_style() {
         let report = make_reconciled_boundary_report();
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        );
         let s = lines.join("\n");
 
         assert!(
@@ -2146,7 +2162,7 @@ mod tests {
             T::BOUNDARY_HEADER
         );
         assert!(
-            s.contains(&T.boundary_cuts_loaded(10_000, boundary_date)),
+            s.contains(&T.boundary_cuts_loaded(10_000, 405, boundary_date)),
             "output must contain the aligned 'Cuts loaded:' row, got: {s}"
         );
         assert!(
@@ -2165,8 +2181,14 @@ mod tests {
         let report = make_reconciled_boundary_report();
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
         assert!(
@@ -2188,9 +2210,11 @@ mod tests {
         };
         let lines = boundary_summary_lines(
             10_000,
+            405,
             boundary_date,
             Path::new("/case/boundary"),
             &without_drop,
+            &[],
         );
         assert!(
             lines
@@ -2214,8 +2238,14 @@ mod tests {
         };
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
         assert!(
@@ -2246,8 +2276,14 @@ mod tests {
         };
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        );
 
         assert_eq!(lines.len(), 4 + 1 + 1 + 2);
         assert!(
@@ -2256,7 +2292,7 @@ mod tests {
         );
         assert!(lines[4].starts_with(T::BOUNDARY_DROPPED_LABEL), "{lines:?}");
         let expected: Vec<String> = T
-            .par_order_detail(&report.par_order_detail().unwrap())
+            .par_order_detail(&report.par_order_detail(&[]).unwrap())
             .into_iter()
             .map(|line| format!("  {line}"))
             .collect();
@@ -2267,8 +2303,15 @@ mod tests {
     fn format_boundary_summary_dimension_only_renders_notice() {
         let report = BoundaryReconciliationReport::default();
         let boundary_date = NaiveDate::from_ymd_opt(2030, 2, 1).unwrap();
-        let s = boundary_summary_lines(500, boundary_date, Path::new("/case/boundary"), &report)
-            .join("\n");
+        let s = boundary_summary_lines(
+            500,
+            500,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+            &[],
+        )
+        .join("\n");
 
         assert!(
             s.contains(&T.boundary_reconciliation(T::BOUNDARY_DIMENSION_ONLY)),
@@ -2282,14 +2325,23 @@ mod tests {
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
         print_boundary_summary(
             &Term::buffered_stderr(),
+            &BoundaryReconciliation {
+                cuts: ValidatedBoundaryCuts::from_broadcast_records(Vec::new()),
+                checkpoint_path: Path::new("/case/boundary").to_path_buf(),
+                boundary_date,
+            },
+            &[],
+        );
+
+        let s = boundary_summary_lines(
             10_000,
+            405,
             boundary_date,
             Path::new("/case/boundary"),
             &report,
-        );
-
-        let s = boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report)
-            .join("\n");
+            &[],
+        )
+        .join("\n");
         assert!(
             s.contains("2031-12-01"),
             "the rendered line must contain the ISO date: {s}"
@@ -2439,27 +2491,33 @@ mod tests {
                 "reconciled",
                 boundary_summary_lines(
                     10_000,
+                    405,
                     NaiveDate::from_ymd_opt(2031, 12, 1).unwrap(),
                     path,
                     &make_reconciled_boundary_report(),
+                    &[],
                 ),
             ),
             (
                 "par-order-differences",
                 boundary_summary_lines(
                     10_000,
+                    405,
                     NaiveDate::from_ymd_opt(2031, 12, 1).unwrap(),
                     path,
                     &par_order_differences,
+                    &[],
                 ),
             ),
             (
                 "dimension-only",
                 boundary_summary_lines(
                     500,
+                    500,
                     NaiveDate::from_ymd_opt(2030, 2, 1).unwrap(),
                     path,
                     &BoundaryReconciliationReport::default(),
+                    &[],
                 ),
             ),
         ];

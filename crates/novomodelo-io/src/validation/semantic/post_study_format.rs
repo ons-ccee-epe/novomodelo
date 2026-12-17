@@ -2,7 +2,11 @@
 
 use std::fmt;
 
-use novomodelo_core::{Hydro, WaterBucketStages, deepest_uncovered_travel_time_arc};
+#[cfg(any(test, feature = "test-support"))]
+use novomodelo_core::EntityId;
+use novomodelo_core::{
+    EntityLabel, Hydro, WaterBucketStages, deepest_uncovered_travel_time_arc, hydro_label,
+};
 
 use super::super::{
     ValidationContext,
@@ -44,7 +48,7 @@ pub enum PostStudyFormatDiagnostic {
         /// The water calendar key.
         key: String,
         /// Lowest-id hydro declaring a travel-time arc.
-        hydro_id: i32,
+        hydro: EntityLabel,
     },
     /// A water calendar is declared but no hydro declares a travel-time arc.
     WaterCalendarUnused {
@@ -60,7 +64,7 @@ pub enum PostStudyFormatDiagnostic {
         /// Total hours of the water calendar.
         declared_hours: f64,
         /// Hydro declaring the arc.
-        hydro_id: i32,
+        hydro: EntityLabel,
         /// The arc's `travel_time_hours`.
         travel_time_hours: f64,
     },
@@ -113,7 +117,7 @@ impl PostStudyFormatDiagnostic {
                 Self::WaterCalendarMissing {
                     file: "stages.json".to_owned(),
                     key: "post_study_water_stages".to_owned(),
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                 },
             ),
             (
@@ -128,7 +132,7 @@ impl PostStudyFormatDiagnostic {
                 Self::WaterCalendarShort {
                     key: "post_study_water_stages".to_owned(),
                     declared_hours: 48.0,
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                     travel_time_hours: 72.5,
                 },
             ),
@@ -162,13 +166,9 @@ impl fmt::Display for PostStudyFormatDiagnostic {
                 "{file} declares `{key}` but no thermal is anticipated; the key has no \
                  effect without an anticipated thermal."
             ),
-            Self::WaterCalendarMissing {
-                file,
-                key,
-                hydro_id,
-            } => write!(
+            Self::WaterCalendarMissing { file, key, hydro } => write!(
                 f,
-                "{file} omits `{key}` but hydro {hydro_id} declares a travel-time arc; declare a \
+                "{file} omits `{key}` but {hydro} declares a travel-time arc; declare a \
                  water calendar covering its travel_time_hours."
             ),
             Self::WaterCalendarUnused { file, key } => write!(
@@ -179,11 +179,11 @@ impl fmt::Display for PostStudyFormatDiagnostic {
             Self::WaterCalendarShort {
                 key,
                 declared_hours,
-                hydro_id,
+                hydro,
                 travel_time_hours,
             } => write!(
                 f,
-                "`{key}` covers {declared_hours} h but hydro {hydro_id} declares a travel-time arc of {travel_time_hours} h; \
+                "`{key}` covers {declared_hours} h but {hydro} declares a travel-time arc of {travel_time_hours} h; \
                  extend the water calendar to at least {travel_time_hours} h."
             ),
         }
@@ -298,7 +298,7 @@ fn check_water_calendar(
                 PostStudyFormatDiagnostic::WaterCalendarMissing {
                     file: file.to_owned(),
                     key: water_key.to_owned(),
-                    hydro_id: hydro.id.0,
+                    hydro: hydro.label(),
                 },
             );
         }
@@ -339,7 +339,7 @@ fn check_water_calendar(
             PostStudyFormatDiagnostic::WaterCalendarShort {
                 key: water_key.to_owned(),
                 declared_hours: arc.declared_hours,
-                hydro_id: arc.hydro_id.0,
+                hydro: hydro_label(&data.hydros, arc.hydro_id),
                 travel_time_hours: arc.travel_time_hours,
             },
         );
@@ -348,6 +348,8 @@ fn check_water_calendar(
 
 #[cfg(test)]
 mod tests {
+    use novomodelo_core::{EntityId, EntityLabel};
+
     #[test]
     fn post_study_format_display_matches_the_pre_migration_text() {
         use super::PostStudyFormatDiagnostic as D;
@@ -391,10 +393,10 @@ mod tests {
                 D::WaterCalendarMissing {
                     file: "stages.json".to_owned(),
                     key: "post_study_water_stages".to_owned(),
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                 },
                 "semantic.5a.61",
-                "stages.json omits `post_study_water_stages` but hydro 3 declares a travel-time arc; declare a water calendar covering its travel_time_hours.",
+                "stages.json omits `post_study_water_stages` but Hydro \"LAJES\" (id=3) declares a travel-time arc; declare a water calendar covering its travel_time_hours.",
             ),
             (
                 D::WaterCalendarUnused {
@@ -408,11 +410,11 @@ mod tests {
                 D::WaterCalendarShort {
                     key: "post_study_water_stages".to_owned(),
                     declared_hours: 48.0,
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                     travel_time_hours: 72.5,
                 },
                 "semantic.5a.62",
-                "`post_study_water_stages` covers 48 h but hydro 3 declares a travel-time arc of 72.5 h; extend the water calendar to at least 72.5 h.",
+                "`post_study_water_stages` covers 48 h but Hydro \"LAJES\" (id=3) declares a travel-time arc of 72.5 h; extend the water calendar to at least 72.5 h.",
             ),
         ];
 

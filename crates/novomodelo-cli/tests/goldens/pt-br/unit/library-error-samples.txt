@@ -39,6 +39,8 @@ SddpError::BasisShapeMismatch = a base armazenada foi capturada para um PL de di
 SddpError::WireVersionMismatch = versão do formato de serialização incompatível: encoded=3, expected=4; reinicie todos os processos (ranks) com o mesmo binário
 SddpError::PolicySoftwareMismatch = a política foi gravada por um software que não registrou nome, versão 0.1.0, mas este é o novomodelo 0.23.2; uma política só pode ser carregada pelo software e pela versão que a gravaram: execute novamente o programa que a produziu com novomodelo 0.23.2; para uma política de fronteira convertida, converta-a novamente
 SddpError::CheckpointWrite = a gravação do checkpoint na iteração 2 falhou: erro de serialização da entidade stage_cuts: buffer too large
+SddpError::ForwardPassExport::ReceiverClosed = erro na exportação das simulações forward: o receptor da exportação foi fechado na iteração 2, simulação forward 5
+SddpError::ForwardPassExport::WriteFailed = a gravação da exportação das simulações forward na iteração 2 falhou: erro de serialização da entidade forward_pass_paths: buffer too large
 
 # case: simulation-error
 SimulationError::LpInfeasible = PL inviável no cenário 5, estágio 3: primal infeasible

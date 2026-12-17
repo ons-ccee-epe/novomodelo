@@ -35,7 +35,7 @@
 
 use super::{ValidationContext, schema::ParsedData};
 
-pub use block_bounds::{BlockBoundsDiagnostic, BoundFamily};
+pub use block_bounds::{BlockBoundsDiagnostic, BoundFamily, BoundSubject};
 pub use bus_deficit_overrides::BusDeficitOverridesDiagnostic;
 pub use constraints::ConstraintsDiagnostic;
 pub use correlation::CorrelationDiagnostic;

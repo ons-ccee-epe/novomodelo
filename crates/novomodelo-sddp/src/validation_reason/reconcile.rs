@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use novomodelo_core::EntityLabel;
+
 /// A boundary rebind refusal; `Display` is the English text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReconcileReason {
@@ -36,20 +38,20 @@ pub enum ReconcileReason {
     },
     /// A target hydro storage slot the boundary policy does not price.
     StoragePlantNotPriced {
-        /// The hydro's id.
-        hydro: i32,
+        /// The hydro.
+        hydro: EntityLabel,
     },
     /// A target inflow-lag slot the boundary policy has no coefficient for.
     LagCoefficientMissing {
-        /// The hydro's id.
-        hydro: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The lag depth of the slot.
         depth: u32,
     },
     /// An inflow-lag slot whose reference date differs between boundary and study.
     LagReferenceDateDiffers {
-        /// The hydro's id.
-        hydro: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The lag depth of the slot.
         depth: u32,
         /// The boundary policy's reference date, rendered.
@@ -111,13 +113,13 @@ impl fmt::Display for ReconcileReason {
             ),
             Self::StoragePlantNotPriced { hydro } => write!(
                 f,
-                "boundary policy does not price hydro {hydro}; it was trained on a different set \
-                 of plants"
+                "boundary policy does not price {hydro}; it was trained on a different set of \
+                 plants"
             ),
             Self::LagCoefficientMissing { hydro, depth } => write!(
                 f,
-                "boundary policy has no inflow-lag coefficient for hydro {hydro} at lag depth \
-                 {depth}: the boundary is lag-depth-incompatible with the current study"
+                "boundary policy has no inflow-lag coefficient for {hydro} at lag depth {depth}: \
+                 the boundary is lag-depth-incompatible with the current study"
             ),
             Self::LagReferenceDateDiffers {
                 hydro,
@@ -126,7 +128,7 @@ impl fmt::Display for ReconcileReason {
                 current,
             } => write!(
                 f,
-                "boundary policy's inflow-lag coefficient for hydro {hydro} at lag depth {depth} \
+                "boundary policy's inflow-lag coefficient for {hydro} at lag depth {depth} \
                  references a different past than the current study: boundary {boundary}, \
                  current {current}"
             ),
@@ -157,6 +159,8 @@ impl ReconcileReason {
     /// One reason per variant, named by the variant.
     #[must_use]
     pub fn samples() -> Vec<(&'static str, Self)> {
+        use novomodelo_core::EntityId;
+        let hydro = || EntityLabel::hydro("Furnas", EntityId(7));
         vec![
             (
                 "SourceIntervalStartUndecodable",
@@ -185,16 +189,19 @@ impl ReconcileReason {
             ),
             (
                 "StoragePlantNotPriced",
-                Self::StoragePlantNotPriced { hydro: 7 },
+                Self::StoragePlantNotPriced { hydro: hydro() },
             ),
             (
                 "LagCoefficientMissing",
-                Self::LagCoefficientMissing { hydro: 7, depth: 4 },
+                Self::LagCoefficientMissing {
+                    hydro: hydro(),
+                    depth: 4,
+                },
             ),
             (
                 "LagReferenceDateDiffers",
                 Self::LagReferenceDateDiffers {
-                    hydro: 7,
+                    hydro: hydro(),
                     depth: 4,
                     boundary: "2024-12-01".to_owned(),
                     current: "2025-01-01".to_owned(),
@@ -244,18 +251,18 @@ mod tests {
             ),
             (
                 "StoragePlantNotPriced",
-                "boundary policy does not price hydro 7; it was trained on a different set of \
-                 plants",
+                "boundary policy does not price Hydro \"Furnas\" (id=7); it was trained on a \
+                 different set of plants",
             ),
             (
                 "LagCoefficientMissing",
-                "boundary policy has no inflow-lag coefficient for hydro 7 at lag depth 4: the \
-                 boundary is lag-depth-incompatible with the current study",
+                "boundary policy has no inflow-lag coefficient for Hydro \"Furnas\" (id=7) at lag \
+                 depth 4: the boundary is lag-depth-incompatible with the current study",
             ),
             (
                 "LagReferenceDateDiffers",
-                "boundary policy's inflow-lag coefficient for hydro 7 at lag depth 4 \
-                 references a different past than the current study: boundary 2024-12-01, \
+                "boundary policy's inflow-lag coefficient for Hydro \"Furnas\" (id=7) at lag depth \
+                 4 references a different past than the current study: boundary 2024-12-01, \
                  current 2025-01-01",
             ),
             (

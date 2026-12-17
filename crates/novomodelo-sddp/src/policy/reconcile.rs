@@ -22,6 +22,10 @@ use std::fmt;
 
 use chrono::NaiveDate;
 use novomodelo_core::AnticipatedCommitmentHistory;
+use novomodelo_core::EntityId;
+use novomodelo_core::EntityLabel;
+use novomodelo_core::Hydro;
+use novomodelo_core::hydro_label;
 use novomodelo_io::ENTITY_SLOT_DATE_SENTINEL;
 use novomodelo_io::EntitySlot;
 use novomodelo_io::OwnedPolicyCutRecord;
@@ -290,10 +294,19 @@ pub(crate) fn build_rebind(
     boundary_date: NaiveDate,
     source_index: &HashMap<SourceKey, Vec<SourceInterval>>,
     identity_index: &HashMap<SlotKey, usize>,
+    hydros: &[Hydro],
 ) -> Result<Vec<RebindOp>, SddpError> {
     let mut ops = Vec::with_capacity(target.len());
     for (i, slot) in target.iter().enumerate() {
-        match resolve_target_slot(i, slot, source, identity_index, source_index, boundary_date) {
+        match resolve_target_slot(
+            i,
+            slot,
+            source,
+            identity_index,
+            source_index,
+            boundary_date,
+            hydros,
+        ) {
             RebindOp::Reject { reason } => {
                 return Err(SddpError::from(ValidationReason::from(reason)));
             }
@@ -311,10 +324,11 @@ fn resolve_target_slot(
     by_identity: &HashMap<SlotKey, usize>,
     source_index: &HashMap<SourceKey, Vec<SourceInterval>>,
     boundary_date: NaiveDate,
+    hydros: &[Hydro],
 ) -> RebindOp {
     match slot.family() {
-        Some(StateFamily::HydroStorage) => resolve_storage(slot, by_identity),
-        Some(StateFamily::HydroInflowLag) => resolve_inflow_lag(slot, source, by_identity),
+        Some(StateFamily::HydroStorage) => resolve_storage(slot, by_identity, hydros),
+        Some(StateFamily::HydroInflowLag) => resolve_inflow_lag(slot, source, by_identity, hydros),
         Some(StateFamily::HydroTransitBucket) => resolve_by_interval_overlap(
             slot,
             boundary_date,
@@ -351,12 +365,16 @@ pub(crate) enum QuantityClass {
 /// over every missing hydro at once; this arm remains the enforcement of
 /// [`build_rebind`]'s own postcondition for a caller that invokes it
 /// directly.
-fn resolve_storage(slot: &EntitySlot, by_identity: &HashMap<SlotKey, usize>) -> RebindOp {
+fn resolve_storage(
+    slot: &EntitySlot,
+    by_identity: &HashMap<SlotKey, usize>,
+    hydros: &[Hydro],
+) -> RebindOp {
     match by_identity.get(&slot_key(slot)) {
         Some(&pos) => RebindOp::Copy(pos),
         None => RebindOp::Reject {
             reason: RejectReason::Reconcile(ReconcileReason::StoragePlantNotPriced {
-                hydro: slot.entity_id,
+                hydro: hydro_label(hydros, EntityId(slot.entity_id)),
             }),
         },
     }
@@ -397,11 +415,12 @@ fn resolve_inflow_lag(
     slot: &EntitySlot,
     source: &[EntitySlot],
     by_identity: &HashMap<SlotKey, usize>,
+    hydros: &[Hydro],
 ) -> RebindOp {
     let Some(&pos) = by_identity.get(&slot_key(slot)) else {
         return RebindOp::Reject {
             reason: RejectReason::Reconcile(ReconcileReason::LagCoefficientMissing {
-                hydro: slot.entity_id,
+                hydro: hydro_label(hydros, EntityId(slot.entity_id)),
                 depth: slot.subindex,
             }),
         };
@@ -416,7 +435,7 @@ fn resolve_inflow_lag(
         (true, true) if target_date == source_date => RebindOp::Copy(pos),
         (true, true) => RebindOp::Reject {
             reason: RejectReason::Reconcile(ReconcileReason::LagReferenceDateDiffers {
-                hydro: slot.entity_id,
+                hydro: hydro_label(hydros, EntityId(slot.entity_id)),
                 depth: slot.subindex,
                 boundary: render_reference_date(source_date),
                 current: render_reference_date(target_date),
@@ -826,8 +845,9 @@ pub struct ParOrderDetail {
     /// The destination study's inflow sampling scheme, never `Some(External)`; `None` is
     /// an unknown scheme.
     pub scheme: Option<RawSamplingScheme>,
-    /// The first pairs, in ascending `(hydro_id, season)`, up to the console cap.
-    pub shown: Vec<ParOrderDifference>,
+    /// The first pairs, each with its plant, in ascending `(hydro_id, season)`, up to the console
+    /// cap.
+    pub shown: Vec<(EntityLabel, ParOrderDifference)>,
     /// The pairs beyond `shown`.
     pub more: usize,
 }
@@ -850,13 +870,10 @@ impl ParOrderDetail {
              unchanged (destination inflow scheme: {scheme})",
             self.total
         ));
-        lines.extend(self.shown.iter().map(|difference| {
+        lines.extend(self.shown.iter().map(|(hydro, difference)| {
             format!(
-                "  hydro {} season {}: source order {}, destination order {}",
-                difference.hydro_id,
-                difference.season,
-                difference.source_order,
-                difference.destination_order
+                "  {hydro} season {}: source order {}, destination order {}",
+                difference.season, difference.source_order, difference.destination_order
             )
         }));
         if self.more > 0 {
@@ -1103,9 +1120,10 @@ impl BoundaryReconciliationReport {
     /// The PAR-order difference count with a capped sample of the pairs, `None`
     /// when none differ or under the `external` scheme, whose lags are state, so
     /// the console omits them and the report keeps them; independent of
-    /// `reconciled`.
+    /// `reconciled`. `hydros` are the study's plants, by which a pair names its plant; a plant
+    /// not among them is cited by id alone.
     #[must_use]
-    pub fn par_order_detail(&self) -> Option<ParOrderDetail> {
+    pub fn par_order_detail(&self, hydros: &[Hydro]) -> Option<ParOrderDetail> {
         if self.par_order_differences.is_empty()
             || self.destination_inflow_scheme == Some(RawSamplingScheme::External)
         {
@@ -1116,7 +1134,12 @@ impl BoundaryReconciliationReport {
             .par_order_differences
             .iter()
             .take(DETAIL_LINES_SLOT_CAP)
-            .copied()
+            .map(|&difference| {
+                (
+                    hydro_label(hydros, EntityId(difference.hydro_id)),
+                    difference,
+                )
+            })
             .collect();
         Some(ParOrderDetail {
             total,
@@ -1128,8 +1151,8 @@ impl BoundaryReconciliationReport {
 
     /// The English rendering of [`Self::par_order_detail`]; empty when it is `None`.
     #[must_use]
-    pub fn par_order_difference_lines(&self) -> Vec<String> {
-        self.par_order_detail()
+    pub fn par_order_difference_lines(&self, hydros: &[Hydro]) -> Vec<String> {
+        self.par_order_detail(hydros)
             .map_or_else(Vec::new, |detail| detail.lines())
     }
 }
@@ -1317,7 +1340,7 @@ mod tests {
         anticipated_slot, anticipated_slot_at, anticipated_slot_over, inflow_lag_slot,
         storage_slot, transit_bucket_slot, transit_bucket_slot_over, ymd,
     };
-    use novomodelo_core::{AnticipatedCommitmentHistory, EntityId};
+    use novomodelo_core::{AnticipatedCommitmentHistory, EntityId, Hydro};
     use novomodelo_io::config::RawSamplingScheme;
     use novomodelo_io::test_support::owned_piece_defaults;
     use novomodelo_io::{EntitySlot, OwnedPolicyCutRecord, StateFamily, encode_slot_date};
@@ -1329,6 +1352,15 @@ mod tests {
         target: &[EntitySlot],
         boundary_date: NaiveDate,
     ) -> Result<Vec<RebindOp>, SddpError> {
+        rebind_via_index_citing(source, target, boundary_date, &[])
+    }
+
+    fn rebind_via_index_citing(
+        source: &[EntitySlot],
+        target: &[EntitySlot],
+        boundary_date: NaiveDate,
+        hydros: &[Hydro],
+    ) -> Result<Vec<RebindOp>, SddpError> {
         let source_index = build_source_interval_index(source)?;
         let identity_index = build_identity_index(source);
         build_rebind(
@@ -1337,6 +1369,17 @@ mod tests {
             boundary_date,
             &source_index,
             &identity_index,
+            hydros,
+        )
+    }
+
+    fn named_hydro(id: i32, name: &str) -> Hydro {
+        crate::test_support::builders::make_hydro(
+            EntityId(id),
+            crate::test_support::builders::HydroSpec {
+                name: name.to_string(),
+                ..crate::test_support::builders::HydroSpec::default()
+            },
         )
     }
 
@@ -1434,10 +1477,19 @@ mod tests {
         let source = vec![storage_slot(1)];
         let target = vec![storage_slot(1), storage_slot(42)];
 
-        let err = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap_err();
+        let err = rebind_via_index_citing(
+            &source,
+            &target,
+            arbitrary_boundary_date(),
+            &[named_hydro(42, "ITAIPU")],
+        )
+        .unwrap_err();
 
         let msg = err.to_string();
-        assert!(msg.contains("42"), "must name the unpriced hydro: {msg}");
+        assert!(
+            msg.contains(r#"does not price Hydro "ITAIPU" (id=42);"#),
+            "must name the unpriced hydro: {msg}"
+        );
     }
 
     /// Given a target inflow-lag slot whose `(entity_id, subindex)` is absent
@@ -1448,11 +1500,19 @@ mod tests {
         let source = vec![storage_slot(1), inflow_lag_slot(1, 1)];
         let target = vec![storage_slot(1), inflow_lag_slot(1, 2)];
 
-        let err = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap_err();
+        let err = rebind_via_index_citing(
+            &source,
+            &target,
+            arbitrary_boundary_date(),
+            &[named_hydro(1, "FURNAS")],
+        )
+        .unwrap_err();
 
         let msg = err.to_string();
-        assert!(msg.contains('1'), "must name hydro 1: {msg}");
-        assert!(msg.contains('2'), "must name lag depth 2: {msg}");
+        assert!(
+            msg.contains(r#"for Hydro "FURNAS" (id=1) at lag depth 2:"#),
+            "must name hydro 1 and lag depth 2: {msg}"
+        );
     }
 
     /// Given a source and a target inflow-lag slot for the same hydro and lag
@@ -1465,11 +1525,19 @@ mod tests {
         let source = vec![inflow_lag_slot(1, 2).with_reference_date(20_300_301)];
         let target = vec![inflow_lag_slot(1, 2).with_reference_date(20_300_401)];
 
-        let err = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap_err();
+        let err = rebind_via_index_citing(
+            &source,
+            &target,
+            arbitrary_boundary_date(),
+            &[named_hydro(1, "FURNAS")],
+        )
+        .unwrap_err();
 
         let msg = err.to_string();
-        assert!(msg.contains("hydro 1"), "must name hydro 1: {msg}");
-        assert!(msg.contains("lag depth 2"), "must name lag depth 2: {msg}");
+        assert!(
+            msg.contains(r#"for Hydro "FURNAS" (id=1) at lag depth 2 references"#),
+            "must name hydro 1 and lag depth 2: {msg}"
+        );
         assert!(
             msg.contains("2030-03-01"),
             "must name the source date: {msg}"
@@ -3475,17 +3543,43 @@ mod tests {
                 .to_string(),
         ];
         expected.extend((1..=5).map(|hydro_id| {
-            format!("  hydro {hydro_id} season 2: source order 4, destination order 3")
+            format!("  Hydro (id={hydro_id}) season 2: source order 4, destination order 3")
         }));
         expected.push("... and 2 more".to_string());
-        assert_eq!(report.par_order_difference_lines(), expected);
+        assert_eq!(report.par_order_difference_lines(&[]), expected);
+    }
+
+    #[test]
+    fn par_order_difference_lines_cite_the_plant_by_name_and_id() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: vec![ParOrderDifference {
+                hydro_id: 6,
+                season: 2,
+                source_order: 4,
+                destination_order: 3,
+            }],
+            destination_inflow_scheme: Some(RawSamplingScheme::OutOfSample),
+            ..BoundaryReconciliationReport::default()
+        };
+        let furnas = crate::test_support::builders::make_hydro(
+            EntityId(6),
+            crate::test_support::builders::HydroSpec {
+                name: "FURNAS".to_string(),
+                ..crate::test_support::builders::HydroSpec::default()
+            },
+        );
+
+        assert_eq!(
+            report.par_order_difference_lines(&[furnas])[1],
+            r#"  Hydro "FURNAS" (id=6) season 2: source order 4, destination order 3"#
+        );
     }
 
     #[test]
     fn par_order_difference_lines_are_empty_without_differences() {
         assert!(
             BoundaryReconciliationReport::default()
-                .par_order_difference_lines()
+                .par_order_difference_lines(&[])
                 .is_empty()
         );
     }
@@ -3505,7 +3599,7 @@ mod tests {
             ..BoundaryReconciliationReport::default()
         };
 
-        assert!(report.par_order_difference_lines().is_empty());
+        assert!(report.par_order_difference_lines(&[]).is_empty());
         assert_eq!(report.par_order_differences.len(), 1);
     }
 
@@ -3522,7 +3616,7 @@ mod tests {
                 destination_inflow_scheme: scheme,
                 ..BoundaryReconciliationReport::default()
             };
-            report.par_order_difference_lines().remove(0)
+            report.par_order_difference_lines(&[]).remove(0)
         };
 
         for scheme in [
@@ -3881,12 +3975,21 @@ mod tests {
             ..BoundaryReconciliationReport::default()
         };
 
-        let detail = report.par_order_detail().unwrap();
+        let detail = report.par_order_detail(&[]).unwrap();
         assert_eq!(detail.total, 7);
         assert_eq!(detail.scheme, Some(RawSamplingScheme::OutOfSample));
-        assert_eq!(detail.shown, report.par_order_differences[..5]);
+        let shown: Vec<_> = detail
+            .shown
+            .iter()
+            .map(|(hydro, difference)| (hydro.to_string(), *difference))
+            .collect();
+        let expected: Vec<_> = report.par_order_differences[..5]
+            .iter()
+            .map(|difference| (format!("Hydro (id={})", difference.hydro_id), *difference))
+            .collect();
+        assert_eq!(shown, expected);
         assert_eq!(detail.more, 2);
-        assert_eq!(detail.lines(), report.par_order_difference_lines());
+        assert_eq!(detail.lines(), report.par_order_difference_lines(&[]));
     }
 
     /// Under the `external` scheme the model carries no detail while the report keeps every
@@ -3904,10 +4007,10 @@ mod tests {
             ..BoundaryReconciliationReport::default()
         };
 
-        assert_eq!(report.par_order_detail(), None);
+        assert_eq!(report.par_order_detail(&[]), None);
         assert_eq!(report.par_order_differences.len(), 1);
         assert_eq!(
-            BoundaryReconciliationReport::default().par_order_detail(),
+            BoundaryReconciliationReport::default().par_order_detail(&[]),
             None
         );
     }

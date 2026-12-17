@@ -37,12 +37,13 @@
 //! assert!(json.contains("error_count"));
 //! ```
 
+use std::fmt::Display;
+
 use serde::Serialize;
 
 use crate::LoadError;
-use crate::validation::ValidationContext;
 use crate::validation::diagnostic::Diagnostic;
-use crate::validation::referential::EntityLocator;
+use crate::validation::{EntityLocator, ValidationContext, located_message, names_cited_entity};
 
 // ── ReportEntry ───────────────────────────────────────────────────────────────
 
@@ -63,6 +64,42 @@ pub struct ReportEntry {
     /// The typed finding behind `message`; `None` for warnings not built from validation.
     #[serde(skip)]
     pub diagnostic: Option<Diagnostic>,
+}
+
+impl ReportEntry {
+    /// The entry as one line, `file (entity): message`; `(entity)` is left out when the entity is
+    /// a plant or a bus that the message already cites.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use novomodelo_io::ReportEntry;
+    ///
+    /// let entry = ReportEntry {
+    ///     kind: "ModelQuality".to_string(),
+    ///     file: "system/hydros.json".to_string(),
+    ///     entity: Some(r#"Hydro "FURNAS" (id=6)"#.to_string()),
+    ///     message: r#"Hydro "FURNAS" (id=6): max_storage_hm3 is 0"#.to_string(),
+    ///     locator: None,
+    ///     diagnostic: None,
+    /// };
+    /// assert_eq!(
+    ///     entry.line(),
+    ///     r#"system/hydros.json: Hydro "FURNAS" (id=6): max_storage_hm3 is 0"#
+    /// );
+    /// ```
+    #[must_use]
+    pub fn line(&self) -> String {
+        self.line_at(self.entity.as_deref(), &self.message)
+    }
+
+    /// The entry's line with `entity` and `text` in place of its own; `(entity)` is left out when
+    /// the entry's own entity and English message say so, whatever the language of the given ones.
+    #[must_use]
+    pub fn line_at(&self, entity: Option<&str>, text: impl Display) -> String {
+        let entity = entity.filter(|_| !names_cited_entity(self.entity.as_deref(), &self.message));
+        located_message(&self.file, entity, &text.to_string())
+    }
 }
 
 // ── ValidationReport ─────────────────────────────────────────────────────────
@@ -165,7 +202,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
         .errors()
         .into_iter()
         .map(|entry| ReportEntry {
-            kind: format!("{:?}", entry.kind),
+            kind: format!("{:?}", entry.kind()),
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),
@@ -178,7 +215,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
         .warnings()
         .into_iter()
         .map(|entry| ReportEntry {
-            kind: format!("{:?}", entry.kind),
+            kind: format!("{:?}", entry.kind()),
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),

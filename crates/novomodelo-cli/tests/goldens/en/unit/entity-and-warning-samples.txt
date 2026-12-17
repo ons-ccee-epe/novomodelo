@@ -7,7 +7,6 @@ BoundaryPlant = (none)
 ConstraintTerm = (none)
 DataRead = (none)
 DataRead(WithoutConstraint) = (none)
-NamedEntity = (none)
 CorrelationGroup(Quoted) = (none)
 CorrelationGroup = (none)
 CorrelationProfileGroup = (none)
@@ -26,6 +25,12 @@ Entity(GenericConstraint) = (none)
 Entity(Stage) = (none)
 Entity(stage) = (none)
 Entity(node) = (none)
+Labelled(Hydro "Furnas" (id=5)) = (none)
+Labelled(Hydro (id=5)) = (none)
+Labelled(Thermal "Furnas" (id=5)) = (none)
+Labelled(Thermal (id=5)) = (none)
+Labelled(Bus "Furnas" (id=5)) = (none)
+Labelled(Bus (id=5)) = (none)
 
 # case: sddp-warnings
 sddp.training.fused_terminal_slice_missing = (none)
@@ -63,13 +68,13 @@ stochastic.estimation.near_zero_standardized_variance = (none)
 io.estimation.std_ratio_diverges = (none)
 
 # case: extra
-UnitGroup hydro_id=5 unit_group_id=2 = (none)
+UnitGroup hydro=Furnas (id=5) unit_group_id=2 = (none)
 DataRead constraint_id=Some(7) kind=BusLoadValue id=3 = (none)
 ConstraintTerm constraint_id=7 term_index=2 = (none)
 Entity entity_type=Bus id=3 = (none)
 CorrelationEntity entity_type=inflow id=3 = (none)
 BoundaryPlant collection=hydros key=hydro_id id=3 = (none)
-NamedEntity entity_type=Hydro name=Furnas id=3 = (none)
+Labelled label=Furnas (id=3) = (none)
 CorrelationGroup name=sul quoted=false = (none)
 CorrelationGroup name=sul quoted=true = (none)
 CorrelationProfileGroup group=g1 profile=wet = (none)
@@ -82,7 +87,7 @@ referential.UndeclaredEntity location=Entity entity_type=Line id=1 target_entity
 referential.UndeclaredStubContract constraint_id=7 term_index=2 contract_id=4 = GenericConstraint 7 term[2] references Contract 4 which is a stub entity with no LP effect
 core_validation_error.DuplicateId entity_type=Thermal id=4 = duplicate Thermal id: 4
 core_validation_error.DuplicateId entity_type=Widget id=4 = duplicate Widget id: 4
-core_validation_error.InvalidReference source_entity_type=Line source_id=1 field_name=source_bus_id referenced_id=9 expected_type=Bus = Line with id 1 has invalid cross-reference in field 'source_bus_id': referenced Bus id 9 does not exist
+core_validation_error.InvalidReference source_entity_type=Line source_id=1 source_name=None field_name=source_bus_id referenced_id=9 expected_type=Bus = Line with id 1 has invalid cross-reference in field 'source_bus_id': referenced Bus id 9 does not exist
 library_warning stochastic.sampling.out_of_sample_noise_method_not_implemented class=inflow count=2 methods=selective,historical_residuals stage_ids=[3, 4] = (none)
 library_warning stochastic.correlation.groups_partially_resolved groups=south_loads,north count=2 = (none)
 library_warning sddp.training.fused_terminal_slice_missing node=3 = (none)

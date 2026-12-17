@@ -334,7 +334,7 @@ mod tests {
         let errors = ctx.errors();
         assert_eq!(errors.len(), 1);
         let entry = errors[0];
-        assert_eq!(entry.kind, ErrorKind::InvalidReference);
+        assert_eq!(entry.kind(), ErrorKind::InvalidReference);
         assert_eq!(
             entry.file.to_str().unwrap(),
             "constraints/generic_parameters.json"
@@ -358,7 +358,7 @@ mod tests {
         let errors = ctx.errors();
         assert_eq!(errors.len(), 1);
         let entry = errors[0];
-        assert_eq!(entry.kind, ErrorKind::SchemaViolation);
+        assert_eq!(entry.kind(), ErrorKind::SchemaViolation);
         assert_eq!(
             entry.file.to_str().unwrap(),
             "constraints/generic_parameters.json"

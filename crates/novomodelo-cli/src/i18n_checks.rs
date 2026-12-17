@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_core::entity_label::EntityKind;
 use novomodelo_core::test_support::sample_coverage::assert_samples_cover;
-use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
+use novomodelo_core::{EntityId, EntityLabel, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::deficit_curve::DeficitCurveDefect;
 use novomodelo_io::schema_reason::column::{ColumnReason, RetiredColumnInstruction};
@@ -19,12 +20,12 @@ use novomodelo_io::schema_reason::stages::StagesReason;
 #[cfg(feature = "pt-br")]
 use novomodelo_io::validation::ValidationContext;
 use novomodelo_io::validation::diagnostic::{
-    BlockBoundsDiagnostic, BoundFamily, Diagnostic, HydroDiagnostic, InflowSeedingDiagnostic,
-    ReferentialDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
+    BlockBoundsDiagnostic, BoundFamily, BoundSubject, Diagnostic, HydroDiagnostic,
+    InflowSeedingDiagnostic, ReferentialDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
 };
 #[cfg(feature = "pt-br")]
 use novomodelo_io::validation::diagnostic::{SeasonDiagnostic, StagesDiagnostic};
-use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
+use novomodelo_io::validation::{DataReadKind, EntityLocator};
 use novomodelo_io::{
     ConstraintReason, JsonSyntaxError, LoadError, OutputError, ParseDetail, SchemaReason,
     StateFamily,
@@ -37,8 +38,9 @@ use novomodelo_sddp::validation_reason::{
     ProductionModelReason, SetupReason,
 };
 use novomodelo_sddp::{
-    DroppedSourceDetail, DroppedSourceGroup, ParOrderDetail, ParOrderDifference, SddpError,
-    SimulationError, StoredBasisMisfit, SupersetSummary, ValidationReason,
+    DroppedSourceDetail, DroppedSourceGroup, ForwardPassExportError, ParOrderDetail,
+    ParOrderDifference, SddpError, SimulationError, StoredBasisMisfit, SupersetSummary,
+    ValidationReason,
 };
 use novomodelo_solver::SolverError;
 use novomodelo_stochastic::correlation::partial_groups::{PartialGroup, encode_partial_groups};
@@ -321,7 +323,7 @@ fn boundary_cases() -> Vec<Case> {
         constant!(BOUNDARY_RECONCILIATION_LABEL),
         constant!(BOUNDARY_DROPPED_LABEL),
         constant!(BOUNDARY_DIMENSION_ONLY),
-        method!(boundary_cuts_loaded(10_000, "2031-12-01")),
+        method!(boundary_cuts_loaded(10_000, 405, "2031-12-01")),
         method!(boundary_source("/case/boundary")),
         method!(boundary_reconciliation("2184 copied")),
         method!(boundary_dropped("2 source slot(s)")),
@@ -436,6 +438,7 @@ fn error_cases() -> Vec<Case> {
             }
         )),
         method!(checkpoint_write_prefix(2)),
+        method!(forward_pass_export_write_prefix(2)),
         method!(lp_infeasible(12, 3, 47)),
         method!(load_error(&LoadError::json(
             "stages.json",
@@ -548,10 +551,10 @@ fn diagnostic_cases() -> Vec<Case> {
         file: "system/hydros.json",
     });
     let located = EntityLocator::UnitGroup {
-        hydro_id: 5,
+        hydro: EntityLabel::hydro("Furnas", EntityId(5)),
         unit_group_id: 2,
     };
-    let recorded = Some("Hydro 5 unit group 2");
+    let recorded = Some(r#"Hydro "Furnas" (id=5) unit group 2"#);
     let warning_code = "sddp.setup.max_active_below_forward_passes";
     let warning_args = [
         ("max_active", WarningValue::UInt(5)),
@@ -579,7 +582,7 @@ fn diagnostic_cases() -> Vec<Case> {
 fn command_cases() -> Vec<Case> {
     vec![
         method!(validate_valid_case(1, 2, 3, 4)),
-        method!(validate_boundary_priced("2031-12-01")),
+        method!(validate_boundary_priced("2031-12-01", 10_000, 405)),
         constant!(VALIDATE_BOUNDARY_DIMENSION_ONLY),
         method!(validate_boundary_reconciliation("2184 copied")),
         constant!(BANNER_TAGLINE),
@@ -742,12 +745,15 @@ fn par_order_detail_sample() -> ParOrderDetail {
     ParOrderDetail {
         total: 3,
         scheme: Some(RawSamplingScheme::OutOfSample),
-        shown: vec![ParOrderDifference {
-            hydro_id: 4,
-            season: 2,
-            source_order: 3,
-            destination_order: 5,
-        }],
+        shown: vec![(
+            EntityLabel::hydro("Furnas", EntityId(4)),
+            ParOrderDifference {
+                hydro_id: 4,
+                season: 2,
+                source_order: 3,
+                destination_order: 5,
+            },
+        )],
         more: 2,
     }
 }
@@ -1023,42 +1029,46 @@ fn diagnostic_sample_blocks() -> Vec<(String, Vec<Case>)> {
 }
 
 fn extra_diagnostic_cases() -> Vec<Case> {
-    let mut values: Vec<(String, Diagnostic)> = [
-        BoundFamily::Thermal,
-        BoundFamily::Hydro,
+    let named = [
+        EntityLabel::thermal("ANGRA 1", EntityId(3)),
+        EntityLabel::hydro("FURNAS", EntityId(3)),
+        EntityLabel::bus("SE", EntityId(3)),
+    ]
+    .map(BoundSubject::Named);
+    let by_id = [
         BoundFamily::Line,
         BoundFamily::Pumping,
         BoundFamily::Contract,
-        BoundFamily::HydroUnitGroup,
         BoundFamily::GenericConstraint,
-        BoundFamily::Bus,
         BoundFamily::NonControllableSource,
     ]
-    .into_iter()
-    .map(|family| {
-        (
-            format!(
-                "block_bounds.BlockIdOutOfRange family={family:?} entity_id=3 group_id=None \
+    .map(|family| BoundSubject::ById { family, id: 3 });
+    let mut values: Vec<(String, Diagnostic)> = named
+        .into_iter()
+        .chain(by_id)
+        .map(|subject| {
+            (
+                format!(
+                    "block_bounds.BlockIdOutOfRange subject={subject:?} group_id=None \
                  row_label=bounds stage_id=2 block_id=5 block_count=3"
-            ),
-            Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
-                family,
-                entity_id: 3,
-                group_id: None,
-                row_label: "bounds",
-                stage_id: 2,
-                block_id: 5,
-                block_count: 3,
-            }),
-        )
-    })
-    .collect();
+                ),
+                Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
+                    subject,
+                    group_id: None,
+                    row_label: "bounds",
+                    stage_id: 2,
+                    block_id: 5,
+                    block_count: 3,
+                }),
+            )
+        })
+        .collect();
     values.push((
-        "thermal.CommitmentsCoverStagesBeyondLead thermal_id=7 legacy_format=false \
+        "thermal.CommitmentsCoverStagesBeyondLead thermal=ANGRA 1 (id=7) legacy_format=false \
          leading_stage_count=1 stage_ids=[1]"
             .to_owned(),
         Diagnostic::Thermal(ThermalDiagnostic::CommitmentsCoverStagesBeyondLead {
-            thermal_id: 7,
+            thermal: EntityLabel::thermal("ANGRA 1", EntityId(7)),
             legacy_format: false,
             leading_stage_count: 1,
             stage_ids: vec![1],
@@ -1066,19 +1076,21 @@ fn extra_diagnostic_cases() -> Vec<Case> {
     ));
     for legacy_format in [true, false] {
         values.push((
-            format!("thermal.CommitmentsMissing thermal_id=7 legacy_format={legacy_format}"),
+            format!(
+                "thermal.CommitmentsMissing thermal=ANGRA 1 (id=7) legacy_format={legacy_format}"
+            ),
             Diagnostic::Thermal(ThermalDiagnostic::CommitmentsMissing {
-                thermal_id: 7,
+                thermal: EntityLabel::thermal("ANGRA 1", EntityId(7)),
                 legacy_format,
             }),
         ));
         values.push((
             format!(
-                "thermal.CommitmentsForUnanticipatedThermal thermal_id=7 \
+                "thermal.CommitmentsForUnanticipatedThermal thermal=ANGRA 1 (id=7) \
                  legacy_format={legacy_format}"
             ),
             Diagnostic::Thermal(ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
-                thermal_id: 7,
+                thermal: EntityLabel::thermal("ANGRA 1", EntityId(7)),
                 legacy_format,
             }),
         ));
@@ -1086,11 +1098,11 @@ fn extra_diagnostic_cases() -> Vec<Case> {
     for legacy_format in [true, false] {
         values.push((
             format!(
-                "hydro.FillingSeedNotBelowDeadVolume hydro_id=3 legacy_format={legacy_format} \
+                "hydro.FillingSeedNotBelowDeadVolume hydro=FURNAS (id=3) legacy_format={legacy_format} \
                  seed=120.5 min_storage_hm3=100.0"
             ),
             Diagnostic::Hydro(HydroDiagnostic::FillingSeedNotBelowDeadVolume {
-                hydro_id: 3,
+                hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                 legacy_format,
                 seed: 120.5,
                 min_storage_hm3: 100.0,
@@ -1123,38 +1135,63 @@ fn diagnostic_samples_match_golden() {
 
 #[test]
 fn payload_lines_match_golden() {
-    let families = [
-        ("thermal", BoundFamily::Thermal, "thermal_bounds", None),
-        ("hydro", BoundFamily::Hydro, "hydro_bounds", None),
-        ("line", BoundFamily::Line, "line_bounds", None),
-        ("pumping", BoundFamily::Pumping, "pumping_bounds", None),
-        ("contract", BoundFamily::Contract, "contract_bounds", None),
+    let by_id = |family| BoundSubject::ById { family, id: 3 };
+    let subjects = [
+        (
+            "thermal",
+            BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
+            "thermal_bounds",
+            None,
+        ),
+        (
+            "hydro",
+            BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
+            "hydro_bounds",
+            None,
+        ),
+        ("line", by_id(BoundFamily::Line), "line_bounds", None),
+        (
+            "pumping",
+            by_id(BoundFamily::Pumping),
+            "pumping_bounds",
+            None,
+        ),
+        (
+            "contract",
+            by_id(BoundFamily::Contract),
+            "contract_bounds",
+            None,
+        ),
         (
             "hydro-unit-group",
-            BoundFamily::HydroUnitGroup,
+            BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
             "hydro_unit_group_bounds",
             Some(2),
         ),
         (
             "generic-constraint",
-            BoundFamily::GenericConstraint,
+            by_id(BoundFamily::GenericConstraint),
             "generic_constraint_bounds",
             None,
         ),
-        ("bus", BoundFamily::Bus, "penalty_overrides_bus", None),
+        (
+            "bus",
+            BoundSubject::Named(EntityLabel::bus("SE", EntityId(3))),
+            "penalty_overrides_bus",
+            None,
+        ),
         (
             "non-controllable-source",
-            BoundFamily::NonControllableSource,
+            by_id(BoundFamily::NonControllableSource),
             "penalty_overrides_ncs",
             None,
         ),
     ];
-    let cases: Vec<(&str, Vec<String>)> = families
+    let cases: Vec<(&str, Vec<String>)> = subjects
         .into_iter()
-        .map(|(name, family, row_label, group_id)| {
+        .map(|(name, subject, row_label, group_id)| {
             let diagnostic = Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
-                family,
-                entity_id: 3,
+                subject,
                 group_id,
                 row_label,
                 stage_id: 2,
@@ -1183,6 +1220,177 @@ fn payload_lines_match_golden() {
     crate::golden::assert_golden(
         "unit/payload-lines.txt",
         &crate::golden::render_cases(&cases),
+    );
+}
+
+#[test]
+fn pt_br_bound_subjects_open_with_the_glossary_term() {
+    for (subject, opening) in [
+        (
+            BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
+            r#"UTE "ANGRA 1" (id=3)"#,
+        ),
+        (
+            BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
+            r#"UHE "FURNAS" (id=3)"#,
+        ),
+        (
+            BoundSubject::Named(EntityLabel::bus("SE", EntityId(3))),
+            r#"barramento "SE" (id=3)"#,
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Line,
+                id: 3,
+            },
+            "linha 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Pumping,
+                id: 3,
+            },
+            "usina elevatória 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Contract,
+                id: 3,
+            },
+            "contrato de energia 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::GenericConstraint,
+                id: 3,
+            },
+            "restrição genérica 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::NonControllableSource,
+                id: 3,
+            },
+            "fonte não despachável 3",
+        ),
+    ] {
+        let english = subject.to_string();
+        let text = PtBr.diagnostic(&Diagnostic::BlockBounds(
+            BlockBoundsDiagnostic::BlockIdOutOfRange {
+                subject,
+                group_id: None,
+                row_label: "bounds",
+                stage_id: 2,
+                block_id: 5,
+                block_count: 3,
+            },
+        ));
+        assert!(text.starts_with(&format!("{opening}:")), "{text}");
+        assert!(!text.starts_with(&english), "{text}");
+    }
+}
+
+#[test]
+fn pt_br_entity_labels_render_the_glossary_term_of_their_kind() {
+    for (label, rendered) in [
+        (
+            EntityLabel::hydro("FURNAS", EntityId(3)),
+            r#"UHE "FURNAS" (id=3)"#,
+        ),
+        (
+            EntityLabel::thermal("ANGRA 1", EntityId(4)),
+            r#"UTE "ANGRA 1" (id=4)"#,
+        ),
+        (
+            EntityLabel::bus("SE", EntityId(5)),
+            r#"barramento "SE" (id=5)"#,
+        ),
+        (
+            EntityLabel::new(EntityKind::Hydro, None, EntityId(6)),
+            "UHE (id=6)",
+        ),
+        (
+            EntityLabel::new(EntityKind::Thermal, None, EntityId(7)),
+            "UTE (id=7)",
+        ),
+        (
+            EntityLabel::new(EntityKind::Bus, None, EntityId(8)),
+            "barramento (id=8)",
+        ),
+    ] {
+        let diagnostic = PtBr.diagnostic(&Diagnostic::BlockBounds(
+            BlockBoundsDiagnostic::BlockIdOutOfRange {
+                subject: BoundSubject::Named(label.clone()),
+                group_id: None,
+                row_label: "bounds",
+                stage_id: 2,
+                block_id: 5,
+                block_count: 3,
+            },
+        ));
+        let located = locate(&EntityLocator::Labelled { label });
+        assert!(diagnostic.contains(rendered), "{diagnostic}");
+        assert_eq!(located, rendered);
+    }
+}
+
+#[test]
+fn pt_br_entry_not_before_exit_opens_with_the_rendered_locator() {
+    for (entity, opening) in [
+        (
+            EntityLocator::Labelled {
+                label: EntityLabel::thermal("ANGRA 1", EntityId(7)),
+            },
+            r#"UTE "ANGRA 1" (id=7)"#,
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "Line",
+                id: 2,
+            },
+            "linha 2",
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "PumpingStation",
+                id: 2,
+            },
+            "usina elevatória 2",
+        ),
+    ] {
+        let text = PtBr.diagnostic(&Diagnostic::Hydro(HydroDiagnostic::EntryNotBeforeExit {
+            entity,
+            entry_stage_id: 5,
+            exit_stage_id: 2,
+        }));
+        assert!(
+            text.starts_with(&format!(
+                "{opening}: entry_stage_id (5) >= exit_stage_id (2)"
+            )),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn pt_br_std_ratio_warning_renders_the_hydro_label_with_its_glossary_term() {
+    let args = [
+        (
+            "hydro",
+            WarningValue::Text(EntityLabel::hydro("FURNAS", EntityId(3)).to_string()),
+        ),
+        ("season_a", WarningValue::UInt(1)),
+        ("season_b", WarningValue::UInt(2)),
+        ("divergence", WarningValue::Float(2.5)),
+        ("user_ratio", WarningValue::Float(0.5)),
+        ("estimated_ratio", WarningValue::Float(1.25)),
+    ];
+    let text = PtBr
+        .library_warning("io.estimation.std_ratio_diverges", &args)
+        .expect("the code has a Portuguese text");
+    assert!(
+        text.starts_with(r#"UHE "FURNAS" (id=3) período sazonal 1->2"#),
+        "{text}"
     );
 }
 
@@ -1423,6 +1631,8 @@ const STOCK_FRAGMENTS: &[(&str, &str)] = &[
     ("io.estimation.std_ratio_diverges", "std ratio diverges"),
 ];
 
+const LABEL_WARNING_ARGS: &[(&str, &str)] = &[("io.estimation.std_ratio_diverges", "hydro")];
+
 fn library_warning_args(
     code: &str,
     arg_names: &[&'static str],
@@ -1432,7 +1642,14 @@ fn library_warning_args(
     } else {
         arg_names
             .iter()
-            .map(|name| (*name, WarningValue::UInt(1)))
+            .map(|name| {
+                let value = if LABEL_WARNING_ARGS.contains(&(code, *name)) {
+                    WarningValue::Text(EntityLabel::hydro("Furnas", EntityId(5)).to_string())
+                } else {
+                    WarningValue::UInt(1)
+                };
+                (*name, value)
+            })
             .collect()
     }
 }
@@ -1617,7 +1834,6 @@ fn locate(location: &EntityLocator) -> String {
 #[cfg(feature = "pt-br")]
 #[test]
 fn pt_br_entity_head_renders_the_entry_locator() {
-    let hydro = || named_sample(HydroDiagnostic::samples(), "StorageBoundsInverted");
     let mut ctx = ValidationContext::new();
     ctx.record_at(
         "system/hydros.json",
@@ -1625,21 +1841,12 @@ fn pt_br_entity_head_renders_the_entry_locator() {
             entity_type: "Hydro",
             id: 0,
         },
-        hydro(),
+        named_sample(HydroDiagnostic::samples(), "StorageBoundsInverted"),
     );
     ctx.record_at(
         "system/seasons.json",
         EntityLocator::Season { id: 2 },
         named_sample(SeasonDiagnostic::samples(), "SeasonDurationSpread"),
-    );
-    ctx.record_at(
-        "system/hydros.json",
-        EntityLocator::NamedEntity {
-            entity_type: "Hydro",
-            name: "Furnas".into(),
-            id: 3,
-        },
-        hydro(),
     );
     ctx.record_at(
         "stages.json",
@@ -1677,25 +1884,13 @@ fn pt_br_entity_head_renders_the_entry_locator() {
         lines[0]
     );
     assert!(lines[1].contains("(período sazonal 2)"), "{}", lines[1]);
-    assert!(lines[2].contains("(UHE Furnas (id=3))"), "{}", lines[2]);
-    assert!(lines[3].contains("(nó 4)"), "{}", lines[3]);
+    assert!(lines[2].contains("(nó 4)"), "{}", lines[2]);
     assert!(
-        lines[4].contains("(thermals[id=3].min_generation)"),
+        lines[3].contains("(thermals[id=3].min_generation)"),
         "{}",
-        lines[4]
+        lines[3]
     );
 
-    let recorded: Vec<Option<&str>> = entries.iter().map(|e| e.entity.as_deref()).collect();
-    assert_eq!(
-        recorded,
-        [
-            Some("Hydro 0"),
-            Some("Season 2"),
-            Some("Hydro Furnas (id=3)"),
-            Some("node 4"),
-            Some("thermals[id=3].min_generation"),
-        ]
-    );
     for entry in &entries {
         assert_eq!(
             En.entity(entry.locator(), entry.entity.as_deref()),
@@ -1710,26 +1905,19 @@ fn pt_br_entity_head_renders_the_entry_locator() {
     );
 }
 
+fn rust_sources(dir: &Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).expect("source directory must be readable") {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(std::fs::read_to_string(&path).unwrap());
+        }
+    }
+}
+
 #[test]
 fn pt_br_entity_type_table_maps_every_library_label() {
-    const SOURCES: [&str; 16] = [
-        include_str!("../../novomodelo-io/src/validation/dimensional.rs"),
-        include_str!("../../novomodelo-io/src/validation/mod.rs"),
-        include_str!("../../novomodelo-io/src/validation/referential.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/correlation.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/hydro.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/inflow_seeding.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/pumping.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/scenarios.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/season.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/sobol.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/stages.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/thermal.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/travel_time.rs"),
-        include_str!("../../novomodelo-core/src/system/validate.rs"),
-        include_str!("../../novomodelo-core/src/system/builder.rs"),
-        include_str!("../../novomodelo-core/src/system/mod.rs"),
-    ];
     const LABEL_FIELDS: [&str; 5] = [
         "entity_type: \"",
         "source_entity_type: \"",
@@ -1737,12 +1925,19 @@ fn pt_br_entity_type_table_maps_every_library_label() {
         "target_entity: \"",
         "entity: \"",
     ];
-    const PRECEDES_EXIT: &str = "check_entry_precedes_exit(";
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    for dir in [
+        "../novomodelo-io/src/validation",
+        "../novomodelo-core/src/system",
+    ] {
+        rust_sources(&manifest.join(dir), &mut sources);
+    }
     let mut labels = BTreeSet::new();
-    for source in SOURCES {
+    for source in &sources {
         let production = source
             .split_once("#[cfg(test)]")
-            .map_or(source, |(head, _)| head);
+            .map_or(source.as_str(), |(head, _)| head);
         for field in LABEL_FIELDS {
             for (at, _) in production.match_indices(field) {
                 let rest = &production[at + field.len()..];
@@ -1751,22 +1946,8 @@ fn pt_br_entity_type_table_maps_every_library_label() {
                 }
             }
         }
-        for (at, _) in production.match_indices(PRECEDES_EXIT) {
-            let mut arguments = production[at + PRECEDES_EXIT.len()..].split('"');
-            if arguments
-                .next()
-                .is_some_and(|before| before.trim().is_empty())
-            {
-                labels.extend(arguments.nth(2));
-            }
-        }
     }
-    let has_row = |label: &'static str| {
-        PtBr.core_validation_error(&ValidationError::DuplicateId {
-            entity_type: label,
-            id: EntityId(1),
-        }) != format!("id de {label} duplicado: 1")
-    };
+    let has_row = |label: &str| ENTITY_TYPES.iter().any(|(english, ..)| *english == label);
     for label in &labels {
         if label.starts_with(|c: char| c.is_ascii_uppercase()) {
             assert!(
@@ -1800,8 +1981,6 @@ const ENGLISH_TYPE_LABELS: &[&str] = &[
     "CorrelationGroup",
 ];
 
-const TYPE_LABEL_ALLOWED: &[(&str, &str, &str)] = &[];
-
 fn english_type_label_at(text: &str, label: &str) -> Option<usize> {
     text.match_indices(label).map(|(at, _)| at).find(|&at| {
         let before = text[..at].chars().next_back();
@@ -1811,10 +1990,20 @@ fn english_type_label_at(text: &str, label: &str) -> Option<usize> {
                 if label == "CorrelationGroup" {
                     rest.starts_with(|c: char| c == '\'' || c.is_ascii_alphabetic())
                 } else {
-                    rest.starts_with(|c: char| c.is_ascii_digit())
+                    rest.starts_with(|c: char| c.is_ascii_digit() || c == '"')
+                        || rest.starts_with("(id=")
                 }
             })
     })
+}
+
+fn entity_label_samples() -> Vec<EntityLabel> {
+    EntityKind::ALL
+        .into_iter()
+        .flat_map(|kind| {
+            [Some("Furnas"), None].map(|name| EntityLabel::new(kind, name, EntityId(5)))
+        })
+        .collect()
 }
 
 fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
@@ -1830,7 +2019,7 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
         (
             "UnitGroup",
             EntityLocator::UnitGroup {
-                hydro_id: 5,
+                hydro: EntityLabel::hydro("Furnas", EntityId(5)),
                 unit_group_id: 2,
             },
         ),
@@ -1869,14 +2058,6 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
             EntityLocator::DataRead {
                 constraint_id: None,
                 kind: DataReadKind::HydroAvailability,
-                id: 3,
-            },
-        ),
-        (
-            "NamedEntity",
-            EntityLocator::NamedEntity {
-                entity_type: "Hydro",
-                name: "Furnas".into(),
                 id: 3,
             },
         ),
@@ -1926,10 +2107,14 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
             },
         )
     });
+    let labelled = entity_label_samples()
+        .into_iter()
+        .map(|label| (format!("Labelled({label})"), label.into()));
     variants
         .into_iter()
         .map(|(name, locator)| (name.to_owned(), locator))
         .chain(typed)
+        .chain(labelled)
         .collect()
 }
 
@@ -1979,9 +2164,9 @@ fn extra_entity_and_warning_cases() -> Vec<Case> {
     let mut cases = registry_cases(
         vec![
             (
-                "UnitGroup hydro_id=5 unit_group_id=2",
+                "UnitGroup hydro=Furnas (id=5) unit_group_id=2",
                 EntityLocator::UnitGroup {
-                    hydro_id: 5,
+                    hydro: EntityLabel::hydro("Furnas", EntityId(5)),
                     unit_group_id: 2,
                 },
             ),
@@ -2023,11 +2208,9 @@ fn extra_entity_and_warning_cases() -> Vec<Case> {
                 },
             ),
             (
-                "NamedEntity entity_type=Hydro name=Furnas id=3",
-                EntityLocator::NamedEntity {
-                    entity_type: "Hydro",
-                    name: "Furnas".into(),
-                    id: 3,
+                "Labelled label=Furnas (id=3)",
+                EntityLocator::Labelled {
+                    label: EntityLabel::hydro("Furnas", EntityId(3)),
                 },
             ),
             (
@@ -2136,10 +2319,11 @@ fn extra_entity_and_warning_cases() -> Vec<Case> {
             ),
             (
                 "core_validation_error.InvalidReference source_entity_type=Line source_id=1 \
-                 field_name=source_bus_id referenced_id=9 expected_type=Bus",
+                 source_name=None field_name=source_bus_id referenced_id=9 expected_type=Bus",
                 ValidationError::InvalidReference {
                     source_entity_type: "Line",
                     source_id: EntityId(1),
+                    source_name: None,
                     field_name: "source_bus_id",
                     referenced_id: EntityId(9),
                     expected_type: "Bus",
@@ -2576,7 +2760,7 @@ fn extra_run_payload_cases() -> Vec<Case> {
     let invalid_coefficient = |coefficient| {
         ValidationReason::ProductionModel(ProductionModelReason::FphaFitting(
             FphaFittingError::InvalidCoefficient {
-                hydro_name: "Furnas".to_owned(),
+                hydro: EntityLabel::hydro("Furnas", EntityId(3)),
                 plane_index: 2,
                 coefficient,
                 value: -0.01,
@@ -2852,7 +3036,7 @@ fn assert_registry_special_cases() {
         );
         assert_eq!(pt.len(), en.len());
         assert!(pt[0].ends_with(&format!("{spelling})")), "{}", pt[0]);
-        assert!(pt[1].starts_with("  UHE 4 "), "{}", pt[1]);
+        assert!(pt[1].starts_with("  UHE \"Furnas\" (id=4) "), "{}", pt[1]);
         assert_eq!(pt[2], "... e mais 2");
     }
 }
@@ -2929,6 +3113,18 @@ fn pt_br_renders_no_english_type_label() {
             .into_iter()
             .map(|(name, locator)| (name, locate(&locator))),
     );
+    texts.extend(entity_label_samples().into_iter().map(|label| {
+        let name = format!("BlockBounds {label}");
+        let diagnostic = Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
+            subject: BoundSubject::Named(label),
+            group_id: None,
+            row_label: "bounds",
+            stage_id: 2,
+            block_id: 5,
+            block_count: 3,
+        });
+        (name, PtBr.diagnostic(&diagnostic))
+    }));
     let exported = [
         novomodelo_sddp::WARNING_CODES,
         novomodelo_stochastic::WARNING_CODES,
@@ -2958,15 +3154,17 @@ fn pt_br_renders_no_english_type_label() {
         PtBr.policy_load_error(e)
     }));
 
+    for kind in EntityKind::ALL {
+        assert!(
+            ENGLISH_TYPE_LABELS.contains(&kind.word()),
+            "{} is not swept as an English type label",
+            kind.word()
+        );
+    }
     let mut failures = Vec::new();
     for (name, text) in &texts {
         for label in ENGLISH_TYPE_LABELS {
-            let allowed = TYPE_LABEL_ALLOWED
-                .iter()
-                .any(|(allowed_name, allowed_label, _)| {
-                    allowed_name == name && allowed_label == label
-                });
-            if !allowed && english_type_label_at(text, label).is_some() {
+            if english_type_label_at(text, label).is_some() {
                 failures.push(format!("{name}: {label} in {text}"));
             }
         }
@@ -3326,7 +3524,7 @@ fn pt_br_payload_counts_inflect_their_nouns() {
         let path = PathBuf::from("boundary");
         load(PolicyLoadReason::ParOrderCountMismatch {
             path,
-            hydro: 7,
+            hydro: EntityLabel::hydro("Furnas", EntityId(7)),
             study,
             source,
         })
@@ -3465,6 +3663,7 @@ fn core_validation_error_samples() -> Vec<(&'static str, ValidationError)> {
             ValidationError::InvalidReference {
                 source_entity_type: "Hydro",
                 source_id: EntityId(3),
+                source_name: Some("LAJES".to_owned()),
                 field_name: "bus_id",
                 referenced_id: EntityId(99),
                 expected_type: "Bus",
@@ -3487,6 +3686,7 @@ fn core_validation_error_samples() -> Vec<(&'static str, ValidationError)> {
             "InvalidFillingConfig",
             ValidationError::InvalidFillingConfig {
                 hydro_id: EntityId(4),
+                hydro_name: "FURNAS".to_owned(),
                 reason: "entry_stage_id is required".to_owned(),
             },
         ),
@@ -3494,6 +3694,7 @@ fn core_validation_error_samples() -> Vec<(&'static str, ValidationError)> {
             "MissingUnitGroups",
             ValidationError::MissingUnitGroups {
                 hydro_id: EntityId(7),
+                hydro_name: "ITAIPU".to_owned(),
             },
         ),
         (
@@ -3513,7 +3714,7 @@ fn core_validation_error_sample(name: &str) -> ValidationError {
 #[test]
 fn hand_written_registries_cover_every_variant() {
     assert_samples_cover(
-        include_str!("../../novomodelo-io/src/validation/referential.rs"),
+        include_str!("../../novomodelo-io/src/validation/locator.rs"),
         "EntityLocator",
         &entity_locator_samples(),
     );
@@ -3574,15 +3775,15 @@ fn pt_br_core_validation_errors_keep_identifiers_verbatim() {
     let verbatim: [(&str, &[&str]); 6] = [
         (
             "InvalidReference",
-            &["UHE 3", "'bus_id'", "barramento com id 99"],
+            &[r#"UHE "LAJES" (id=3)"#, "'bus_id'", "barramento com id 99"],
         ),
         ("DuplicateId", &["UTE", ": 5"]),
         ("CascadeCycle", &["[1, 2, 3]"]),
         (
             "InvalidFillingConfig",
-            &["UHE 4", "entry_stage_id is required"],
+            &["UHE \"FURNAS\" (id=4)", "entry_stage_id is required"],
         ),
-        ("MissingUnitGroups", &["UHE 7"]),
+        ("MissingUnitGroups", &["UHE \"ITAIPU\" (id=7)"]),
         (
             "UnsortedModelTable",
             &["inflow_models", "(id, stage_id)", "2"],
@@ -3843,6 +4044,20 @@ fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
                 iteration: 2,
                 source: OutputError::serialization("stage_cuts", "buffer too large"),
             },
+        ),
+        (
+            "SddpError::ForwardPassExport::ReceiverClosed",
+            SddpError::ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+                iteration: 2,
+                forward_pass: 5,
+            }),
+        ),
+        (
+            "SddpError::ForwardPassExport::WriteFailed",
+            SddpError::ForwardPassExport(ForwardPassExportError::WriteFailed {
+                iteration: 2,
+                source: OutputError::serialization("forward_pass_paths", "buffer too large"),
+            }),
         ),
     ]
 }

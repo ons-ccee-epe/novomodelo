@@ -221,17 +221,12 @@ fn golden_run_missing_case() {
 }
 
 fn assert_stream_goldens<A: AsRef<std::ffi::OsStr>>(
-    color_never: bool,
     args: &[A],
     env: &[(&str, &str)],
     expected_exit: i32,
     name: &str,
 ) {
-    let mut command = common::novomodelo_scrubbed();
-    if color_never {
-        command.args(["--color", "never"]);
-    }
-    let output = command
+    let output = common::novomodelo_scrubbed()
         .args(args)
         .envs(env.iter().copied())
         .output()
@@ -243,396 +238,61 @@ fn assert_stream_goldens<A: AsRef<std::ffi::OsStr>>(
     assert_golden(&format!("e2e/{name}.stderr"), &stderr);
 }
 
-#[test]
-fn golden_clap_threads_zero() {
-    assert_stream_goldens(
-        true,
-        &[
-            "run",
-            "--threads",
-            "0",
-            "/nonexistent/novomodelo-golden-case",
-        ],
-        &[],
-        2,
-        "clap-threads-zero",
-    );
+macro_rules! stream_golden_tests {
+    ($($name:ident: $args:expr, $env:expr => $exit:literal, $golden:literal;)+) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_stream_goldens::<&str>(&$args, &$env, $exit, $golden);
+            }
+        )+
+    };
 }
 
-#[test]
-fn golden_clap_threads_not_a_number() {
-    assert_stream_goldens(
-        true,
-        &[
-            "run",
-            "--threads",
-            "abc",
-            "/nonexistent/novomodelo-golden-case",
-        ],
-        &[],
-        2,
-        "clap-threads-not-a-number",
-    );
-}
-
-#[test]
-fn golden_clap_threads_empty() {
-    assert_stream_goldens(
-        true,
-        &[
-            "run",
-            "--threads",
-            "",
-            "/nonexistent/novomodelo-golden-case",
-        ],
-        &[],
-        2,
-        "clap-threads-empty",
-    );
-}
-
-#[test]
-fn golden_clap_threads_too_large() {
-    assert_stream_goldens(
-        true,
-        &[
-            "run",
-            "--threads",
-            "99999999999999999999",
-            "/nonexistent/novomodelo-golden-case",
-        ],
-        &[],
-        2,
-        "clap-threads-too-large",
-    );
-}
-
-#[test]
-fn golden_clap_threads_above_max() {
-    assert_stream_goldens(
-        true,
-        &[
-            "run",
-            "--threads",
-            "4294967296",
-            "/nonexistent/novomodelo-golden-case",
-        ],
-        &[],
-        2,
-        "clap-threads-above-max",
-    );
-}
-
-#[test]
-fn golden_clap_threads_negative() {
-    assert_stream_goldens(
-        true,
-        &["run", "--threads=-5", "/nonexistent/novomodelo-golden-case"],
-        &[],
-        2,
-        "clap-threads-negative",
-    );
-}
-
-#[test]
-fn golden_clap_threads_too_small() {
-    assert_stream_goldens(
-        true,
-        &[
-            "run",
-            "--threads=-99999999999999999999",
-            "/nonexistent/novomodelo-golden-case",
-        ],
-        &[],
-        2,
-        "clap-threads-too-small",
-    );
-}
-
-fn assert_help_golden(args: &[&str], name: &str) {
-    assert_stream_goldens(true, args, &[], 0, name);
-}
-
-#[test]
-fn golden_help() {
-    assert_help_golden(&["--help"], "help");
-}
-
-#[test]
-fn golden_help_init() {
-    assert_help_golden(&["init", "--help"], "help-init");
-}
-
-#[test]
-fn golden_help_run() {
-    assert_help_golden(&["run", "--help"], "help-run");
-}
-
-#[test]
-fn golden_help_validate() {
-    assert_help_golden(&["validate", "--help"], "help-validate");
-}
-
-#[test]
-fn golden_help_schema() {
-    assert_help_golden(&["schema", "--help"], "help-schema");
-}
-
-#[test]
-fn golden_help_schema_export() {
-    assert_help_golden(&["schema", "export", "--help"], "help-schema-export");
-}
-
-#[test]
-fn golden_help_version() {
-    assert_help_golden(&["version", "--help"], "help-version");
-}
-
-#[test]
-fn golden_help_short() {
-    assert_help_golden(&["-h"], "help-short");
-}
-
-#[test]
-fn golden_help_init_short() {
-    assert_help_golden(&["init", "-h"], "help-init-short");
-}
-
-#[test]
-fn golden_help_run_short() {
-    assert_help_golden(&["run", "-h"], "help-run-short");
-}
-
-#[test]
-fn golden_help_validate_short() {
-    assert_help_golden(&["validate", "-h"], "help-validate-short");
-}
-
-#[test]
-fn golden_help_schema_short() {
-    assert_help_golden(&["schema", "-h"], "help-schema-short");
-}
-
-#[test]
-fn golden_help_schema_export_short() {
-    assert_help_golden(&["schema", "export", "-h"], "help-schema-export-short");
-}
-
-#[test]
-fn golden_help_version_short() {
-    assert_help_golden(&["version", "-h"], "help-version-short");
-}
-
-#[test]
-fn golden_help_subcommand() {
-    assert_help_golden(&["help"], "help-subcommand");
-}
-
-#[test]
-fn golden_help_help() {
-    assert_help_golden(&["help", "help"], "help-help");
-}
-
-#[test]
-fn golden_help_no_args() {
-    assert_stream_goldens::<&str>(false, &[], &[], 2, "no-args");
-}
-
-#[test]
-fn golden_help_color() {
-    assert_stream_goldens(
-        false,
-        &["--help"],
-        &[("CLICOLOR_FORCE", "1")],
-        0,
-        "help-color",
-    );
-}
-
-#[test]
-fn golden_clap_threads_zero_color() {
-    assert_stream_goldens(
-        false,
-        &["run", "--threads", "0", "x"],
-        &[("CLICOLOR_FORCE", "1")],
-        2,
-        "clap-threads-zero-color",
-    );
-}
-
-#[test]
-fn golden_clap_color_invalid() {
-    assert_stream_goldens(
-        false,
-        &["--color", "bogus", "validate", "x"],
-        &[],
-        2,
-        "clap-color-invalid",
-    );
-}
-
-#[test]
-fn golden_clap_color_similar() {
-    assert_stream_goldens(
-        false,
-        &["--color", "alwys", "validate", "x"],
-        &[],
-        2,
-        "clap-color-similar",
-    );
-}
-
-#[test]
-fn golden_clap_missing_value() {
-    assert_stream_goldens(
-        false,
-        &["run", "x", "--output"],
-        &[],
-        2,
-        "clap-missing-value",
-    );
-}
-
-#[test]
-fn golden_clap_unknown_argument() {
-    assert_stream_goldens(
-        false,
-        &["run", "--bogus", "x"],
-        &[],
-        2,
-        "clap-unknown-argument",
-    );
-}
-
-#[test]
-fn golden_clap_unknown_argument_similar() {
-    assert_stream_goldens(
-        false,
-        &["run", "--outpt", "d", "x"],
-        &[],
-        2,
-        "clap-unknown-argument-similar",
-    );
-}
-
-#[test]
-fn golden_clap_unknown_argument_subcommand_tip() {
-    assert_stream_goldens(
-        false,
-        &["--comm-backend", "x", "run", "a"],
-        &[],
-        2,
-        "clap-unknown-argument-subcommand-tip",
-    );
-}
-
-#[test]
-fn golden_clap_unexpected_positional() {
-    assert_stream_goldens(
-        false,
-        &["validate", "a", "b"],
-        &[],
-        2,
-        "clap-unexpected-positional",
-    );
-}
-
-#[test]
-fn golden_clap_unknown_subcommand() {
-    assert_stream_goldens(false, &["bogus"], &[], 2, "clap-unknown-subcommand");
-}
-
-#[test]
-fn golden_clap_unknown_subcommand_similar() {
-    assert_stream_goldens(
-        false,
-        &["valdate", "x"],
-        &[],
-        2,
-        "clap-unknown-subcommand-similar",
-    );
-}
-
-#[test]
-fn golden_clap_missing_required() {
-    assert_stream_goldens(false, &["init"], &[], 2, "clap-missing-required");
-}
-
-#[test]
-fn golden_clap_argument_conflict() {
-    assert_stream_goldens(
-        false,
-        &["init", "--list", "--template", "a"],
-        &[],
-        2,
-        "clap-argument-conflict",
-    );
-}
-
-#[test]
-fn golden_clap_argument_repeated() {
-    assert_stream_goldens(
-        false,
-        &["--color", "never", "--color", "always", "version"],
-        &[],
-        2,
-        "clap-argument-repeated",
-    );
-}
-
-#[test]
-fn golden_clap_unknown_argument_double_dash() {
-    assert_stream_goldens(
-        false,
-        &["--", "run", "x"],
-        &[],
-        2,
-        "clap-unknown-argument-double-dash",
-    );
-}
-
-#[test]
-fn golden_clap_missing_subcommand() {
-    assert_stream_goldens(
-        false,
-        &["--color", "never"],
-        &[],
-        2,
-        "clap-missing-subcommand",
-    );
-}
-
-#[test]
-fn golden_clap_missing_subcommand_schema() {
-    assert_stream_goldens(
-        false,
-        &["schema", "--color", "never"],
-        &[],
-        2,
-        "clap-missing-subcommand-schema",
-    );
-}
-
-#[test]
-fn golden_clap_too_many_values() {
-    assert_stream_goldens(
-        false,
-        &["run", "--quiet=yes", "x"],
-        &[],
-        2,
-        "clap-too-many-values",
-    );
-}
-
-#[test]
-fn golden_clap_argument_conflicts() {
-    assert_stream_goldens(
-        false,
-        &["init", "--list", "--template", "a", "x"],
-        &[],
-        2,
-        "clap-argument-conflicts",
-    );
+stream_golden_tests! {
+    golden_clap_threads_zero: ["--color", "never", "run", "--threads", "0", "/nonexistent/novomodelo-golden-case"], [] => 2, "clap-threads-zero";
+    golden_clap_threads_not_a_number: ["--color", "never", "run", "--threads", "abc", "/nonexistent/novomodelo-golden-case"], [] => 2, "clap-threads-not-a-number";
+    golden_clap_threads_empty: ["--color", "never", "run", "--threads", "", "/nonexistent/novomodelo-golden-case"], [] => 2, "clap-threads-empty";
+    golden_clap_threads_too_large: ["--color", "never", "run", "--threads", "99999999999999999999", "/nonexistent/novomodelo-golden-case"], [] => 2, "clap-threads-too-large";
+    golden_clap_threads_above_max: ["--color", "never", "run", "--threads", "4294967296", "/nonexistent/novomodelo-golden-case"], [] => 2, "clap-threads-above-max";
+    golden_clap_threads_negative: ["--color", "never", "run", "--threads=-5", "/nonexistent/novomodelo-golden-case"], [] => 2, "clap-threads-negative";
+    golden_clap_threads_too_small: ["--color", "never", "run", "--threads=-99999999999999999999", "/nonexistent/novomodelo-golden-case"], [] => 2, "clap-threads-too-small";
+    golden_help: ["--color", "never", "--help"], [] => 0, "help";
+    golden_help_init: ["--color", "never", "init", "--help"], [] => 0, "help-init";
+    golden_help_run: ["--color", "never", "run", "--help"], [] => 0, "help-run";
+    golden_help_validate: ["--color", "never", "validate", "--help"], [] => 0, "help-validate";
+    golden_help_schema: ["--color", "never", "schema", "--help"], [] => 0, "help-schema";
+    golden_help_schema_export: ["--color", "never", "schema", "export", "--help"], [] => 0, "help-schema-export";
+    golden_help_version: ["--color", "never", "version", "--help"], [] => 0, "help-version";
+    golden_help_short: ["--color", "never", "-h"], [] => 0, "help-short";
+    golden_help_init_short: ["--color", "never", "init", "-h"], [] => 0, "help-init-short";
+    golden_help_run_short: ["--color", "never", "run", "-h"], [] => 0, "help-run-short";
+    golden_help_validate_short: ["--color", "never", "validate", "-h"], [] => 0, "help-validate-short";
+    golden_help_schema_short: ["--color", "never", "schema", "-h"], [] => 0, "help-schema-short";
+    golden_help_schema_export_short: ["--color", "never", "schema", "export", "-h"], [] => 0, "help-schema-export-short";
+    golden_help_version_short: ["--color", "never", "version", "-h"], [] => 0, "help-version-short";
+    golden_help_subcommand: ["--color", "never", "help"], [] => 0, "help-subcommand";
+    golden_help_help: ["--color", "never", "help", "help"], [] => 0, "help-help";
+    golden_help_no_args: [], [] => 2, "no-args";
+    golden_help_color: ["--help"], [("CLICOLOR_FORCE", "1")] => 0, "help-color";
+    golden_clap_threads_zero_color: ["run", "--threads", "0", "x"], [("CLICOLOR_FORCE", "1")] => 2, "clap-threads-zero-color";
+    golden_clap_color_invalid: ["--color", "bogus", "validate", "x"], [] => 2, "clap-color-invalid";
+    golden_clap_color_similar: ["--color", "alwys", "validate", "x"], [] => 2, "clap-color-similar";
+    golden_clap_missing_value: ["run", "x", "--output"], [] => 2, "clap-missing-value";
+    golden_clap_unknown_argument: ["run", "--bogus", "x"], [] => 2, "clap-unknown-argument";
+    golden_clap_unknown_argument_similar: ["run", "--outpt", "d", "x"], [] => 2, "clap-unknown-argument-similar";
+    golden_clap_unknown_argument_subcommand_tip: ["--comm-backend", "x", "run", "a"], [] => 2, "clap-unknown-argument-subcommand-tip";
+    golden_clap_unexpected_positional: ["validate", "a", "b"], [] => 2, "clap-unexpected-positional";
+    golden_clap_unknown_subcommand: ["bogus"], [] => 2, "clap-unknown-subcommand";
+    golden_clap_unknown_subcommand_similar: ["valdate", "x"], [] => 2, "clap-unknown-subcommand-similar";
+    golden_clap_missing_required: ["init"], [] => 2, "clap-missing-required";
+    golden_clap_argument_conflict: ["init", "--list", "--template", "a"], [] => 2, "clap-argument-conflict";
+    golden_clap_argument_repeated: ["--color", "never", "--color", "always", "version"], [] => 2, "clap-argument-repeated";
+    golden_clap_unknown_argument_double_dash: ["--", "run", "x"], [] => 2, "clap-unknown-argument-double-dash";
+    golden_clap_missing_subcommand: ["--color", "never"], [] => 2, "clap-missing-subcommand";
+    golden_clap_missing_subcommand_schema: ["schema", "--color", "never"], [] => 2, "clap-missing-subcommand-schema";
+    golden_clap_too_many_values: ["run", "--quiet=yes", "x"], [] => 2, "clap-too-many-values";
+    golden_clap_argument_conflicts: ["init", "--list", "--template", "a", "x"], [] => 2, "clap-argument-conflicts";
 }
 
 #[cfg(unix)]
@@ -642,7 +302,6 @@ fn golden_clap_invalid_utf8() {
     use std::os::unix::ffi::OsStrExt;
 
     assert_stream_goldens(
-        false,
         &[
             OsStr::new("init"),
             OsStr::new("x"),

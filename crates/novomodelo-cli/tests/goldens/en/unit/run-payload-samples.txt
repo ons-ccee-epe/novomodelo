@@ -4,7 +4,7 @@ Internal = internal invariant violated
 # case: validation-reason.Setup
 NoStudyStages = system has no study stages
 ViolationToleranceBelowSolverTolerance = training.cut_selection.selection.violation_tolerance (0.000000001) is a relative factor and must be at least the primal feasibility tolerance of the backward solver profile (0.000001); raise it, or omit it to use each phase's solver tolerance
-AnticipatedLeadTimeFanOut = anticipated thermal 7: LeadTime fan-out (a coarse decision stage anchoring several delivery stages) — per-delivery-stage fan-out simulation output is not yet supported
+AnticipatedLeadTimeFanOut = anticipated Thermal "Angra 1" (id=7): LeadTime fan-out (a coarse decision stage anchoring several delivery stages) — per-delivery-stage fan-out simulation output is not yet supported
 ExternalLibraryWidthMismatch = external inflow library width mismatch: n_entities() = 3 but the noise_entity_order block width is 4
 GapUnderRiskAversion = gap stopping rule is inadmissible under the effective non-expectation risk measure at stage 2 (CVaR { alpha: 0.5, lambda: 1.0 }) with sampled forward selection; enumerated forwards admit a gap rule under a uniform risk measure
 GapUnderNonuniformRisk = gap stopping rule under enumerated forwards requires a uniform risk measure across all stages; stage 2 (CVaR { alpha: 0.5, lambda: 1.0 }) differs from stage 0 (Expectation). The risk-adjusted upper bound applies one static CVaR measure to the enumerated path costs, undefined when stages differ
@@ -22,28 +22,28 @@ InSampleClassUnderExternalNodes = node 4 (stage 2) pins an external scenario col
 WithinNodeOpeningsUnderEnumeration = enumerated scenario selection requires a singleton within-node opening set at every node, but node id 4 (stage 2) carries 3 openings; within-node weighted opening enumeration is not yet wired — declare the branching structurally (one realization per node) or use sampled selection
 RecombiningGraphUnderEnumeration = enumerated scenario selection requires a single-predecessor (tree) policy graph, but node id 4 (stage 2) is reached from 2 predecessor nodes (a recombination join); per-prefix state reconstruction for a multi-parent node is not yet wired — use sampled selection, which handles recombination, or declare a non-recombining graph (sibling requirement: a singleton within-node opening set at every node)
 EnergyConversion::DimensionMismatch = energy-conversion dimension mismatch: expected 3 hydros, got 2 hydros
-EnergyConversion::InvalidStorageRange = hydro EntityId(5) has invalid storage range: max_storage_hm3=50 < min_storage_hm3=100
-EnergyConversion::NegativeMaxTurbined = hydro EntityId(5) has negative max_turbined_m3s=-1.5
-EnergyConversion::NonPositiveEquivalentHead = hydro EntityId(5) has non-positive equivalent head h_eq=-2.5
-EnergyConversion::NonPositiveMeanEquivalentHead = hydro EntityId(5) has non-positive useful-range mean equivalent head h_mean=-2.5; fix its geometry/tailrace or supply integrated_equivalent_productivity_mw_per_m3s in system/hydro_energy_productivity.parquet
-EnergyConversion::ForebayTableInvalid = hydro EntityId(5) forebay table construction failed: volumes must be strictly increasing
+EnergyConversion::InvalidStorageRange = Hydro "Furnas" (id=5) has invalid storage range: max_storage_hm3=50 < min_storage_hm3=100
+EnergyConversion::NegativeMaxTurbined = Hydro "Furnas" (id=5) has negative max_turbined_m3s=-1.5
+EnergyConversion::NonPositiveEquivalentHead = Hydro "Furnas" (id=5) has non-positive equivalent head h_eq=-2.5
+EnergyConversion::NonPositiveMeanEquivalentHead = Hydro "Furnas" (id=5) has non-positive useful-range mean equivalent head h_mean=-2.5; fix its geometry/tailrace or supply integrated_equivalent_productivity_mw_per_m3s in system/hydro_energy_productivity.parquet
+EnergyConversion::ForebayTableInvalid = forebay table construction failed: volumes must be strictly increasing
 EnergyConversion::CascadeIndexMismatch = cascade topological order length 2 does not match hydros slice length 3
-EnergyConversion::DanglingDownstream = cascade has dangling downstream reference: hydro EntityId(5) points to EntityId(9) which is not in the hydros slice
-EnergyConversion::FphaMissingEquivalentProductivity = FPHA hydro 'Furnas' (EntityId(5)) cannot derive ρ_eq for stage 2: no VHA geometry + ρ_esp pair is present and no override entry exists. Remediation: (1) supply VHA geometry rows and specific_productivity (ρ_esp) for this hydro, (2) add an entry in system/hydro_energy_productivity.parquet, or (3) change the hydro's generation_model away from FPHA.
+EnergyConversion::DanglingDownstream = cascade has dangling downstream reference: hydro id 5 points to hydro id 9 which is not in the hydros slice
+EnergyConversion::FphaMissingEquivalentProductivity = FPHA Hydro "Furnas" (id=5) cannot derive ρ_eq for stage 2: no VHA geometry + ρ_esp pair is present and no override entry exists. Remediation: (1) supply VHA geometry rows and specific_productivity (ρ_esp) for this hydro, (2) add an entry in system/hydro_energy_productivity.parquet, or (3) change the generation_model of the hydro away from FPHA.
 ResolvedParameters::PerStageLengthMismatch = parameter 'cost_ramp': PerStage vector has 3 values but n_stages = 4
 ResolvedParameters::MissingSeason = parameter 'seasonal_cost': no seasonal value for season_id=5 (needed by stage 2)
-ResolvedParameters::UnknownHydro = parameter 'rho_eq': computed variant references unknown hydro_id=EntityId(9)
-ResolvedParameters::MissingSpecificProductivity = parameter 'rho_esp': no specific productivity (`ρ_esp`) available for hydro_id=EntityId(5)
+ResolvedParameters::UnknownHydro = parameter 'rho_eq': computed variant references unknown hydro_id=9
+ResolvedParameters::MissingSpecificProductivity = parameter 'rho_esp': no specific productivity (`ρ_esp`) available for Hydro "Furnas" (id=5)
 ResolvedParameters::PerStageBlockCoverage = parameter 'block_cost': PerStageBlock cell (stage=1, block=2) is not covered by any triple
 ResolvedParameters::UnknownExpressionLeaf = parameter 'ratio': expression reads undeclared parameter id=EntityId(12)
 ResolvedParameters::NonFiniteExpression = parameter 'ratio': expression resolves to the non-finite value inf at stage 3, block 0
 ResolvedParameters::ExpressionCycle = expression parameters form or depend on a reference cycle: 'a', 'b'
-GenericCoefficients::Availability::NoUnitGroups = hydro 7 has no unit group, so its availability at stage 3 has no capacity to sum
-GenericCoefficients::Availability::NonFinite = hydro 7 has the non-finite availability inf at stage 3, block 1
-GenericCoefficients::AvailabilityBlockOutOfRange = the capacity of hydro 7 reads block 2, which stage 4 does not have
+GenericCoefficients::Availability::NoUnitGroups = Hydro "Furnas" (id=7) has no unit group, so its availability at stage 3 has no capacity to sum
+GenericCoefficients::Availability::NonFinite = Hydro "Furnas" (id=7) has the non-finite availability inf at stage 3, block 1
+GenericCoefficients::AvailabilityBlockOutOfRange = the capacity of Hydro "Furnas" (id=7) reads block 2, which stage 4 does not have
 GenericCoefficients::UnresolvedParameter = generic constraint 500 'ramp' references scalar parameter id=12 not present in the resolved parameter table
 GenericCoefficients::ScenarioCoefficient = generic constraint 500 'ramp': the coefficient of hydro_storage(5) reads scenario data, which a row of fixed structure cannot hold
-GenericCoefficients::UnknownLoadBus = generic constraint 500 'ramp' reads the load of bus 3, which has no load
+GenericCoefficients::UnknownLoadBus = generic constraint 500 'ramp' reads the load of Bus "Sul" (id=3), which has no load
 GenericCoefficients::LoadBlockOutOfRange = generic constraint 500 'ramp' reads the load at block 2, which stage 4 does not have
 GenericCoefficients::NonFinite = generic constraint 500 'ramp': the lower bound resolves to the non-finite value inf at stage 4, block 1
 GenericCoefficients::SelectorOrder = scenario selector 8 reads selector 9, which is not below it: a solve sets the selectors in ascending id order
@@ -65,44 +65,44 @@ EnumeratedScenarioCountOverflow = enumerated scenario count exceeds u64: the pol
 TooFewStages = HorizonMode::Finite requires at least 2 stages, got 1
 
 # case: validation-reason.ProductionModel
-ComputedStageUncovered = hydro Furnas (id=3) has source: "computed" but no FphaColumnLayout covers stage 5 in hydro_production_models.json
-ComputedPrerequisiteMissing = hydro Furnas (id=3) has source: "computed" but is missing geometry data. Computed FPHA fitting requires tailrace, hydraulic_losses, efficiency, and geometry data.
-FphaWithoutConfigEntry = hydro Furnas (id=3) has generation_model: "fpha" in hydros.json but no entry in hydro_production_models.json. Add an entry with source: "precomputed" to specify the hyperplane source.
-NoHyperplaneRowsForStage = hydro Furnas (id=3) is configured as FPHA but has no hyperplane rows in fpha_hyperplanes.parquet for stage 5 (and no global all-stage rows).
-NoPositiveTurbinedCoefficient = hydro Furnas (id=3) stage 5: no hyperplane has gamma_q > 0, so generation would not depend on turbined flow
-TurbinedCoefficientNegative = hydro Furnas (id=3) plane 2 stage 5: gamma_q must be >= 0 (more turbined flow must not decrease generation), got gamma_q = -0.25
-CorrectionFactorOutOfRange = hydro Furnas (id=3) plane 2 stage 5: kappa must be in (0, 1] (correction factor range), got kappa = 1.5
+ComputedStageUncovered = Hydro "Furnas" (id=3) has source: "computed" but no FphaColumnLayout covers stage 5 in hydro_production_models.json
+ComputedPrerequisiteMissing = Hydro "Furnas" (id=3) has source: "computed" but is missing geometry data. Computed FPHA fitting requires tailrace, hydraulic_losses, efficiency, and geometry data.
+FphaWithoutConfigEntry = Hydro "Furnas" (id=3) has generation_model: "fpha" in hydros.json but no entry in hydro_production_models.json. Add an entry with source: "precomputed" to specify the hyperplane source.
+NoHyperplaneRowsForStage = Hydro "Furnas" (id=3) is configured as FPHA but has no hyperplane rows in fpha_hyperplanes.parquet for stage 5 (and no global all-stage rows).
+NoPositiveTurbinedCoefficient = Hydro "Furnas" (id=3) stage 5: no hyperplane has gamma_q > 0, so generation would not depend on turbined flow
+TurbinedCoefficientNegative = Hydro "Furnas" (id=3) plane 2 stage 5: gamma_q must be >= 0 (more turbined flow must not decrease generation), got gamma_q = -0.25
+CorrectionFactorOutOfRange = Hydro "Furnas" (id=3) plane 2 stage 5: kappa must be in (0, 1] (correction factor range), got kappa = 1.5
 ProductivityOverride = schema error in <hydro_energy_productivity>, field hydro_energy_productivity.duplicate_entry: duplicate (hydro_id=3, stage_id=NULL) key
-FphaFitting::InsufficientPoints = hydro 'Furnas': VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)
-DownstreamForebayUnreadable::InsufficientPoints = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)
-FphaFitting::NonMonotonicVolume = hydro 'Furnas': volume is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100
-DownstreamForebayUnreadable::NonMonotonicVolume = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': volume is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100
-FphaFitting::NonMonotonicHeight = hydro 'Furnas': height decreases at index 2: h[2]=399 < h[1]=400
-DownstreamForebayUnreadable::NonMonotonicHeight = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': height decreases at index 2: h[2]=399 < h[1]=400
-FphaFitting::EmptyFittingWindow = hydro 'Furnas': fitting window is empty after resolution: v_min=100 >= v_max=50
-DownstreamForebayUnreadable::EmptyFittingWindow = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': fitting window is empty after resolution: v_min=100 >= v_max=50
-FphaFitting::UncoveredFittingWindow = hydro 'Furnas': the fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to cover it
-DownstreamForebayUnreadable::UncoveredFittingWindow = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': the fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to cover it
-FphaFitting::InsufficientDiscretization = hydro 'Furnas': discretization count for 'volume' is 1, which is below the minimum required
-DownstreamForebayUnreadable::InsufficientDiscretization = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': discretization count for 'volume' is 1, which is below the minimum required
-FphaFitting::NonPositiveAlpha = hydro 'Furnas': least-squares alpha_FPHA -0.5 is not strictly positive; alpha_FPHA must be > 0
-DownstreamForebayUnreadable::NonPositiveAlpha = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': least-squares alpha_FPHA -0.5 is not strictly positive; alpha_FPHA must be > 0
-FphaFitting::NoHyperplanesProduced = hydro 'Furnas': fitting pipeline produced zero valid hyperplanes; check that net head is positive over the fitting grid
-DownstreamForebayUnreadable::NoHyperplanesProduced = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': fitting pipeline produced zero valid hyperplanes; check that net head is positive over the fitting grid
-FphaFitting::DegenerateProductionCloud = hydro 'Furnas': production cloud is degenerate (collinear or coplanar); a 3-D convex hull needs at least 4 affinely-independent points
-DownstreamForebayUnreadable::DegenerateProductionCloud = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': production cloud is degenerate (collinear or coplanar); a 3-D convex hull needs at least 4 affinely-independent points
-FphaFitting::InvalidCoefficient = hydro 'Furnas': hyperplane 2 has an invalid coefficient: gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)
-DownstreamForebayUnreadable::InvalidCoefficient = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': hyperplane 2 has an invalid coefficient: gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)
-FphaFitting::TailraceGap = hydro 'Furnas': tailrace segments leave a gap or overlap at the boundary: previous outflow_max=1000 does not meet next outflow_min=1200
-DownstreamForebayUnreadable::TailraceGap = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': tailrace segments leave a gap or overlap at the boundary: previous outflow_max=1000 does not meet next outflow_min=1200
-FphaFitting::TailraceDiscontinuity = hydro 'Furnas': tailrace segments are discontinuous at q=800: left tailrace_level=100 != right tailrace_level=101.5
-DownstreamForebayUnreadable::TailraceDiscontinuity = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': tailrace segments are discontinuous at q=800: left tailrace_level=100 != right tailrace_level=101.5
-FphaFitting::TailraceFamilyKeyMissing = hydro 'Furnas': tailrace table has 2 families but at least one carries no downstream reference level (downstream_reference_level_m); a keyless family is only valid for a single-family plant
-DownstreamForebayUnreadable::TailraceFamilyKeyMissing = hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': tailrace table has 2 families but at least one carries no downstream reference level (downstream_reference_level_m); a keyless family is only valid for a single-family plant
+FphaFitting::InsufficientPoints = Hydro "Furnas" (id=6): VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)
+DownstreamForebayUnreadable::InsufficientPoints = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)
+FphaFitting::NonMonotonicVolume = Hydro "Furnas" (id=6): volume is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100
+DownstreamForebayUnreadable::NonMonotonicVolume = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): volume is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100
+FphaFitting::NonMonotonicHeight = Hydro "Furnas" (id=6): height decreases at index 2: h[2]=399 < h[1]=400
+DownstreamForebayUnreadable::NonMonotonicHeight = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): height decreases at index 2: h[2]=399 < h[1]=400
+FphaFitting::EmptyFittingWindow = Hydro "Furnas" (id=6): fitting window is empty after resolution: v_min=100 >= v_max=50
+DownstreamForebayUnreadable::EmptyFittingWindow = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): fitting window is empty after resolution: v_min=100 >= v_max=50
+FphaFitting::UncoveredFittingWindow = Hydro "Furnas" (id=6): the fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to cover it
+DownstreamForebayUnreadable::UncoveredFittingWindow = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): the fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to cover it
+FphaFitting::InsufficientDiscretization = Hydro "Furnas" (id=6): discretization count for 'volume' is 1, which is below the minimum required
+DownstreamForebayUnreadable::InsufficientDiscretization = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): discretization count for 'volume' is 1, which is below the minimum required
+FphaFitting::NonPositiveAlpha = Hydro "Furnas" (id=6): least-squares alpha_FPHA -0.5 is not strictly positive; alpha_FPHA must be > 0
+DownstreamForebayUnreadable::NonPositiveAlpha = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): least-squares alpha_FPHA -0.5 is not strictly positive; alpha_FPHA must be > 0
+FphaFitting::NoHyperplanesProduced = Hydro "Furnas" (id=6): fitting pipeline produced zero valid hyperplanes; check that net head is positive over the fitting grid
+DownstreamForebayUnreadable::NoHyperplanesProduced = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): fitting pipeline produced zero valid hyperplanes; check that net head is positive over the fitting grid
+FphaFitting::DegenerateProductionCloud = Hydro "Furnas" (id=6): production cloud is degenerate (collinear or coplanar); a 3-D convex hull needs at least 4 affinely-independent points
+DownstreamForebayUnreadable::DegenerateProductionCloud = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): production cloud is degenerate (collinear or coplanar); a 3-D convex hull needs at least 4 affinely-independent points
+FphaFitting::InvalidCoefficient = Hydro "Furnas" (id=6): hyperplane 2 has an invalid coefficient: gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)
+DownstreamForebayUnreadable::InvalidCoefficient = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): hyperplane 2 has an invalid coefficient: gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)
+FphaFitting::TailraceGap = Hydro "Furnas" (id=6): tailrace segments leave a gap or overlap at the boundary: previous outflow_max=1000 does not meet next outflow_min=1200
+DownstreamForebayUnreadable::TailraceGap = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): tailrace segments leave a gap or overlap at the boundary: previous outflow_max=1000 does not meet next outflow_min=1200
+FphaFitting::TailraceDiscontinuity = Hydro "Furnas" (id=6): tailrace segments are discontinuous at q=800: left tailrace_level=100 != right tailrace_level=101.5
+DownstreamForebayUnreadable::TailraceDiscontinuity = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): tailrace segments are discontinuous at q=800: left tailrace_level=100 != right tailrace_level=101.5
+FphaFitting::TailraceFamilyKeyMissing = Hydro "Furnas" (id=6): tailrace table has 2 families but at least one carries no downstream reference level (downstream_reference_level_m); a keyless family is only valid for a single-family plant
+DownstreamForebayUnreadable::TailraceFamilyKeyMissing = Hydro "Furnas" (id=3) cannot read its downstream forebay: Hydro "Furnas" (id=6): tailrace table has 2 families but at least one carries no downstream reference level (downstream_reference_level_m); a keyless family is only valid for a single-family plant
 
 # case: validation-reason.Evaporation
-SlopeNotFinite = hydro Furnas (id=3) stage 5: computed volume_slope_m3s_per_hm3 = inf is not finite. Check geometry data for degenerate area-volume curve points.
-InterceptNotFinite = hydro Furnas (id=3) stage 5: computed intercept_m3s = NaN is not finite. Check geometry data for degenerate area-volume curve points.
+SlopeNotFinite = Hydro "Furnas" (id=3) stage 5: computed volume_slope_m3s_per_hm3 = inf is not finite. Check geometry data for degenerate area-volume curve points.
+InterceptNotFinite = Hydro "Furnas" (id=3) stage 5: computed intercept_m3s = NaN is not finite. Check geometry data for degenerate area-volume curve points.
 
 # case: validation-reason.PolicyLoad
 CheckpointPredatesSelfDescribingCuts = policy checkpoint predates self-describing cuts (its cuts/<pool>.bin for pool 3 carries no cost_scale_factor); re-run the program that produced it with novomodelo 0.23.2; for a converted boundary policy, convert it again
@@ -128,10 +128,10 @@ BoundaryDirectoryMissing = boundary policy at runs/source/policy does not exist;
 BoundaryPredatesSeasonDescriptor = boundary policy checkpoint at runs/source/policy predates the season descriptor (its manifest carries no season cycle or PAR orders); re-run the program that produced it with novomodelo 0.23.2; for a converted boundary policy, convert it again
 SeasonCycleMismatch = boundary policy at runs/source/policy: season cycle mismatch (study is monthly, source is weekly)
 SeasonCountMismatch = boundary policy at runs/source/policy: season count mismatch (study has 12 seasons, source has 52)
-HydroMissingFromBoundarySeasons = boundary policy at runs/source/policy: hydro 7 has a modeled inflow season/PAR-order entry in the current study but none in the boundary source (the boundary was fitted on a different set of inflow processes)
-ParOrderCountMismatch = boundary policy at runs/source/policy: hydro 7 carries 12 PAR orders in the current study but 6 in the boundary source
-BoundaryPlantsNotPriced = boundary policy does not price hydro 3, hydro 7; it was trained on a different set of plants
-BoundaryLagCoefficientsMissing = boundary policy has no inflow-lag coefficient for hydro 3 at lag depth 1, hydro 7 at lag depth 2: the boundary is lag-depth-incompatible with the current study
+HydroMissingFromBoundarySeasons = boundary policy at runs/source/policy: Hydro "Furnas" (id=7) has a modeled inflow season/PAR-order entry in the current study but none in the boundary source (the boundary was fitted on a different set of inflow processes)
+ParOrderCountMismatch = boundary policy at runs/source/policy: Hydro "Furnas" (id=7) carries 12 PAR orders in the current study but 6 in the boundary source
+BoundaryPlantsNotPriced = boundary policy does not price Hydro "Furnas" (id=3), Hydro "Furnas" (id=7); it was trained on a different set of plants
+BoundaryLagCoefficientsMissing = boundary policy has no inflow-lag coefficient for Hydro "Furnas" (id=3) at lag depth 1, Hydro "Furnas" (id=7) at lag depth 2: the boundary is lag-depth-incompatible with the current study
 BoundaryPoolSharedByNodes = boundary policy at runs/source/policy: a boundary source must be a single-node terminal pool; the resolved pool is shared by multiple nodes
 BoundaryStateDimensionMismatch = boundary policy state_dimension mismatch: policy has 4, current system has 5 (a lag-state depth mismatch is a common cause); an absent entity manifest cannot be reconciled per-slot, so a differing state dimension cannot be resolved
 BoundarySuperset = boundary policy at runs/source/policy is a superset: 3 source slot(s) price entities this study does not model (storage: 2, anticipated: 1); see the reconciliation report or set policy.boundary.strict = false
@@ -162,9 +162,9 @@ ClpOverrideUnsupported::WithoutValue = solver profile field "scale" for phase "s
 SourceIntervalStartUndecodable = boundary policy source forward-family slot (entity_id=3, subindex=2) has an undecodable interval_start 20251399
 SourceIntervalEndUndecodable = boundary policy source forward-family slot (entity_id=3, subindex=2) has an undecodable interval_end 20250231
 SourceIntervalNonPositive = boundary policy source forward-family slot (entity_id=3, subindex=2) has a non-positive delivery interval: interval_start=20250201, interval_end=20250101
-StoragePlantNotPriced = boundary policy does not price hydro 7; it was trained on a different set of plants
-LagCoefficientMissing = boundary policy has no inflow-lag coefficient for hydro 7 at lag depth 4: the boundary is lag-depth-incompatible with the current study
-LagReferenceDateDiffers = boundary policy's inflow-lag coefficient for hydro 7 at lag depth 4 references a different past than the current study: boundary 2024-12-01, current 2025-01-01
+StoragePlantNotPriced = boundary policy does not price Hydro "Furnas" (id=7); it was trained on a different set of plants
+LagCoefficientMissing = boundary policy has no inflow-lag coefficient for Hydro "Furnas" (id=7) at lag depth 4: the boundary is lag-depth-incompatible with the current study
+LagReferenceDateDiffers = boundary policy's inflow-lag coefficient for Hydro "Furnas" (id=7) at lag depth 4 references a different past than the current study: boundary 2024-12-01, current 2025-01-01
 TargetIntervalStartUndecodable = boundary policy target forward-family slot (entity_id=3, subindex=2) has an undecodable interval_start 20251399
 TargetIntervalEndUndecodable = boundary policy target forward-family slot (entity_id=3, subindex=2) has an undecodable interval_end 20250231
 
@@ -202,15 +202,15 @@ UnusedStoredBases::BasicCount = stored bases not used: 3 of 12 do not fit the cu
 UnusedStoredBases::UnmappedSlot = stored bases not used: 3 of 12 do not fit the current LP (first: node 4, a cut row at slot 9, which holds no loaded cut); a stored basis is used only when its column count equals the LP's, its row count equals the LP's template rows plus its recorded cut rows, its basic count equals its row count, and every recorded cut-row slot holds a loaded cut; the policy was trained on a different LP
 
 # case: inflow-residual-warning
-NonpositiveSeasonalMeans = modeling.inflow_residual.distribution = "lognormal_3p": the seasonal mean inflow is <= 0 at hydro 0 (seasons 0-2, 5; stage 7), hydro 1 (season 3), and 2 more; there the inflow takes the normal residual whenever its conditional mean is not positive
-NonpositiveSeasonalMeans::Single = modeling.inflow_residual.distribution = "lognormal_3p": the seasonal mean inflow is <= 0 at hydro 4 (stage 2); there the inflow takes the normal residual whenever its conditional mean is not positive
+NonpositiveSeasonalMeans = modeling.inflow_residual.distribution = "lognormal_3p": the seasonal mean inflow is <= 0 at Hydro "Furnas" (id=0) (seasons 0-2, 5; stage 7), Hydro "Sobradinho" (id=1) (season 3), and 2 more; there the inflow takes the normal residual whenever its conditional mean is not positive
+NonpositiveSeasonalMeans::Single = modeling.inflow_residual.distribution = "lognormal_3p": the seasonal mean inflow is <= 0 at Hydro "Itaipu" (id=4) (stage 2); there the inflow takes the normal residual whenever its conditional mean is not positive
 NegativeInflowPossible = modeling.inflow_residual.distribution = "lognormal_3p" with modeling.inflow_non_negativity.method = "none": an inflow that takes the normal residual can be negative
 
 # case: boundary-dropped-detail
 dropped_source_detail_sample = 3 source slot(s) price entities this study does not model (storage: 2, anticipated: 1); source-study ids: storage 4, 7; anticipated 2 @ [2025-01-01, 2025-02-01)
 
 # case: par-order-detail
-par_order_detail_sample = PAR order differs from the source at 3 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)\n  hydro 4 season 2: source order 3, destination order 5\n... and 2 more
+par_order_detail_sample = PAR order differs from the source at 3 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)\n  Hydro "Furnas" (id=4) season 2: source order 3, destination order 5\n... and 2 more
 
 # case: invalid-correlation-reason
 Internal = internal invariant violated
@@ -249,12 +249,12 @@ FullFcfLoad.ResumeNeedsWholeStateHistory stored=1 = resume needs every trial sta
 FullFcfLoad.ResumeNeedsWholeStateHistory stored=3 = resume needs every trial state of the run under training.cut_selection.selection.method = level1 without lookback_iterations; the checkpoint holds those of the last 3 iterations only; set lookback_iterations to at most 3 or continue with policy.mode = warm_start
 FullFcfLoad.ResumeStateWindowTooShort window=1 stored=3 = resume needs the trial states of the last 1 iterations (training.cut_selection.selection.lookback_iterations = 1); the checkpoint holds those of the last 3 iterations only; set lookback_iterations to at most 3 or continue with policy.mode = warm_start
 FullFcfLoad.ResumeStateWindowTooShort window=3 stored=1 = resume needs the trial states of the last 3 iterations (training.cut_selection.selection.lookback_iterations = 3); the checkpoint holds those of the last 1 iterations only; set lookback_iterations to at most 1 or continue with policy.mode = warm_start
-ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaV value=-0.01 = hydro 'Furnas': hyperplane 2 has an invalid coefficient: gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)
-ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaQ value=-0.01 = hydro 'Furnas': hyperplane 2 has an invalid coefficient: gamma_q=-1.000000e-2 must be >= 0 (turbined flow should produce power)
-ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaS value=-0.01 = hydro 'Furnas': hyperplane 2 has an invalid coefficient: gamma_s=-1.000000e-2 must be <= 0 (spillage should not increase production)
+ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaV value=-0.01 = Hydro "Furnas" (id=3): hyperplane 2 has an invalid coefficient: gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)
+ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaQ value=-0.01 = Hydro "Furnas" (id=3): hyperplane 2 has an invalid coefficient: gamma_q=-1.000000e-2 must be >= 0 (turbined flow should produce power)
+ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaS value=-0.01 = Hydro "Furnas" (id=3): hyperplane 2 has an invalid coefficient: gamma_s=-1.000000e-2 must be <= 0 (spillage should not increase production)
 DroppedSourceDetail total=1 per_family=[(HydroStorage, 1)] = 1 source slot(s) price entities this study does not model (storage: 1); source-study ids: storage 4, 7; anticipated 2 @ [2025-01-01, 2025-02-01)
 DroppedSourceDetail total=2 per_family=[(HydroStorage, 2)] = 2 source slot(s) price entities this study does not model (storage: 2); source-study ids: storage 4, 7; anticipated 2 @ [2025-01-01, 2025-02-01)
-ParOrderDetail total=1 = PAR order differs from the source at 1 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)\n  hydro 4 season 2: source order 3, destination order 5\n... and 2 more
-ParOrderDetail total=2 = PAR order differs from the source at 2 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)\n  hydro 4 season 2: source order 3, destination order 5\n... and 2 more
+ParOrderDetail total=1 = PAR order differs from the source at 1 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)\n  Hydro "Furnas" (id=4) season 2: source order 3, destination order 5\n... and 2 more
+ParOrderDetail total=2 = PAR order differs from the source at 2 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)\n  Hydro "Furnas" (id=4) season 2: source order 3, destination order 5\n... and 2 more
 EstimationStatsUncovered hydro_ids=[3] = partial estimation: AR coefficients were estimated for hydro(s) [3] but inflow_seasonal_stats.parquet has no entry for them; all hydros with estimated AR must have user-provided stats
 EstimationStatsUncovered hydro_ids=[3, 5] = partial estimation: AR coefficients were estimated for hydro(s) [3, 5] but inflow_seasonal_stats.parquet has no entry for them; all hydros with estimated AR must have user-provided stats

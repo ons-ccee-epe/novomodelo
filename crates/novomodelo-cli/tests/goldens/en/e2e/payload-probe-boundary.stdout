@@ -1,4 +1,4 @@
 Valid case: 1 buses, 1 hydros, 0 thermals, 0 lines
-boundary policy priced at 2024-03-01
+boundary policy priced at 2024-03-01: 0 cuts, 0 active
 boundary reconciliation: 1 copied, 0 mapped by date, 0 filled from storage, 0 defaulted to 0.0
 boundary reconciliation: 1 source slot(s) price entities this study does not model (storage: 1); source-study ids: storage 1

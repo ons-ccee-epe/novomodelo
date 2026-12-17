@@ -6,8 +6,8 @@ use std::fmt::{self, Display};
 
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::ValidationError;
+use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::Diagnostic;
-use novomodelo_io::validation::referential::EntityLocator;
 use novomodelo_io::{ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
@@ -165,7 +165,12 @@ pub trait SummaryText {
     const BOUNDARY_RECONCILIATION_LABEL: &'static str;
     const BOUNDARY_DROPPED_LABEL: &'static str;
     const BOUNDARY_DIMENSION_ONLY: &'static str;
-    fn boundary_cuts_loaded(&self, loaded: usize, boundary_date: impl Display) -> String;
+    fn boundary_cuts_loaded(
+        &self,
+        loaded: usize,
+        active: usize,
+        boundary_date: impl Display,
+    ) -> String;
     fn boundary_source(&self, path: impl Display) -> String;
     fn boundary_reconciliation(&self, detail: impl Display) -> String;
     fn boundary_dropped(&self, detail: impl Display) -> String;
@@ -286,6 +291,7 @@ pub trait ErrorText {
     fn stochastic_error(&self, err: &StochasticError) -> String;
     fn policy_load_error(&self, err: &FullFcfLoadError) -> String;
     fn checkpoint_write_prefix(&self, iteration: u64) -> String;
+    fn forward_pass_export_write_prefix(&self, iteration: u64) -> String;
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String;
     fn load_error(&self, err: &LoadError) -> String;
     fn output_error(&self, err: &OutputError) -> String;
@@ -439,7 +445,12 @@ pub trait CommandText {
         thermals: usize,
         lines: usize,
     ) -> String;
-    fn validate_boundary_priced(&self, boundary_date: impl Display) -> String;
+    fn validate_boundary_priced(
+        &self,
+        boundary_date: impl Display,
+        cuts: usize,
+        active: usize,
+    ) -> String;
     const VALIDATE_BOUNDARY_DIMENSION_ONLY: &'static str;
     fn validate_boundary_reconciliation(&self, detail: impl Display) -> String;
 

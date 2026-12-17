@@ -94,6 +94,35 @@ pub enum ConfigReason {
         /// The output-relative directory, spelled with `/`.
         cleared_dir: String,
     },
+    /// `exports.forward_passes` is set on a run with `training.enabled` false.
+    ForwardPassExportWithoutTraining,
+    /// An iteration selection whose `count` is 0.
+    IterationCountZero,
+    /// An iteration selection whose `interval_iterations` is 0.
+    IterationIntervalZero,
+    /// An iteration list with no value.
+    IterationListEmpty,
+    /// An iteration list holding 0.
+    IterationListHoldsZero,
+    /// An iteration list holding one iteration more than once.
+    IterationListedTwice {
+        /// The first repeated iteration.
+        iteration: u32,
+    },
+    /// An iteration list out of increasing order.
+    IterationListNotIncreasing {
+        /// The value before the first decrease.
+        earlier: u32,
+        /// The value that follows it.
+        later: u32,
+    },
+    /// An iteration list whose last value is above the largest `iteration_limit`.
+    IterationAboveLimit {
+        /// The last listed iteration.
+        iteration: u32,
+        /// The largest `iteration_limit` in `training.stopping_rules`.
+        limit: u32,
+    },
 }
 
 impl fmt::Display for ConfigReason {
@@ -165,6 +194,30 @@ impl fmt::Display for ConfigReason {
                  checkpoint write would replace; choose a directory that neither names nor \
                  contains it, such as \"./policy\""
             ),
+            Self::ForwardPassExportWithoutTraining => f.write_str(
+                "forward passes are exported only by a run that trains, but training.enabled \
+                 is false; set training.enabled to true or remove exports.forward_passes",
+            ),
+            Self::IterationCountZero => f.write_str("count must be at least 1"),
+            Self::IterationIntervalZero => f.write_str("interval_iterations must be at least 1"),
+            Self::IterationListEmpty => f.write_str("values is empty; list at least one iteration"),
+            Self::IterationListHoldsZero => {
+                f.write_str("iterations start at 1; remove 0 from values")
+            }
+            Self::IterationListedTwice { iteration } => write!(
+                f,
+                "iteration {iteration} is listed more than once; list each iteration once"
+            ),
+            Self::IterationListNotIncreasing { earlier, later } => write!(
+                f,
+                "values must be in increasing order, but {later} follows {earlier}; sort the list"
+            ),
+            Self::IterationAboveLimit { iteration, limit } => write!(
+                f,
+                "iteration {iteration} is above the largest iteration_limit ({limit}) in \
+                 training.stopping_rules, so the run never reaches it; remove it or raise the \
+                 limit"
+            ),
         }
     }
 }
@@ -234,6 +287,32 @@ impl ConfigReason {
                     cleared_dir: "simulation".to_owned(),
                 },
             ),
+            (
+                "ForwardPassExportWithoutTraining",
+                Self::ForwardPassExportWithoutTraining,
+            ),
+            ("IterationCountZero", Self::IterationCountZero),
+            ("IterationIntervalZero", Self::IterationIntervalZero),
+            ("IterationListEmpty", Self::IterationListEmpty),
+            ("IterationListHoldsZero", Self::IterationListHoldsZero),
+            (
+                "IterationListedTwice",
+                Self::IterationListedTwice { iteration: 3 },
+            ),
+            (
+                "IterationListNotIncreasing",
+                Self::IterationListNotIncreasing {
+                    earlier: 4,
+                    later: 2,
+                },
+            ),
+            (
+                "IterationAboveLimit",
+                Self::IterationAboveLimit {
+                    iteration: 6,
+                    limit: 5,
+                },
+            ),
         ]
     }
 }
@@ -244,16 +323,18 @@ mod tests {
 
     use super::ConfigReason::{
         CheckpointForeignEntry, CheckpointIntervalZero, ForwardPassCountMissing,
-        HistoricalSchemeNotInflow, HistoricalYearsUnused, IterationLimitRuleMissing,
-        OpeningsOutsideTraining, OverrideBaseNotObject, OverrideKeyEmptySegment,
-        PolicyPathCoversOutputDir, PolicyPathInRemovedDir, PolicyPathInWrittenDir,
-        RangeFromAfterTo, RequiredFieldMissing, SeedRequired,
+        ForwardPassExportWithoutTraining, HistoricalSchemeNotInflow, HistoricalYearsUnused,
+        IterationAboveLimit, IterationCountZero, IterationIntervalZero, IterationLimitRuleMissing,
+        IterationListEmpty, IterationListHoldsZero, IterationListNotIncreasing,
+        IterationListedTwice, OpeningsOutsideTraining, OverrideBaseNotObject,
+        OverrideKeyEmptySegment, PolicyPathCoversOutputDir, PolicyPathInRemovedDir,
+        PolicyPathInWrittenDir, RangeFromAfterTo, RequiredFieldMissing, SeedRequired,
     };
     use super::{ClearedDirRelation, ConfigReason};
 
     #[test]
     fn display_matches_the_pre_migration_text() {
-        let table: [(ConfigReason, &str); 15] = [
+        let table: [(ConfigReason, &str); 23] = [
             (
                 ForwardPassCountMissing,
                 "a forward-pass count is required via training.selection",
@@ -335,6 +416,44 @@ mod tests {
                 "\"simulation\" names simulation, which holds files a run writes and a \
                  checkpoint write would replace; choose a directory that neither names nor \
                  contains it, such as \"./policy\"",
+            ),
+            (
+                ForwardPassExportWithoutTraining,
+                "forward passes are exported only by a run that trains, but training.enabled \
+                 is false; set training.enabled to true or remove exports.forward_passes",
+            ),
+            (IterationCountZero, "count must be at least 1"),
+            (
+                IterationIntervalZero,
+                "interval_iterations must be at least 1",
+            ),
+            (
+                IterationListEmpty,
+                "values is empty; list at least one iteration",
+            ),
+            (
+                IterationListHoldsZero,
+                "iterations start at 1; remove 0 from values",
+            ),
+            (
+                IterationListedTwice { iteration: 3 },
+                "iteration 3 is listed more than once; list each iteration once",
+            ),
+            (
+                IterationListNotIncreasing {
+                    earlier: 4,
+                    later: 2,
+                },
+                "values must be in increasing order, but 2 follows 4; sort the list",
+            ),
+            (
+                IterationAboveLimit {
+                    iteration: 6,
+                    limit: 5,
+                },
+                "iteration 6 is above the largest iteration_limit (5) in \
+                 training.stopping_rules, so the run never reaches it; remove it or raise the \
+                 limit",
             ),
         ];
         assert_eq!(table.len(), ConfigReason::samples().len());

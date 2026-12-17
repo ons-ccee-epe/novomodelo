@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use novomodelo_core::EntityId;
+use novomodelo_core::EntityLabel;
 use novomodelo_io::config::InflowResidualDistribution;
 
 use crate::policy::policy_load::UnusedStoredBases;
@@ -74,7 +74,7 @@ pub enum InflowResidualWarning {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NonpositiveMeanHydro {
     /// The hydro.
-    pub hydro: EntityId,
+    pub hydro: EntityLabel,
     /// Inclusive ascending ranges of the season ids with a mean <= 0.
     pub seasons: Vec<(usize, usize)>,
     /// Inclusive ascending ranges of the ids of the stages without a season that have a mean <= 0.
@@ -122,7 +122,7 @@ fn hydro_text(item: &NonpositiveMeanHydro) -> String {
             format!("{kind}{plural} {}", ranges_text(ranges))
         })
         .collect();
-    format!("hydro {} ({})", item.hydro, periods.join("; "))
+    format!("{} ({})", item.hydro, periods.join("; "))
 }
 
 fn ranges_text(ranges: &[(usize, usize)]) -> String {
@@ -204,18 +204,19 @@ impl InflowResidualWarning {
     /// One warning per variant, plus the singular forms of `NonpositiveSeasonalMeans`.
     #[must_use]
     pub fn samples() -> Vec<(&'static str, Self)> {
+        use novomodelo_core::EntityId;
         vec![
             (
                 "NonpositiveSeasonalMeans",
                 Self::NonpositiveSeasonalMeans {
                     named: vec![
                         NonpositiveMeanHydro {
-                            hydro: EntityId(0),
+                            hydro: EntityLabel::hydro("Furnas", EntityId(0)),
                             seasons: vec![(0, 2), (5, 5)],
                             stages: vec![(7, 7)],
                         },
                         NonpositiveMeanHydro {
-                            hydro: EntityId(1),
+                            hydro: EntityLabel::hydro("Sobradinho", EntityId(1)),
                             seasons: vec![(3, 3)],
                             stages: Vec::new(),
                         },
@@ -227,7 +228,7 @@ impl InflowResidualWarning {
                 "NonpositiveSeasonalMeans::Single",
                 Self::NonpositiveSeasonalMeans {
                     named: vec![NonpositiveMeanHydro {
-                        hydro: EntityId(4),
+                        hydro: EntityLabel::hydro("Itaipu", EntityId(4)),
                         seasons: Vec::new(),
                         stages: vec![(2, 2)],
                     }],
@@ -319,13 +320,16 @@ mod tests {
             (
                 "NonpositiveSeasonalMeans",
                 format!(
-                    "{KEY}: the seasonal mean inflow is <= 0 at hydro 0 (seasons 0-2, 5; stage \
-                     7), hydro 1 (season 3), and 2 more{TAIL}"
+                    "{KEY}: the seasonal mean inflow is <= 0 at Hydro \"Furnas\" (id=0) \
+                     (seasons 0-2, 5; stage 7), Hydro \"Sobradinho\" (id=1) (season 3), and 2 \
+                     more{TAIL}"
                 ),
             ),
             (
                 "NonpositiveSeasonalMeans::Single",
-                format!("{KEY}: the seasonal mean inflow is <= 0 at hydro 4 (stage 2){TAIL}"),
+                format!(
+                    "{KEY}: the seasonal mean inflow is <= 0 at Hydro \"Itaipu\" (id=4) (stage 2){TAIL}"
+                ),
             ),
             (
                 "NegativeInflowPossible",

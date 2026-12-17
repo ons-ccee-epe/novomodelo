@@ -334,7 +334,7 @@ fn water_cases() -> Vec<WaterCase> {
                 fragments: &[
                     "(water_bucket_stages): ",
                     "omits `water_bucket_stages`",
-                    "hydro 1",
+                    "Hydro \"HYDRO_1\" (id=1)",
                 ],
             },
         },
@@ -343,7 +343,11 @@ fn water_cases() -> Vec<WaterCase> {
             deck: Deck::Arc,
             post_study: Some(r#"{ "water_bucket_stages": [] }"#),
             outcome: WaterOutcome::Rejected {
-                fragments: &["(water_bucket_stages): ", "covers 0 h", "arc of 360 h"],
+                fragments: &[
+                    "(water_bucket_stages): ",
+                    "`water_bucket_stages` covers 0 h but Hydro \"HYDRO_1\" (id=1) declares a \
+                     travel-time arc of 360 h; extend the water calendar to at least 360 h.",
+                ],
             },
         },
         WaterCase {
@@ -589,7 +593,7 @@ fn list_cases() -> Vec<ListCase> {
         fragments: &[
             "(post_study_water_stages): ",
             "omits `post_study_water_stages`",
-            "hydro 1",
+            "Hydro \"HYDRO_1\" (id=1)",
         ],
     };
     const STAGES_JSON_WITH_LEGACY_FILES: ListOutcome = ListOutcome::Rejected {

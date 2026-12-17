@@ -51,18 +51,19 @@
 //!    absent key, an explicit `null`, and an empty array are all rejected.
 //! 8. Each declared group's `min_turbined_m3s >= 0` and `max_turbined_m3s >= 0`
 //!    (mirrors item 4 at the plant level).
-//! 9. Every cost given in `penalties` is `>= 0`.
+//! 9. Every cost given in `penalties` lies in its field's range, the same as in `penalties.json`.
 //!
 //! Cross-reference validation (`downstream_id`, `diversion.downstream_id`,
 //! `unit_groups[].bus_id`) is deferred to Layer 3.
 
 use novomodelo_core::{
-    EntityId,
+    EntityId, EntityLabel,
     entities::{
         DiversionChannel, EfficiencyModel, FillingConfig, HydraulicLossesModel, Hydro,
         HydroGenerationModel, HydroUnitGroup, TailraceFlow, TailraceFlowInfluence, TailraceModel,
         TailracePoint,
     },
+    entity_label::EntityKind,
     penalty::{GlobalPenaltyDefaults, HydroPenaltyOverrides, resolve_hydro_penalties},
 };
 use serde::Deserialize;
@@ -71,9 +72,11 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::error::extract_field_from_serde_msg;
+use crate::penalty_range::PenaltyRange;
 use crate::schema_reason::SchemaReason;
 use crate::schema_reason::common::CommonReason;
 use crate::schema_reason::hydros::HydrosReason;
+use crate::schema_reason::penalties::PenaltiesReason;
 use crate::{JsonSyntaxError, LoadError};
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
@@ -434,53 +437,109 @@ pub(crate) struct RawUnitGroup {
 
 /// Entity-level hydro penalty overrides.
 ///
-/// Each field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value, and a given one must be >= 0.
+/// Each field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value, and a given one must lie in the range that field states.
 #[allow(clippy::struct_field_names)]
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct RawHydroPenaltyOverrides {
-    /// Spillage penalty ($/(m³/s·h)).
+    /// Spillage penalty ($/(m³/s·h)). Must be >= 0.
     #[serde(default)]
     spillage_cost: Option<f64>,
-    /// Diversion flow penalty ($/(m³/s·h)).
+    /// Diversion flow penalty ($/(m³/s·h)). Must be >= 0.
     #[serde(default)]
     diversion_cost: Option<f64>,
-    /// Turbined-flow regularization cost ($/(m³/s·h)).
+    /// Turbined-flow regularization cost ($/(m³/s·h)). Must be >= 0.
     #[serde(default)]
     turbined_cost: Option<f64>,
-    /// Storage below-minimum violation penalty ($/hm³).
+    /// Storage below-minimum violation penalty ($/hm³). Must be > 0.
     #[serde(default)]
     storage_violation_below_cost: Option<f64>,
-    /// Filling-target violation penalty ($/hm³).
+    /// Filling-target violation penalty ($/hm³). Must be > 0.
     #[serde(default)]
     filling_target_violation_cost: Option<f64>,
-    /// Turbined-flow below-minimum violation penalty ($/(m³/s·h)).
+    /// Turbined-flow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     turbined_violation_below_cost: Option<f64>,
-    /// Outflow below-minimum violation penalty ($/(m³/s·h)).
+    /// Outflow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     outflow_violation_below_cost: Option<f64>,
-    /// Outflow above-maximum violation penalty ($/(m³/s·h)).
+    /// Outflow above-maximum violation penalty ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     outflow_violation_above_cost: Option<f64>,
-    /// Generation below-minimum violation penalty ($/`MWh`).
+    /// Generation below-minimum violation penalty ($/`MWh`). Must be > 0.
     #[serde(default)]
     generation_violation_below_cost: Option<f64>,
-    /// FPHA plane violation cost ($/`MWh`).
+    /// FPHA plane violation cost ($/`MWh`). Must be > 0.
     #[serde(default)]
     fpha_violation_cost: Option<f64>,
     /// Symmetric evaporation violation penalty of this plant, applied in both
-    /// directions ($/(m³/s·h)).
+    /// directions ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     evaporation_violation_cost: Option<f64>,
     /// Symmetric water withdrawal violation penalty of this plant, applied in
-    /// both directions ($/(m³/s·h)).
+    /// both directions ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     water_withdrawal_violation_cost: Option<f64>,
-    /// Inflow non-negativity penalty ($/(m³/s·h)).
+    /// Inflow non-negativity penalty ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     inflow_nonnegativity_cost: Option<f64>,
+}
+
+impl RawHydroPenaltyOverrides {
+    fn costs(&self) -> [(&'static str, Option<f64>); 13] {
+        let Self {
+            spillage_cost,
+            diversion_cost,
+            turbined_cost,
+            storage_violation_below_cost,
+            filling_target_violation_cost,
+            turbined_violation_below_cost,
+            outflow_violation_below_cost,
+            outflow_violation_above_cost,
+            generation_violation_below_cost,
+            fpha_violation_cost,
+            evaporation_violation_cost,
+            water_withdrawal_violation_cost,
+            inflow_nonnegativity_cost,
+        } = self;
+        [
+            ("spillage_cost", *spillage_cost),
+            ("diversion_cost", *diversion_cost),
+            ("turbined_cost", *turbined_cost),
+            (
+                "storage_violation_below_cost",
+                *storage_violation_below_cost,
+            ),
+            (
+                "filling_target_violation_cost",
+                *filling_target_violation_cost,
+            ),
+            (
+                "turbined_violation_below_cost",
+                *turbined_violation_below_cost,
+            ),
+            (
+                "outflow_violation_below_cost",
+                *outflow_violation_below_cost,
+            ),
+            (
+                "outflow_violation_above_cost",
+                *outflow_violation_above_cost,
+            ),
+            (
+                "generation_violation_below_cost",
+                *generation_violation_below_cost,
+            ),
+            ("fpha_violation_cost", *fpha_violation_cost),
+            ("evaporation_violation_cost", *evaporation_violation_cost),
+            (
+                "water_withdrawal_violation_cost",
+                *water_withdrawal_violation_cost,
+            ),
+            ("inflow_nonnegativity_cost", *inflow_nonnegativity_cost),
+        ]
+    }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -513,7 +572,7 @@ pub(crate) struct RawHydroPenaltyOverrides {
 /// | Evaporation array not exactly 12 elements          | [`LoadError::SchemaError`] |
 /// | `unit_groups` absent, null, or an empty array      | [`LoadError::SchemaError`] |
 /// | A declared group's `min_turbined_m3s < 0` or `max_turbined_m3s < 0` | [`LoadError::SchemaError`] |
-/// | A `penalties` cost `< 0`                          | [`LoadError::SchemaError`] |
+/// | A `penalties` cost outside its range              | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -558,25 +617,35 @@ pub fn parse_hydros(
 fn validate_raw_hydros(raw: &RawHydroFile, path: &Path) -> Result<(), LoadError> {
     validate_no_duplicate_hydro_ids(&raw.hydros, path)?;
     for (i, hydro) in raw.hydros.iter().enumerate() {
-        validate_reservoir(&hydro.reservoir, i, path)?;
-        validate_outflow(&hydro.outflow, i, path)?;
-        validate_spillage(hydro.spillage.as_ref(), i, path)?;
-        validate_diversion(hydro.diversion.as_ref(), i, path)?;
-        validate_penalty_overrides(hydro.penalties.as_ref(), i, path)?;
-        validate_tailrace_flow(hydro.tailrace_flow.as_ref(), hydro.id, i, path)?;
-        validate_generation(&hydro.generation, i, path)?;
-        if let Some(evap) = &hydro.evaporation {
-            validate_evaporation(
-                evap,
-                i,
-                path,
-                hydro.reservoir.min_storage_hm3,
-                hydro.reservoir.max_storage_hm3,
-            )?;
-        }
-        validate_unit_groups(hydro.unit_groups.as_deref(), i, path)?;
+        validate_raw_hydro(hydro, &raw.hydros, i, path)
+            .map_err(|e| e.citing(EntityLabel::hydro(&hydro.name, EntityId(hydro.id))))?;
     }
     Ok(())
+}
+
+fn validate_raw_hydro(
+    hydro: &RawHydro,
+    hydros: &[RawHydro],
+    i: usize,
+    path: &Path,
+) -> Result<(), LoadError> {
+    validate_reservoir(&hydro.reservoir, i, path)?;
+    validate_outflow(&hydro.outflow, i, path)?;
+    validate_spillage(hydro.spillage.as_ref(), i, path)?;
+    validate_diversion(hydro.diversion.as_ref(), i, path)?;
+    validate_penalty_overrides(hydro.penalties.as_ref(), i, path)?;
+    validate_tailrace_flow(hydro.tailrace_flow.as_ref(), hydro.id, hydros, i, path)?;
+    validate_generation(&hydro.generation, i, path)?;
+    if let Some(evap) = &hydro.evaporation {
+        validate_evaporation(
+            evap,
+            i,
+            path,
+            hydro.reservoir.min_storage_hm3,
+            hydro.reservoir.max_storage_hm3,
+        )?;
+    }
+    validate_unit_groups(hydro.unit_groups.as_deref(), i, path)
 }
 
 /// Per-group bound signs mirror `validate_generation`'s plant-level turbined-bound
@@ -633,10 +702,23 @@ fn validate_no_duplicate_hydro_ids(hydros: &[RawHydro], path: &Path) -> Result<(
                     id: hydro.id,
                     array: "hydros",
                 })),
-            });
+            }
+            .citing(EntityLabel::hydro(&hydro.name, EntityId(hydro.id))));
         }
     }
     Ok(())
+}
+
+/// How a message cites the hydro `id` of the file; unnamed when the file does not declare it.
+fn raw_hydro_label(hydros: &[RawHydro], id: i32) -> EntityLabel {
+    EntityLabel::new(
+        EntityKind::Hydro,
+        hydros
+            .iter()
+            .find(|hydro| hydro.id == id)
+            .map(|hydro| hydro.name.as_str()),
+        EntityId(id),
+    )
 }
 
 fn validate_reservoir(
@@ -745,67 +827,29 @@ fn validate_penalty_overrides(
     hydro_index: usize,
     path: &Path,
 ) -> Result<(), LoadError> {
-    let Some(&RawHydroPenaltyOverrides {
-        spillage_cost,
-        diversion_cost,
-        turbined_cost,
-        storage_violation_below_cost,
-        filling_target_violation_cost,
-        turbined_violation_below_cost,
-        outflow_violation_below_cost,
-        outflow_violation_above_cost,
-        generation_violation_below_cost,
-        fpha_violation_cost,
-        evaporation_violation_cost,
-        water_withdrawal_violation_cost,
-        inflow_nonnegativity_cost,
-    }) = penalties
-    else {
+    let Some(penalties) = penalties else {
         return Ok(());
     };
-    for (key, value) in [
-        ("spillage_cost", spillage_cost),
-        ("diversion_cost", diversion_cost),
-        ("turbined_cost", turbined_cost),
-        ("storage_violation_below_cost", storage_violation_below_cost),
-        (
-            "filling_target_violation_cost",
-            filling_target_violation_cost,
-        ),
-        (
-            "turbined_violation_below_cost",
-            turbined_violation_below_cost,
-        ),
-        ("outflow_violation_below_cost", outflow_violation_below_cost),
-        ("outflow_violation_above_cost", outflow_violation_above_cost),
-        (
-            "generation_violation_below_cost",
-            generation_violation_below_cost,
-        ),
-        ("fpha_violation_cost", fpha_violation_cost),
-        ("evaporation_violation_cost", evaporation_violation_cost),
-        (
-            "water_withdrawal_violation_cost",
-            water_withdrawal_violation_cost,
-        ),
-        ("inflow_nonnegativity_cost", inflow_nonnegativity_cost),
-    ] {
-        if let Some(value) = value
-            && value < 0.0
-        {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: format!("hydros[{hydro_index}].penalties.{key}"),
-                reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero { name: key, value }),
-            });
+    for (key, value) in penalties.costs() {
+        if let Some(value) = value {
+            PenaltyRange::of(key)
+                .check(value)
+                .map_err(|defect| LoadError::SchemaError {
+                    path: path.to_path_buf(),
+                    field: format!("hydros[{hydro_index}].penalties.{key}"),
+                    reason: SchemaReason::Penalties(PenaltiesReason::Penalty { defect }),
+                })?;
         }
     }
     Ok(())
 }
 
+/// `hydros` is every hydro of the file: an influence listed twice is cited by the name it has
+/// there.
 fn validate_tailrace_flow(
     flow: Option<&RawTailraceFlow>,
     hydro_id: i32,
+    hydros: &[RawHydro],
     hydro_index: usize,
     path: &Path,
 ) -> Result<(), LoadError> {
@@ -852,7 +896,7 @@ fn validate_tailrace_flow(
                 return Err(schema_error(
                     format!("{entry}.hydro_id"),
                     SchemaReason::Hydros(HydrosReason::InfluenceListedTwice {
-                        hydro_id: influence.hydro_id,
+                        hydro: raw_hydro_label(hydros, influence.hydro_id),
                         list: list_name,
                     }),
                 ));
@@ -860,7 +904,7 @@ fn validate_tailrace_flow(
             if list_name == "outflow_influences" && influence.hydro_id == hydro_id {
                 return Err(schema_error(
                     format!("{entry}.hydro_id"),
-                    SchemaReason::Hydros(HydrosReason::InfluenceListsItself { hydro_id }),
+                    SchemaReason::Hydros(HydrosReason::InfluenceListsItself),
                 ));
             }
         }
@@ -1009,7 +1053,8 @@ fn convert_hydros(
                 &raw_hydro.operational_start_date,
                 path,
                 &format!("hydros[{i}].operational_start_date"),
-            )?;
+            )
+            .map_err(|e| e.citing(EntityLabel::hydro(&raw_hydro.name, EntityId(raw_hydro.id))))?;
 
             let (
                 generation_model,
@@ -1185,9 +1230,6 @@ fn convert_efficiency(raw: RawEfficiency) -> EfficiencyModel {
     }
 }
 
-// Clippy flags this as needless_pass_by_value; the struct fields (Option<f64>) are
-// all Copy, but taking by reference would require dereferencing every field.
-// By-value is idiomatic for this conversion pattern.
 #[allow(clippy::needless_pass_by_value)]
 fn convert_penalty_overrides(raw: RawHydroPenaltyOverrides) -> HydroPenaltyOverrides {
     HydroPenaltyOverrides {
@@ -1222,7 +1264,7 @@ fn convert_penalty_overrides(raw: RawHydroPenaltyOverrides) -> HydroPenaltyOverr
 )]
 mod tests {
     use super::*;
-    use crate::test_support::{make_global, write_json};
+    use crate::test_support::{PENALTY_RANGE_ORACLE, make_global, write_json};
 
     /// Minimal hydro entry (`constant_productivity`, no optional fields).
     const MINIMAL_HYDRO_JSON: &str = r#"{
@@ -1834,9 +1876,9 @@ mod tests {
                     field.contains("hydros[1].id"),
                     "field should contain 'hydros[1].id', got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    message,
+                    r#"Hydro "Alpha" (id=5): duplicate id 5 in hydros array"#
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -1869,6 +1911,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Hydro "Bad" (id=0): min_storage_hm3 (5000) must be <= max_storage_hm3 (1000)"#
+                );
                 assert!(
                     field.contains("reservoir"),
                     "field should contain 'reservoir', got: {field}"
@@ -1903,6 +1949,11 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         assert!(
+            err.schema_message().as_deref()
+                == Some(r#"Hydro "Bad" (id=0): min_storage_hm3 must be >= 0, got -1"#),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field.contains("min_storage_hm3")),
             "expected SchemaError for negative min_storage_hm3, got: {err:?}"
         );
@@ -1928,6 +1979,11 @@ mod tests {
         let f = write_json(json);
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
+        assert!(
+            err.schema_message().as_deref()
+                == Some(r#"Hydro "Bad" (id=0): max_storage_hm3 must be >= 0, got -100"#),
+            "{err:?}"
+        );
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field.contains("max_storage_hm3")),
             "expected SchemaError for negative max_storage_hm3, got: {err:?}"
@@ -1959,6 +2015,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Hydro "Bad" (id=0): max_generation_mw (100) must be >= min_generation_mw (500)"#
+                );
                 assert!(
                     field.contains("max_generation_mw"),
                     "field should contain 'max_generation_mw', got: {field}"
@@ -1993,6 +2053,13 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         assert!(
+            err.schema_message().as_deref()
+                == Some(
+                    r#"Hydro "Bad" (id=0): max_turbined_m3s (500) must be >= min_turbined_m3s (600)"#
+                ),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field.contains("max_turbined_m3s")),
             "expected SchemaError for max_turbined < min_turbined, got: {err:?}"
         );
@@ -2019,6 +2086,11 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         assert!(
+            err.schema_message().as_deref()
+                == Some(r#"Hydro "Bad" (id=0): min_outflow_m3s must be >= 0, got -10"#),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field.contains("min_outflow_m3s")),
             "expected SchemaError for negative min_outflow_m3s, got: {err:?}"
         );
@@ -2027,9 +2099,13 @@ mod tests {
     /// One hydro per entry, ids `0..`; each entry is one raw optional member such as
     /// `"spillage": ...,` (trailing comma included) or an empty string for none.
     fn parse_with_member(members: &[&str]) -> Result<Vec<Hydro>, LoadError> {
-        let hydros = members
+        let hydros: Vec<_> = (0..).zip(members.iter().copied()).collect();
+        parse_with_ids_and_members(&hydros)
+    }
+
+    fn parse_with_ids_and_members(hydros: &[(i32, &str)]) -> Result<Vec<Hydro>, LoadError> {
+        let hydros = hydros
             .iter()
-            .enumerate()
             .map(|(id, member)| {
                 format!(
                     r#"{{
@@ -2097,6 +2173,11 @@ mod tests {
     fn negative_max_spillage_is_schema_error() {
         let err = parse_with_member(&[r#""spillage": { "max_spillage_m3s": -1.0 },"#]).unwrap_err();
         assert!(
+            err.schema_message().as_deref()
+                == Some(r#"Hydro "H0" (id=0): max_spillage_m3s must be >= 0, got -1"#),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. }
                 if field == "hydros[0].spillage.max_spillage_m3s"),
             "expected SchemaError for negative max_spillage_m3s, got: {err:?}"
@@ -2106,6 +2187,11 @@ mod tests {
     #[test]
     fn negative_min_spillage_is_schema_error() {
         let err = parse_with_member(&[r#""spillage": { "min_spillage_m3s": -1.0 },"#]).unwrap_err();
+        assert!(
+            err.schema_message().as_deref()
+                == Some(r#"Hydro "H0" (id=0): min_spillage_m3s must be >= 0, got -1"#),
+            "{err:?}"
+        );
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. }
                 if field == "hydros[0].spillage.min_spillage_m3s"),
@@ -2132,6 +2218,11 @@ mod tests {
     #[test]
     fn negative_plant_penalty_is_schema_error() {
         for key in PENALTY_KEYS {
+            let &(_, zero_ok) = PENALTY_RANGE_ORACLE
+                .iter()
+                .find(|(oracle_key, _)| *oracle_key == key)
+                .unwrap_or_else(|| panic!("{key} is missing from the oracle"));
+            let bound = if zero_ok { ">=" } else { ">" };
             let member = format!(r#""penalties": {{ "{key}": -0.01 }},"#);
             let err = parse_with_member(&[&member]).unwrap_err();
             assert!(
@@ -2139,20 +2230,58 @@ mod tests {
                     if *field == format!("hydros[0].penalties.{key}")),
                 "expected SchemaError for negative {key}, got: {err:?}"
             );
+            assert!(
+                err.schema_message()
+                    == Some(format!(
+                        r#"Hydro "H0" (id=0): penalty value must be {bound} 0.0, got -0.01"#
+                    )),
+                "{err:?}"
+            );
         }
     }
 
     #[test]
-    fn zero_plant_penalty_is_accepted() {
+    fn plant_penalty_zero_follows_the_range_of_its_key() {
         for key in PENALTY_KEYS {
-            let member = format!(r#""penalties": {{ "{key}": 0.0 }},"#);
-            parse_with_member(&[&member])
-                .unwrap_or_else(|err| panic!("{key} = 0 should load, got: {err:?}"));
+            let &(_, zero_ok) = PENALTY_RANGE_ORACLE
+                .iter()
+                .find(|(oracle_key, _)| *oracle_key == key)
+                .unwrap_or_else(|| panic!("{key} is missing from the oracle"));
+            let zero = parse_with_member(&[&format!(r#""penalties": {{ "{key}": 0.0 }},"#)]);
+            if zero_ok {
+                zero.unwrap_or_else(|err| panic!("{key} = 0 should load, got: {err:?}"));
+            } else {
+                let err = zero.unwrap_err();
+                assert!(
+                    matches!(&err, LoadError::SchemaError { field, .. }
+                        if *field == format!("hydros[0].penalties.{key}")),
+                    "expected SchemaError for {key} = 0, got: {err:?}"
+                );
+            }
+            parse_with_member(&[&format!(r#""penalties": {{ "{key}": 1e-6 }},"#)])
+                .unwrap_or_else(|err| panic!("{key} = 1e-6 should load, got: {err:?}"));
         }
         let hydros = parse_with_member(&[r#""penalties": { "diversion_cost": 0.0 },"#]).unwrap();
         assert_eq!(
             hydros[0].penalties.diversion_cost.to_bits(),
             0.0_f64.to_bits()
+        );
+        parse_with_member(&[r#""penalties": {},"#]).unwrap();
+    }
+
+    #[test]
+    fn plant_penalty_refusal_names_the_hydro_id() {
+        let err = parse_with_ids_and_members(&[(
+            1037,
+            r#""penalties": { "fpha_violation_cost": 0.0 },"#,
+        )])
+        .unwrap_err();
+        assert!(
+            matches!(&err, LoadError::SchemaError { field, .. }
+                if field == "hydros[0].penalties.fpha_violation_cost")
+                && err.schema_message().as_deref()
+                    == Some(r#"Hydro "H1037" (id=1037): penalty value must be > 0.0, got 0"#),
+            "got: {err:?}"
         );
     }
 
@@ -2251,7 +2380,10 @@ mod tests {
         let err =
             parse_with_diversion(r#"{ "downstream_id": 3, "max_flow_m3s": -1.0 }"#).unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { field, .. } if field == "hydros[0].diversion.max_flow_m3s"),
+            matches!(&err, LoadError::SchemaError { field, .. }
+                if field == "hydros[0].diversion.max_flow_m3s")
+                && err.schema_message().as_deref()
+                    == Some(r#"Hydro "Diverting" (id=0): max_flow_m3s must be >= 0, got -1"#),
             "got: {err:?}"
         );
     }
@@ -2333,29 +2465,36 @@ mod tests {
 
     #[test]
     fn tailrace_flow_refuses_self_outflow_duplicate_and_bad_factors() {
-        for (flow, expected_field) in [
+        for (flow, expected_field, expected_message) in [
             (
                 r#"{ "outflow_influences": [{ "hydro_id": 10, "factor": 1.0 }] }"#,
                 "hydros[0].tailrace_flow.outflow_influences[0].hydro_id",
+                "Hydro \"H10\" (id=10): the hydro lists itself in outflow_influences; a hydro's own \
+                 outflow is set by own_outflow_factor, not by listing itself",
             ),
             (
                 r#"{ "incremental_inflow_influences": [
                     { "hydro_id": 20, "factor": 1.0 }, { "hydro_id": 20, "factor": 0.5 }
                 ] }"#,
                 "hydros[0].tailrace_flow.incremental_inflow_influences[1].hydro_id",
+                "Hydro \"H10\" (id=10): Hydro (id=20) is listed more than once in \
+                 incremental_inflow_influences",
             ),
             (
                 r#"{ "outflow_influences": [{ "hydro_id": 20, "factor": -0.1 }] }"#,
                 "hydros[0].tailrace_flow.outflow_influences[0].factor",
+                r#"Hydro "H10" (id=10): factor must be finite and >= 0, got -0.1"#,
             ),
             (
                 r#"{ "own_outflow_factor": -1.0 }"#,
                 "hydros[0].tailrace_flow.own_outflow_factor",
+                r#"Hydro "H10" (id=10): own_outflow_factor must be finite and >= 0, got -1"#,
             ),
         ] {
             let err = parse_single_tailrace_flow(flow).unwrap_err();
             assert!(
-                matches!(&err, LoadError::SchemaError { field, .. } if field == expected_field),
+                matches!(&err, LoadError::SchemaError { field, .. } if field == expected_field)
+                    && err.schema_message().as_deref() == Some(expected_message),
                 "tailrace_flow = {flow}: got {err:?}"
             );
         }
@@ -2387,6 +2526,48 @@ mod tests {
             ),
         ])
         .unwrap();
+    }
+
+    #[test]
+    fn tailrace_flow_cites_the_plant_and_the_influence_listed_twice() {
+        let twice = r#", "tailrace_flow": { "incremental_inflow_influences": [
+            { "hydro_id": 20, "factor": 1.0 }, { "hydro_id": 20, "factor": 0.5 }
+        ] }"#;
+        for (entries, listed) in [
+            (
+                vec![
+                    hydro_with_tailrace_flow(10, twice),
+                    hydro_with_tailrace_flow(20, ""),
+                ],
+                r#"Hydro "H20" (id=20)"#,
+            ),
+            (vec![hydro_with_tailrace_flow(10, twice)], "Hydro (id=20)"),
+        ] {
+            let err = parse_tailrace_flow_hydros(&entries).unwrap_err();
+            let Some(message) = err.schema_message() else {
+                panic!("expected SchemaError, got: {err:?}");
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "Hydro \"H10\" (id=10): {listed} is listed more than once in \
+                     incremental_inflow_influences"
+                )
+            );
+        }
+
+        let err = parse_single_tailrace_flow(
+            r#"{ "outflow_influences": [{ "hydro_id": 10, "factor": 1.0 }] }"#,
+        )
+        .unwrap_err();
+        let Some(message) = err.schema_message() else {
+            panic!("expected SchemaError, got: {err:?}");
+        };
+        assert_eq!(
+            message,
+            "Hydro \"H10\" (id=10): the hydro lists itself in outflow_influences; a hydro's own \
+             outflow is set by own_outflow_factor, not by listing itself"
+        );
     }
 
     #[test]
@@ -2435,6 +2616,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Hydro "Bad" (id=0): evaporation coefficients_mm must have exactly 12 elements (one per calendar month), got 2"#
+                );
                 assert!(
                     field.contains("coefficients_mm"),
                     "field should contain 'coefficients_mm', got: {field}"
@@ -2785,6 +2970,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Hydro "ReservoirEvap" (id=0): evaporation reference_volumes_hm3 must have exactly 12 elements (one per calendar month), got 11"#
+                );
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -2860,6 +3049,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Hydro "ReservoirEvap" (id=0): evaporation reference_volumes_hm3[0] (25000) must be <= max_storage_hm3 (20000)"#
+                );
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -2904,6 +3097,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Hydro "ReservoirEvap" (id=0): evaporation reference_volumes_hm3[0] (500) must be >= min_storage_hm3 (1000)"#
+                );
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -3081,6 +3278,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Hydro "AlphaPlant" (id=1): unit_groups is required: declare at least one group with id, name, bus_id, min/max_generation_mw and min/max_turbined_m3s"#
+                );
                 assert_eq!(field, "hydros[0].unit_groups");
                 assert!(
                     message.contains("unit_groups is required"),
@@ -3258,6 +3459,11 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         assert!(
+            err.schema_message().as_deref()
+                == Some(r#"Hydro "Bad" (id=0): min_turbined_m3s must be >= 0, got -1"#),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field == "hydros[0].unit_groups[0].min_turbined_m3s"),
             "expected SchemaError naming hydros[0].unit_groups[0].min_turbined_m3s, got: {err:?}"
         );
@@ -3292,6 +3498,11 @@ mod tests {
         let f = write_json(json);
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
+        assert!(
+            err.schema_message().as_deref()
+                == Some(r#"Hydro "Bad" (id=0): max_turbined_m3s must be >= 0, got -100"#),
+            "{err:?}"
+        );
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field == "hydros[0].unit_groups[0].max_turbined_m3s"),
             "expected SchemaError naming hydros[0].unit_groups[0].max_turbined_m3s, got: {err:?}"

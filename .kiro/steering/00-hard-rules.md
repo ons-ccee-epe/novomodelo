@@ -96,7 +96,8 @@ Prose documentation integrity rules (scope matrix, the single adaptation, the si
 CLI localization invariants (catalog shape, never-translated tokens, number formatting, mask-anchor consts, delegation) are codified in `.claude/rules/cli-i18n.md`, which auto-loads when editing `crates/novomodelo-cli/src/i18n/**`.
 
 When modifying hot-path code (`training/forward/`, `training/backward/`,
-`training/training.rs`, `simulation/pipeline.rs`, `training/lower_bound.rs`),
+`training/training.rs`, `simulation/pipeline.rs`, `simulation/extraction.rs`,
+`training/lower_bound.rs`),
 read:
 → `.claude/architecture-rules.md`
 

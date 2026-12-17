@@ -29,6 +29,7 @@
 
 pub mod diagnostic;
 pub mod dimensional;
+mod locator;
 pub mod productivity_resolution;
 pub mod referential;
 pub mod rules;
@@ -39,10 +40,13 @@ pub mod structural;
 
 use std::path::PathBuf;
 
+use novomodelo_core::entity_label::EntityKind;
+
 use crate::{ConstraintReason, LoadError};
 
+pub use self::locator::{DataReadKind, EntityLocator};
+
 use self::diagnostic::Diagnostic;
-use self::referential::EntityLocator;
 
 // ── Severity ─────────────────────────────────────────────────────────────────
 
@@ -104,14 +108,10 @@ pub enum ErrorKind {
 
 /// A single diagnostic emitted during validation.
 ///
-/// Each entry records the source file, the affected entity (if any), the kind of
-/// problem, and a human-readable message.
+/// Each entry records the source file, the affected entity (if any) and the
+/// typed finding; its severity, kind and text derive from the finding.
 #[derive(Debug, Clone)]
 pub struct ValidationEntry {
-    /// Severity of this diagnostic.
-    pub severity: Severity,
-    /// Categorised kind of the problem.
-    pub kind: ErrorKind,
     /// Path to the file in which the problem was detected.
     pub file: PathBuf,
     /// Optional identifier of the entity involved (e.g., `"hydro_042"`).
@@ -121,6 +121,18 @@ pub struct ValidationEntry {
 }
 
 impl ValidationEntry {
+    /// The severity of the finding's rule.
+    #[must_use]
+    pub fn severity(&self) -> Severity {
+        self.diagnostic.rule().severity
+    }
+
+    /// The kind of the finding's rule.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        self.diagnostic.rule().kind
+    }
+
     /// The finding's English text.
     #[must_use]
     pub fn message(&self) -> String {
@@ -139,22 +151,54 @@ impl ValidationEntry {
         self.locator.as_ref()
     }
 
-    /// The finding as one `[Kind] file (entity): text` line.
+    /// The finding as one `[Kind] file (entity): text` line; `(entity)` is left out when the recorded
+    /// entity is a plant or a bus that the finding's English text already cites.
     #[must_use]
     pub fn line(&self, text: impl std::fmt::Display) -> String {
         self.line_at(self.entity.as_deref(), text)
     }
 
-    /// The finding's line with `entity` in place of the recorded entity.
+    /// The finding's line with `entity` and `text` in place of the recorded ones; `(entity)` is left out
+    /// when the recorded entity and the English text say so, whatever the language of `entity` and `text`.
     #[must_use]
     pub fn line_at(&self, entity: Option<&str>, text: impl std::fmt::Display) -> String {
-        let file = self.file.display();
-        if let Some(entity) = entity {
-            format!("[{:?}] {file} ({entity}): {text}", self.kind)
-        } else {
-            format!("[{:?}] {file}: {text}", self.kind)
-        }
+        let entity =
+            entity.filter(|_| !names_cited_entity(self.entity.as_deref(), &self.message()));
+        let line = located_message(&self.file.display().to_string(), entity, &text.to_string());
+        format!("[{:?}] {line}", self.kind())
     }
+}
+
+/// Whether `entity` is a plant or a bus that the English `message` already cites.
+pub(crate) fn names_cited_entity(entity: Option<&str>, message: &str) -> bool {
+    entity.is_some_and(|entity| is_plant_or_bus(entity) && cites(message, entity))
+}
+
+/// A diagnostic's `file (entity): message` text; `(entity)` is left out when `entity` is `None`.
+pub(crate) fn located_message(file: &str, entity: Option<&str>, message: &str) -> String {
+    match entity {
+        Some(entity) => format!("{file} ({entity}): {message}"),
+        None => format!("{file}: {message}"),
+    }
+}
+
+/// Whether `entity` is a plant or a bus as [`EntityLabel`](novomodelo_core::EntityLabel) writes
+/// it, alone or leading a longer locator such as `Hydro "FURNAS" (id=6) unit group 0`.
+pub(crate) fn is_plant_or_bus(entity: &str) -> bool {
+    EntityKind::ALL.iter().any(|kind| {
+        entity
+            .strip_prefix(kind.word())
+            .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+/// Whether `message` holds `entity` as whole words: `stage 1` is not cited by `stage 10`.
+pub(crate) fn cites(message: &str, entity: &str) -> bool {
+    message.match_indices(entity).any(|(start, found)| {
+        let before = message[..start].chars().next_back();
+        let after = message[start + found.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
 }
 
 // ── ValidationContext ─────────────────────────────────────────────────────────
@@ -188,7 +232,7 @@ impl ValidationContext {
         Self::default()
     }
 
-    /// Adds a typed diagnostic, with the kind and severity of its rule.
+    /// Adds a typed diagnostic.
     pub fn record(
         &mut self,
         file: impl Into<PathBuf>,
@@ -220,10 +264,7 @@ impl ValidationContext {
         locator: Option<EntityLocator>,
         diagnostic: Diagnostic,
     ) {
-        let rule = diagnostic.rule();
         self.entries.push(ValidationEntry {
-            severity: rule.severity,
-            kind: rule.kind,
             file,
             entity,
             locator,
@@ -234,7 +275,7 @@ impl ValidationContext {
     /// Returns `true` if any error-severity diagnostics have been collected.
     #[must_use]
     pub fn has_errors(&self) -> bool {
-        self.entries.iter().any(|e| e.severity == Severity::Error)
+        self.entries.iter().any(|e| e.severity() == Severity::Error)
     }
 
     /// Returns the number of error-severity diagnostics without allocating.
@@ -242,7 +283,7 @@ impl ValidationContext {
     pub fn error_count(&self) -> usize {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Error)
+            .filter(|e| e.severity() == Severity::Error)
             .count()
     }
 
@@ -251,7 +292,7 @@ impl ValidationContext {
     pub fn errors(&self) -> Vec<&ValidationEntry> {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Error)
+            .filter(|e| e.severity() == Severity::Error)
             .collect()
     }
 
@@ -260,7 +301,7 @@ impl ValidationContext {
     pub fn warnings(&self) -> Vec<&ValidationEntry> {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Warning)
+            .filter(|e| e.severity() == Severity::Warning)
             .collect()
     }
 
@@ -275,8 +316,9 @@ impl ValidationContext {
     ///
     /// Returns [`LoadError::ConstraintError`] if any error-severity diagnostics
     /// were collected.  Its text is all error messages joined by newlines, formatted as
-    /// `[ErrorKind] file (entity): message`, and its [`ConstraintReason::Findings`] reason
-    /// carries the error findings themselves.
+    /// `[ErrorKind] file (entity): message` with `(entity)` left out when the entity is a plant or a
+    /// bus that the message already cites, and its [`ConstraintReason::Findings`] reason carries the
+    /// error findings themselves.
     ///
     /// # Examples
     ///
@@ -300,7 +342,7 @@ impl ValidationContext {
         let entries: Vec<ValidationEntry> = self
             .entries
             .into_iter()
-            .filter(|e| e.severity == Severity::Error)
+            .filter(|e| e.severity() == Severity::Error)
             .collect();
 
         if entries.is_empty() {
@@ -320,11 +362,13 @@ mod tests {
     use std::path::Path;
 
     use super::diagnostic::{
-        ReferentialDiagnostic, SchemaDiagnostic, SobolDiagnostic, StructuralDiagnostic,
+        DimensionalDiagnostic, ProductivityResolutionDiagnostic, ReferentialDiagnostic,
+        SchemaDiagnostic, SobolDiagnostic, StructuralDiagnostic,
     };
     use super::*;
     use crate::schema_reason::common::CommonReason;
     use crate::{JsonSyntaxError, ParseDetail, SchemaReason};
+    use novomodelo_core::{EntityId, EntityLabel};
 
     #[test]
     fn record_at_records_the_locator_and_its_display() {
@@ -842,6 +886,135 @@ mod tests {
             unused.is_empty(),
             "allowlisted entity expressions no longer recorded:\n{}",
             unused.join("\n")
+        );
+    }
+
+    #[test]
+    fn located_message_names_a_plant_or_a_bus_once() {
+        for (entity, message, expected) in [
+            (
+                r#"Hydro "LAJES" (id=124)"#,
+                r#"Hydro "LAJES" (id=124): initial storage lies above the maximum storage"#,
+                r#"f.json: Hydro "LAJES" (id=124): initial storage lies above the maximum storage"#,
+            ),
+            (
+                r#"Thermal "ST.CRUZ NOVA" (id=86)"#,
+                r#"anticipated Thermal "ST.CRUZ NOVA" (id=86) has no lead"#,
+                r#"f.json: anticipated Thermal "ST.CRUZ NOVA" (id=86) has no lead"#,
+            ),
+            (
+                r#"Bus "D'OESTE" (id=2)"#,
+                r#"Bus "D'OESTE" (id=2): deficit segments are not increasing"#,
+                r#"f.json: Bus "D'OESTE" (id=2): deficit segments are not increasing"#,
+            ),
+            (
+                r#"Hydro "FURNAS" (id=6) unit group 3"#,
+                r#"Hydro "FURNAS" (id=6) unit group 3: min_turbined_m3s (9) > max_turbined_m3s (6)"#,
+                r#"f.json: Hydro "FURNAS" (id=6) unit group 3: min_turbined_m3s (9) > max_turbined_m3s (6)"#,
+            ),
+        ] {
+            let shown = Some(entity).filter(|_| !names_cited_entity(Some(entity), message));
+            assert_eq!(located_message("f.json", shown, message), expected);
+        }
+    }
+
+    #[test]
+    fn located_message_keeps_every_other_entity() {
+        for (entity, message, expected) in [
+            (
+                Some("hydro_id=6, stage_id=0"),
+                r#"Hydro "FURNAS" (id=6): min_storage_hm3 is negative"#,
+                r#"f.json (hydro_id=6, stage_id=0): Hydro "FURNAS" (id=6): min_storage_hm3 is negative"#,
+            ),
+            (
+                Some(r#"Hydro "FURNAS" (id=6) unit group 3"#),
+                r#"Hydro "FURNAS" (id=6) unit group 30 has no bus"#,
+                r#"f.json (Hydro "FURNAS" (id=6) unit group 3): Hydro "FURNAS" (id=6) unit group 30 has no bus"#,
+            ),
+            (
+                Some(r#"Hydro "FURNAS" (id=6)"#),
+                "initial storage lies above the maximum storage",
+                r#"f.json (Hydro "FURNAS" (id=6)): initial storage lies above the maximum storage"#,
+            ),
+            (
+                Some("post_study_water_stages"),
+                "stages.json omits `post_study_water_stages`",
+                "f.json (post_study_water_stages): stages.json omits `post_study_water_stages`",
+            ),
+            (
+                Some("BusDeficitOverrideRow[0]"),
+                "BusDeficitOverrideRow[0] references non-existent Bus 9",
+                "f.json (BusDeficitOverrideRow[0]): BusDeficitOverrideRow[0] references non-existent Bus 9",
+            ),
+            (None, "no stage is declared", "f.json: no stage is declared"),
+        ] {
+            let shown = entity.filter(|_| !names_cited_entity(entity, message));
+            assert_eq!(located_message("f.json", shown, message), expected);
+        }
+    }
+
+    #[test]
+    fn a_localized_line_follows_the_english_cited_decision() {
+        let furnas = EntityLabel::hydro("FURNAS", EntityId(5));
+        let mut ctx = ValidationContext::new();
+        ctx.record_at(
+            "system/fpha_hyperplanes.parquet",
+            furnas.clone().into(),
+            DimensionalDiagnostic::FphaHyperplanesMissing {
+                hydro: furnas.clone(),
+            },
+        );
+        ctx.record_at(
+            "constraints/ncs_bounds.parquet",
+            furnas.into(),
+            ReferentialDiagnostic::NcsBoundsInvalidStage {
+                row: 0,
+                stage_id: 9,
+            },
+        );
+        let entries = ctx.errors();
+        let uhe = r#"UHE "FURNAS" (id=5)"#;
+
+        assert_eq!(
+            entries[0].line_at(Some(uhe), format!("{uhe}: sem hiperplanos FPHA")),
+            format!(
+                "[DimensionMismatch] system/fpha_hyperplanes.parquet: {uhe}: sem hiperplanos FPHA"
+            )
+        );
+        assert_eq!(
+            entries[1].line_at(Some(uhe), "estagio invalido"),
+            format!("[InvalidReference] constraints/ncs_bounds.parquet ({uhe}): estagio invalido")
+        );
+    }
+
+    #[test]
+    fn into_result_names_the_entity_once_per_line() {
+        let furnas = EntityLabel::hydro("FURNAS", EntityId(6));
+        let doeste = EntityLabel::hydro("D'OESTE", EntityId(124));
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/fpha_hyperplanes.parquet",
+            Some(furnas.to_string()),
+            DimensionalDiagnostic::FphaHyperplanesMissing { hydro: furnas },
+        );
+        ctx.record(
+            "system/hydro_production_models.json",
+            Some("hydro_id=124, stage_id=0"),
+            ProductivityResolutionDiagnostic::NotSupplied {
+                hydro: doeste,
+                stage_id: 0,
+            },
+        );
+        let err = ctx.into_result().unwrap_err();
+        let expected = concat!(
+            r#"[DimensionMismatch] system/fpha_hyperplanes.parquet: Hydro "FURNAS" (id=6) is configured with FPHA model but has no FPHA hyperplanes"#,
+            "\n",
+            r#"[DimensionMismatch] system/hydro_production_models.json (hydro_id=124, stage_id=0): no productivity_mw_per_m3s available for Hydro "D'OESTE" (id=124) at stage_id=0: not supplied by system/hydro_production_models.json and not present in system/hydro_energy_productivity.parquet"#,
+        );
+        assert_eq!(
+            err.to_string().strip_prefix("constraint violation: "),
+            Some(expected),
+            "{err:?}"
         );
     }
 }

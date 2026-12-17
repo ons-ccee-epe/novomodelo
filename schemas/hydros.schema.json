@@ -418,11 +418,11 @@
     },
     "RawHydroPenaltyOverrides": {
       "additionalProperties": false,
-      "description": "Entity-level hydro penalty overrides.\n\nEach field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value, and a given one must be >= 0.",
+      "description": "Entity-level hydro penalty overrides.\n\nEach field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value, and a given one must lie in the range that field states.",
       "properties": {
         "diversion_cost": {
           "default": null,
-          "description": "Diversion flow penalty ($/(m³/s·h)).",
+          "description": "Diversion flow penalty ($/(m³/s·h)). Must be >= 0.",
           "format": "double",
           "type": [
             "number",
@@ -431,7 +431,7 @@
         },
         "evaporation_violation_cost": {
           "default": null,
-          "description": "Symmetric evaporation violation penalty of this plant, applied in both\ndirections ($/(m³/s·h)).",
+          "description": "Symmetric evaporation violation penalty of this plant, applied in both\ndirections ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -440,7 +440,7 @@
         },
         "filling_target_violation_cost": {
           "default": null,
-          "description": "Filling-target violation penalty ($/hm³).",
+          "description": "Filling-target violation penalty ($/hm³). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -449,7 +449,7 @@
         },
         "fpha_violation_cost": {
           "default": null,
-          "description": "FPHA plane violation cost ($/`MWh`).",
+          "description": "FPHA plane violation cost ($/`MWh`). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -458,7 +458,7 @@
         },
         "generation_violation_below_cost": {
           "default": null,
-          "description": "Generation below-minimum violation penalty ($/`MWh`).",
+          "description": "Generation below-minimum violation penalty ($/`MWh`). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -467,7 +467,7 @@
         },
         "inflow_nonnegativity_cost": {
           "default": null,
-          "description": "Inflow non-negativity penalty ($/(m³/s·h)).",
+          "description": "Inflow non-negativity penalty ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -476,7 +476,7 @@
         },
         "outflow_violation_above_cost": {
           "default": null,
-          "description": "Outflow above-maximum violation penalty ($/(m³/s·h)).",
+          "description": "Outflow above-maximum violation penalty ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -485,7 +485,7 @@
         },
         "outflow_violation_below_cost": {
           "default": null,
-          "description": "Outflow below-minimum violation penalty ($/(m³/s·h)).",
+          "description": "Outflow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -494,7 +494,7 @@
         },
         "spillage_cost": {
           "default": null,
-          "description": "Spillage penalty ($/(m³/s·h)).",
+          "description": "Spillage penalty ($/(m³/s·h)). Must be >= 0.",
           "format": "double",
           "type": [
             "number",
@@ -503,7 +503,7 @@
         },
         "storage_violation_below_cost": {
           "default": null,
-          "description": "Storage below-minimum violation penalty ($/hm³).",
+          "description": "Storage below-minimum violation penalty ($/hm³). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -512,7 +512,7 @@
         },
         "turbined_cost": {
           "default": null,
-          "description": "Turbined-flow regularization cost ($/(m³/s·h)).",
+          "description": "Turbined-flow regularization cost ($/(m³/s·h)). Must be >= 0.",
           "format": "double",
           "type": [
             "number",
@@ -521,7 +521,7 @@
         },
         "turbined_violation_below_cost": {
           "default": null,
-          "description": "Turbined-flow below-minimum violation penalty ($/(m³/s·h)).",
+          "description": "Turbined-flow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": [
             "number",
@@ -530,7 +530,7 @@
         },
         "water_withdrawal_violation_cost": {
           "default": null,
-          "description": "Symmetric water withdrawal violation penalty of this plant, applied in\nboth directions ($/(m³/s·h)).",
+          "description": "Symmetric water withdrawal violation penalty of this plant, applied in\nboth directions ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": [
             "number",

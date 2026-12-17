@@ -79,7 +79,7 @@ BOUNDARY_SOURCE_LABEL =   Source:
 BOUNDARY_RECONCILIATION_LABEL =   Reconciliation: 
 BOUNDARY_DROPPED_LABEL =   Dropped:        
 BOUNDARY_DIMENSION_ONLY = dimension-only load (entity manifest absent)
-boundary_cuts_loaded =   Cuts loaded:    10000 (priced at 2031-12-01)
+boundary_cuts_loaded =   Cuts loaded:    10000 (405 active, priced at 2031-12-01)
 boundary_source =   Source:         /case/boundary
 boundary_reconciliation =   Reconciliation: 2184 copied
 boundary_dropped =   Dropped:        2 source slot(s)
@@ -153,6 +153,7 @@ simulation_error = LP infeasible at scenario 5, stage 3: primal infeasible
 stochastic_error = insufficient data: no valid historical windows found
 policy_load_error = Policy directory not found: out/policy. Cannot warm-start without a prior policy.
 checkpoint_write_prefix = checkpoint write at iteration 2
+forward_pass_export_write_prefix = forward-pass export write failed at iteration 2
 lp_infeasible = LP infeasible at stage 12, iteration 3, scenario 47
 load_error = parse error in stages.json: unexpected end of input
 output_error = serialization error for entity hydros: unsupported field type
@@ -247,11 +248,11 @@ PARSE_INVALID_UTF8 = invalid UTF-8 was detected in one or more arguments
 # case: DiagnosticText
 diagnostic = required file 'system/hydros.json' not found in case directory
 library_warning = None
-entity = Hydro 5 unit group 2
+entity = Hydro "Furnas" (id=5) unit group 2
 
 # case: CommandText
 validate_valid_case = Valid case: 1 buses, 2 hydros, 3 thermals, 4 lines
-validate_boundary_priced = boundary policy priced at 2031-12-01
+validate_boundary_priced = boundary policy priced at 2031-12-01: 10000 cuts, 405 active
 VALIDATE_BOUNDARY_DIMENSION_ONLY = dimension-only load (entity manifest absent); no per-family tally
 validate_boundary_reconciliation = boundary reconciliation: 2184 copied
 BANNER_TAGLINE = Power systems in Rust
@@ -348,7 +349,7 @@ invalid_correlation_reason = no 'default' profile found and 3 profiles exist; ad
 invalid_par_parameters_reason = zero standard deviation with ar_order=2: AR model requires nonzero variance to normalize coefficients
 insufficient_data_reason = V3.4: external ncs library has 7 rows for stage 1 which is not exactly divisible by 3 entities; each stage must have a whole number of scenarios
 unsupported_noise_method_reason = selective/representative sampling is not supported by the opening tree generator; provide a pre-built tree instead
-par_order_detail = PAR order differs from the source at 3 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)\n  hydro 4 season 2: source order 3, destination order 5\n... and 2 more
+par_order_detail = PAR order differs from the source at 3 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)\n  Hydro "Furnas" (id=4) season 2: source order 3, destination order 5\n... and 2 more
 
 # case: extra
 COLOR_LONG_HELP = Control ANSI color output on stdout and stderr.\n\n`always` forces color on (useful under `mpiexec` which pipes output through a non-TTY). `never` disables all color. `auto` lets the terminal detection decide.

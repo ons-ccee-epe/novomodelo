@@ -10,17 +10,15 @@ use novomodelo_solver::SolverInterface;
 use crate::{
     SddpError,
     context::{StageContext, TrainingContext},
-    cut::FutureCostFunction,
+    cut::{FutureCostFunction, binding_count::fold_slot_increments_into_sync},
     risk_measure::RiskMeasure,
     setup::node_graph::NodeId,
-    solve::StageOpeningSolver,
-    training::stage_solve_prep::StateSource,
+    solve::{StageOpeningSolver, stage_solve_prep::StateSource},
     workspace::{BasisStoreSliceMut, SolverWorkspace},
 };
 
 use super::{
     BackwardNodeParams, StagedCut, SuccessorChild, SuccessorOutcomes, SuccessorSpec,
-    binding_count::fold_slot_increments_into_sync,
     lp_setup::{
         load_backward_lp, pin_child_lp, resolve_backward_basis, resolve_opening_noise,
         save_basis_at_omega_zero,

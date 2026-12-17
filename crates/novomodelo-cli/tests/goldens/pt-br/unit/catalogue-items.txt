@@ -79,7 +79,7 @@ BOUNDARY_SOURCE_LABEL =   Origem:
 BOUNDARY_RECONCILIATION_LABEL =   Reconciliação:     
 BOUNDARY_DROPPED_LABEL =   Descartados:       
 BOUNDARY_DIMENSION_ONLY = carregamento verificado apenas pelas dimensões (manifesto de entidades ausente)
-boundary_cuts_loaded =   Cortes carregados: 10000 (política precificada em 2031-12-01)
+boundary_cuts_loaded =   Cortes carregados: 10000 (405 ativos, política precificada em 2031-12-01)
 boundary_source =   Origem:            /case/boundary
 boundary_reconciliation =   Reconciliação:     2184 copied
 boundary_dropped =   Descartados:       2 source slot(s)
@@ -153,6 +153,7 @@ simulation_error = PL inviável no cenário 5, estágio 3: primal infeasible
 stochastic_error = dados insuficientes: no valid historical windows found
 policy_load_error = Diretório da política não encontrado: out/policy. Não é possível usar a partida a quente (warm-start) sem uma política anterior.
 checkpoint_write_prefix = gravação do checkpoint na iteração 2
+forward_pass_export_write_prefix = gravação da exportação das simulações forward na iteração 2
 lp_infeasible = PL inviável no estágio 12, iteração 3, cenário 47
 load_error = erro de análise sintática em stages.json: dado inválido: unexpected end of input
 output_error = erro de serialização da entidade hydros: unsupported field type
@@ -247,11 +248,11 @@ PARSE_INVALID_UTF8 = foi detectado UTF-8 inválido em um ou mais argumentos
 # case: DiagnosticText
 diagnostic = arquivo obrigatório 'system/hydros.json' não encontrado no diretório do caso
 library_warning = Some("max_active_per_stage (5) é menor que forward_passes (10): em um estágio cujo conjunto de linhas recebe 10 linhas por iteração, o limite elimina a cada iteração todas as linhas que esta execução adicionou em uma iteração anterior; as linhas carregadas de uma política não são afetadas")
-entity = grupo de unidades geradoras 2 da UHE 5
+entity = grupo de unidades geradoras 2 da UHE "Furnas" (id=5)
 
 # case: CommandText
 validate_valid_case = Caso válido: 1 barramento, 2 UHE, 3 UTE, 4 linhas
-validate_boundary_priced = política de fronteira precificada em 2031-12-01
+validate_boundary_priced = política de fronteira precificada em 2031-12-01: 10000 cortes, 405 ativos
 VALIDATE_BOUNDARY_DIMENSION_ONLY = carregamento verificado apenas pelas dimensões (manifesto de entidades ausente); sem contagem por família
 validate_boundary_reconciliation = reconciliação da política de fronteira: 2184 copied
 BANNER_TAGLINE = Sistemas elétricos de potência em Rust
@@ -348,7 +349,7 @@ invalid_correlation_reason = nenhum perfil 'default' encontrado e existem 3 perf
 invalid_par_parameters_reason = desvio padrão zero com ar_order=2: o modelo AR exige variância não nula para normalizar os coeficientes
 insufficient_data_reason = V3.4: a biblioteca externa de ncs tem 7 linhas para o estágio 1, o que não é exatamente divisível por 3 entidades; cada estágio deve ter um número inteiro de cenários
 unsupported_noise_method_reason = a amostragem seletiva/representativa não é suportada pelo gerador da árvore de aberturas; forneça uma árvore pré-construída
-par_order_detail = a ordem do modelo PAR difere da origem em 3 pares UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)\n  UHE 4 período sazonal 2: ordem na origem 3, ordem no destino 5\n... e mais 2
+par_order_detail = a ordem do modelo PAR difere da origem em 3 pares UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)\n  UHE "Furnas" (id=4) período sazonal 2: ordem na origem 3, ordem no destino 5\n... e mais 2
 
 # case: extra
 COLOR_LONG_HELP = Controla a saída colorida ANSI no stdout e no stderr.\n\n`always` força a ativação da cor (útil com `mpiexec`, que encaminha a saída por um canal que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.\n\nValores possíveis:\n- auto:   Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)\n- always: Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY\n- never:  Nunca emite sequências de escape de cor ANSI\n\n[padrão: auto]

@@ -1,13 +1,12 @@
 # case: locator
 Row = HydroBoundsRow[3]
 Season = período sazonal 2
-UnitGroup = grupo de unidades geradoras 2 da UHE 5
+UnitGroup = grupo de unidades geradoras 2 da UHE "Furnas" (id=5)
 CorrelationEntity = entidade de correlação (inflow, 3)
 BoundaryPlant = hydros[hydro_id=3]
 ConstraintTerm = restrição genérica 7 termo[2]
 DataRead = restrição genérica 7 termo de dados bus_load_value(3)
 DataRead(WithoutConstraint) = hydro_availability(3)
-NamedEntity = UHE Furnas (id=3)
 CorrelationGroup(Quoted) = grupo de correlação 'sul'
 CorrelationGroup = grupo de correlação sul
 CorrelationProfileGroup = grupo 'sul' do perfil 'seca'
@@ -26,6 +25,12 @@ Entity(GenericConstraint) = restrição genérica 1
 Entity(Stage) = estágio 1
 Entity(stage) = estágio 1
 Entity(node) = nó 1
+Labelled(Hydro "Furnas" (id=5)) = UHE "Furnas" (id=5)
+Labelled(Hydro (id=5)) = UHE (id=5)
+Labelled(Thermal "Furnas" (id=5)) = UTE "Furnas" (id=5)
+Labelled(Thermal (id=5)) = UTE (id=5)
+Labelled(Bus "Furnas" (id=5)) = barramento "Furnas" (id=5)
+Labelled(Bus (id=5)) = barramento (id=5)
 
 # case: sddp-warnings
 sddp.training.fused_terminal_slice_missing = fatia terminal fundida ausente para uma folha terminal External que atende ao predicado (nó 1); resolvendo diretamente o PL deste nó filho (preserva a correção — a captura da simulação forward deveria tê-la preenchido)
@@ -39,7 +44,7 @@ sddp.setup.post_study_delivery_without_boundary = 1 usina termelétrica com desp
 sddp.setup.training_enumerated_simulation_sampled = o treinamento declara seleção de cenários enumerada, mas a simulação declara amostrada: o limite inferior exato da enumeração exaustiva do treinamento está disponível, mas as estatísticas ponderadas da simulação censitária não estão, pois a simulação amostra seus cenários
 sddp.setup.simulation_enumerated_training_sampled = a simulação declara seleção de cenários enumerada, mas o treinamento declara amostrada: as estatísticas ponderadas da simulação censitária estão disponíveis, mas o limite inferior exato não está, pois o treinamento amostra seus cenários
 sddp.production.fpha_no_turbine_capacity = a usina hidrelétrica 1 (id=1) solicita FPHA, mas não tem capacidade de turbinamento (max_turbined_m3s = 1, max_generation_mw = 1); modelando-a com produtibilidade zero
-sddp.production.fpha_fit_deviation = o ajuste da FPHA da usina hidrelétrica 1 (estágio 1) desvia 1.0% da função de produção exata (|Δ| médio 1.0 MW, máx 1.0 MW); a aproximação por envoltória convexa é ruim aqui — tipicamente uma superfície de produção fortemente não côncava que nenhuma correção α única consegue acompanhar
+sddp.production.fpha_fit_deviation = o ajuste da FPHA da usina hidrelétrica 1 (id=1) (estágio 1) desvia 1.0% da função de produção exata (|Δ| médio 1.0 MW, máx 1.0 MW); a aproximação por envoltória convexa é ruim aqui — tipicamente uma superfície de produção fortemente não côncava que nenhuma correção α única consegue acompanhar
 sddp.production.evaporation_without_geometry = a usina hidrelétrica 1 (id=1) tem evaporation_coefficients_mm, mas não tem dados de geometria em hydro_geometry.parquet; desabilitando a evaporação para esta usina hidrelétrica
 sddp.production.evaporation_zero_area = a usina hidrelétrica 1 (id=1) tem evaporation_coefficients_mm, mas todos os valores de area_km2 em hydro_geometry.parquet são zero; desabilitando a evaporação para esta usina hidrelétrica (área de superfície zero produz evaporação zero)
 sddp.solve.stage_lp_hard_generic_constraints = o PL inviável do estágio 1 (cenário 1, iteração 1) contém restrições genéricas sem folga: 1
@@ -60,16 +65,16 @@ stochastic.estimation.constant_series = a usina hidrelétrica 1 tem série const
 stochastic.estimation.near_zero_standardized_variance = a usina hidrelétrica 1 tem variância padronizada de vazão afluente próxima de zero (desvio padrão 1) no período sazonal 1 (incluída na correlação; autovalor próximo de zero esperado)
 
 # case: io-warnings
-io.estimation.std_ratio_diverges = usina hidrelétrica 1 período sazonal 1->1: a razão de desvio padrão diverge 1.0x entre o valor do usuário (1.00) e o estimado (1.00)
+io.estimation.std_ratio_diverges = UHE "Furnas" (id=5) período sazonal 1->1: a razão de desvio padrão diverge 1.0x entre o valor do usuário (1.00) e o estimado (1.00)
 
 # case: extra
-UnitGroup hydro_id=5 unit_group_id=2 = grupo de unidades geradoras 2 da UHE 5
+UnitGroup hydro=Furnas (id=5) unit_group_id=2 = grupo de unidades geradoras 2 da UHE "Furnas" (id=5)
 DataRead constraint_id=Some(7) kind=BusLoadValue id=3 = restrição genérica 7 termo de dados bus_load_value(3)
 ConstraintTerm constraint_id=7 term_index=2 = restrição genérica 7 termo[2]
 Entity entity_type=Bus id=3 = barramento 3
 CorrelationEntity entity_type=inflow id=3 = entidade de correlação (inflow, 3)
 BoundaryPlant collection=hydros key=hydro_id id=3 = hydros[hydro_id=3]
-NamedEntity entity_type=Hydro name=Furnas id=3 = UHE Furnas (id=3)
+Labelled label=Furnas (id=3) = UHE "Furnas" (id=3)
 CorrelationGroup name=sul quoted=false = grupo de correlação sul
 CorrelationGroup name=sul quoted=true = grupo de correlação 'sul'
 CorrelationProfileGroup group=g1 profile=wet = grupo 'g1' do perfil 'wet'
@@ -82,7 +87,7 @@ referential.UndeclaredEntity location=Entity entity_type=Line id=1 target_entity
 referential.UndeclaredStubContract constraint_id=7 term_index=2 contract_id=4 = restrição genérica 7 termo[2] referencia o contrato de energia 4, que é uma entidade fictícia (stub) sem efeito no PL
 core_validation_error.DuplicateId entity_type=Thermal id=4 = id de UTE duplicado: 4
 core_validation_error.DuplicateId entity_type=Widget id=4 = id de Widget duplicado: 4
-core_validation_error.InvalidReference source_entity_type=Line source_id=1 field_name=source_bus_id referenced_id=9 expected_type=Bus = linha 1 tem referência inválida no campo 'source_bus_id': não existe barramento com id 9
+core_validation_error.InvalidReference source_entity_type=Line source_id=1 source_name=None field_name=source_bus_id referenced_id=9 expected_type=Bus = linha 1 tem referência inválida no campo 'source_bus_id': não existe barramento com id 9
 library_warning stochastic.sampling.out_of_sample_noise_method_not_implemented class=inflow count=2 methods=selective,historical_residuals stage_ids=[3, 4] = a classe 'inflow' tem 2 estágios forward fora da amostra que selecionam ruído selective ou historical_residuals, não implementado na simulação forward; recorrendo ao método de aproximação por média amostral (SAA) para os ids de estágio [3, 4]
 library_warning stochastic.correlation.groups_partially_resolved groups=south_loads,north count=2 = os grupos de correlação 'south_loads' do perfil 'default' (os ids [8, 9] de load não têm ruído), 'north' do perfil 'dry' (o id [3] de inflow não tem ruído) resolvem apenas parte de suas entidades; somente suas entidades resolvidas são correlacionadas
 library_warning sddp.training.fused_terminal_slice_missing node=3 = fatia terminal fundida ausente para uma folha terminal External que atende ao predicado (nó 3); resolvendo diretamente o PL deste nó filho (preserva a correção — a captura da simulação forward deveria tê-la preenchido)

@@ -1,6 +1,6 @@
 //! Integration tests for the `novomodelo validate` subcommand.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs;
 use std::path::Path;
@@ -11,7 +11,7 @@ use arrow::array::{ArrayRef, Float64Array, Int32Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
-use novomodelo_core::EntityId;
+use novomodelo_core::{EntityId, EntityLabel};
 use novomodelo_io::output::write_inflow_seasonal_stats;
 use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
@@ -921,7 +921,7 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
     let nonpositive_mean =
         T.inflow_residual_warning(&InflowResidualWarning::NonpositiveSeasonalMeans {
             named: vec![NonpositiveMeanHydro {
-                hydro: EntityId(0),
+                hydro: EntityLabel::hydro("FURNAS", EntityId(0)),
                 seasons: vec![],
                 stages: vec![(0, 0), (2, 2)],
             }],
@@ -940,6 +940,11 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
         serde_json::json!([{ "type": "iteration_limit", "limit": 2 }]);
     config["simulation"]["selection"]["num_scenarios"] = serde_json::json!(4);
     fs::write(&config_path, config.to_string()).unwrap();
+    let hydros_path = dir.path().join("system/hydros.json");
+    let mut hydros: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hydros_path).unwrap()).unwrap();
+    hydros["hydros"][0]["name"] = serde_json::json!("FURNAS");
+    fs::write(&hydros_path, hydros.to_string()).unwrap();
     let rows: Vec<_> = (0..4)
         .map(|stage_id| InflowSeasonalStatsRow {
             hydro_id: EntityId(0),
@@ -993,6 +998,7 @@ fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
     let hydros_path = dir.path().join("system/hydros.json");
     let mut hydros: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&hydros_path).unwrap()).unwrap();
+    hydros["hydros"][0]["name"] = serde_json::json!("FURNAS");
     hydros["hydros"][0]["entry_stage_id"] = serde_json::json!(2);
     fs::write(&hydros_path, hydros.to_string()).unwrap();
     fs::create_dir_all(dir.path().join("constraints")).unwrap();
@@ -1013,7 +1019,7 @@ fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
     let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
     let finding = T.diagnostic(&Diagnostic::Hydro(
         HydroDiagnostic::PrefillingMinOutflowIgnored {
-            ignored: vec![(0, 0, 20.0)],
+            ignored: vec![(EntityLabel::hydro("FURNAS", EntityId(0)), 0, 20.0)],
         },
     ));
     let warning = format!(
@@ -1531,6 +1537,33 @@ fn append_simulation_only_policy(dir: &Path) {
     );
 }
 
+/// The text of the boundary line `novomodelo validate` prints, up to the boundary date.
+fn boundary_priced_start() -> String {
+    let probe = T.validate_boundary_priced("DATE", 0, 0);
+    probe[..probe.find("DATE").unwrap()].to_owned()
+}
+
+/// The `(cuts, active)` counts of the boundary line `novomodelo validate` prints.
+fn boundary_cut_counts(dir: &Path) -> (usize, usize) {
+    let output = novomodelo()
+        .args(["validate", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    let start = boundary_priced_start();
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with(&start))
+        .unwrap_or_else(|| panic!("no boundary line in: {stdout}"));
+    let mut counts = line
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .filter(|count| !count.is_empty());
+    let active = counts.next().unwrap();
+    let cuts = counts.next().unwrap();
+    (cuts.parse().unwrap(), active.parse().unwrap())
+}
+
 fn validate_json(dir: &Path) -> (std::process::Output, serde_json::Value) {
     let output = novomodelo()
         .args(["validate", dir.to_str().unwrap(), "--json"])
@@ -1557,7 +1590,7 @@ fn boundary_report_summary_prints_and_exits_0() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let date_pos = stdout.find(&T.validate_boundary_priced("2024-03-01"));
+    let date_pos = stdout.find(&format!("{}2024-03-01", boundary_priced_start()));
     let summary_pos = stdout.find(&T.validate_boundary_reconciliation(""));
     assert!(
         date_pos.is_some() && summary_pos.is_some() && date_pos < summary_pos,
@@ -1694,7 +1727,7 @@ fn boundary_mismatched_hydro_set_exits_nonzero_and_names_hydro() {
         .code(1)
         .stdout(predicate::str::contains(T.validation_reason(
             &ValidationReason::PolicyLoad(PolicyLoadReason::BoundaryPlantsNotPriced {
-                hydros: vec![0],
+                hydros: vec![EntityLabel::hydro("H", EntityId(0))],
             }),
         )));
 }
@@ -1720,7 +1753,7 @@ fn boundary_is_reconciled_only_when_the_run_trains() {
         .code(1)
         .stdout(predicate::str::contains(T.validation_reason(
             &ValidationReason::PolicyLoad(PolicyLoadReason::BoundaryPlantsNotPriced {
-                hydros: vec![0],
+                hydros: vec![EntityLabel::hydro("H", EntityId(0))],
             }),
         )));
 
@@ -1767,7 +1800,7 @@ fn boundary_mismatched_hydro_set_json_mode_reports_boundary_reconciliation_error
     assert!(
         value["error"]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("hydro 0")),
+            .is_some_and(|m| m.contains(r#"does not price Hydro "H" (id=0);"#)),
         "expected the offending hydro named in the message, got: {value}"
     );
 }
@@ -2252,7 +2285,8 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_cuts() {
 
 /// A `dynamic` simulation of every cut reads only the active cuts of the terminal
 /// pool, so it is refused over the `policy.boundary` rows of a `level1` run that
-/// deactivated one; the same boundary validates under `simulation.cut_set = active`.
+/// deactivated one; the same boundary validates under `simulation.cut_set = active`,
+/// and under `policy.boundary.cut_set = all`, which activates every boundary row.
 #[test]
 fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     let dir = TempDir::new().unwrap();
@@ -2281,6 +2315,8 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     });
     let (output, value) = validate_json(dir.path());
     assert_eq!(output.status.code(), Some(0), "{value}");
+    let (cuts, active) = boundary_cut_counts(dir.path());
+    assert!(active < cuts, "power: a boundary row must be inactive");
 
     edit_json(&config, |config| {
         config["simulation"]["cut_set"] = serde_json::json!("all");
@@ -2297,6 +2333,13 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     ] {
         assert!(message.contains(fragment), "got: {value}");
     }
+
+    edit_json(&config, |config| {
+        config["policy"]["boundary"]["cut_set"] = serde_json::json!("all");
+    });
+    let (output, value) = validate_json(dir.path());
+    assert_eq!(output.status.code(), Some(0), "{value}");
+    assert_eq!(boundary_cut_counts(dir.path()), (cuts, cuts));
 }
 
 /// A run that fails in-band writes its policy to `policy.partial`, whose bases

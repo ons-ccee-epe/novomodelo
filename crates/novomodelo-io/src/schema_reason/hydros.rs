@@ -2,6 +2,10 @@
 
 use std::fmt;
 
+#[cfg(any(test, feature = "test-support"))]
+use novomodelo_core::EntityId;
+use novomodelo_core::EntityLabel;
+
 /// A schema failure of `hydros.json`; `Display` is the English text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HydrosReason {
@@ -28,18 +32,15 @@ pub enum HydrosReason {
         /// The declared value.
         value: f64,
     },
-    /// A plant id repeated within one influence list.
+    /// A plant repeated within one influence list.
     InfluenceListedTwice {
-        /// The repeated plant id.
-        hydro_id: i32,
+        /// The repeated plant, cited by the name the file gives it.
+        hydro: EntityLabel,
         /// The influence list that repeats it.
         list: &'static str,
     },
     /// A plant listed in its own `outflow_influences`.
-    InfluenceListsItself {
-        /// The plant id.
-        hydro_id: i32,
-    },
+    InfluenceListsItself,
     /// An evaporation array that does not hold twelve elements.
     EvaporationArrayLength {
         /// The evaporation key.
@@ -93,13 +94,12 @@ impl fmt::Display for HydrosReason {
             Self::MustBeFiniteAtLeastZero { name, value } => {
                 write!(f, "{name} must be finite and >= 0, got {value}")
             }
-            Self::InfluenceListedTwice { hydro_id, list } => {
-                write!(f, "hydro {hydro_id} is listed more than once in {list}")
+            Self::InfluenceListedTwice { hydro, list } => {
+                write!(f, "{hydro} is listed more than once in {list}")
             }
-            Self::InfluenceListsItself { hydro_id } => write!(
-                f,
-                "hydro {hydro_id} lists itself in outflow_influences; a hydro's own outflow is \
-                 set by own_outflow_factor, not by listing itself"
+            Self::InfluenceListsItself => f.write_str(
+                "the hydro lists itself in outflow_influences; a hydro's own outflow is \
+                 set by own_outflow_factor, not by listing itself",
             ),
             Self::EvaporationArrayLength { array, len } => write!(
                 f,
@@ -163,14 +163,11 @@ impl HydrosReason {
             (
                 "InfluenceListedTwice",
                 Self::InfluenceListedTwice {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                     list: "outflow_influences",
                 },
             ),
-            (
-                "InfluenceListsItself",
-                Self::InfluenceListsItself { hydro_id: 3 },
-            ),
+            ("InfluenceListsItself", Self::InfluenceListsItself),
             (
                 "EvaporationArrayLength",
                 Self::EvaporationArrayLength {
@@ -213,6 +210,8 @@ mod tests {
         MustBeFiniteAtLeastZero, ReferenceVolumeAboveMax, ReferenceVolumeBelowMin,
         ReferenceVolumeNotFinite, StorageBoundsInverted, UnitGroupsRequired,
     };
+    use novomodelo_core::entity_label::EntityKind;
+    use novomodelo_core::{EntityId, EntityLabel};
 
     #[test]
     fn display_matches_the_pre_migration_text() {
@@ -245,14 +244,14 @@ mod tests {
             ),
             (
                 InfluenceListedTwice {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                     list: "outflow_influences",
                 },
-                "hydro 3 is listed more than once in outflow_influences",
+                "Hydro \"LAJES\" (id=3) is listed more than once in outflow_influences",
             ),
             (
-                InfluenceListsItself { hydro_id: 3 },
-                "hydro 3 lists itself in outflow_influences; a hydro's own outflow is set by \
+                InfluenceListsItself,
+                "the hydro lists itself in outflow_influences; a hydro's own outflow is set by \
                  own_outflow_factor, not by listing itself",
             ),
             (
@@ -303,11 +302,11 @@ mod tests {
         );
         assert_eq!(
             InfluenceListedTwice {
-                hydro_id: 7,
+                hydro: EntityLabel::new(EntityKind::Hydro, None, EntityId(7)),
                 list: "incremental_inflow_influences",
             }
             .to_string(),
-            "hydro 7 is listed more than once in incremental_inflow_influences"
+            "Hydro (id=7) is listed more than once in incremental_inflow_influences"
         );
         assert_eq!(
             MustBeFiniteAtLeastZero {

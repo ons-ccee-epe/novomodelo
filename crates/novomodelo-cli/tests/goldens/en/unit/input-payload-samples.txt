@@ -23,7 +23,7 @@ DuplicateWindowStart = duplicate (thermal_id 7, start_date 2026-01-01) in therma
 BoundValueNotFinite = min_mw must be a finite number, got NaN
 MaxBelowMinForCell = max_mw (5) must be >= min_mw (10) for thermal_id 1, stage_id 3
 DuplicateListId = duplicate hydro_id 5 in hydros
-UnknownPostStudyStage = stage_id 99 of thermal_id 86 is not a post_study_thermal_stages id in stages.json (declared: [121, 122])
+UnknownPostStudyStage = stage_id 99 is not a post_study_thermal_stages id in stages.json (declared: [121, 122])
 
 # case: schema-reason.Column
 RetiredColumn = column "residual_std_ratio" is no longer read; it is derived from the AR coefficients at load; remove the column
@@ -48,6 +48,14 @@ CheckpointForeignEntry = refusing to write a checkpoint: out/policy/notes.txt, f
 PolicyPathCoversOutputDir = ".." names the output directory or one of its ancestors, which a checkpoint write would replace; choose another directory, such as "./policy"
 PolicyPathInRemovedDir = "training" lies inside training, which a run removes whole before writing its outputs; choose a directory that neither contains nor lies inside it, such as "./policy"
 PolicyPathInWrittenDir = "simulation" names simulation, which holds files a run writes and a checkpoint write would replace; choose a directory that neither names nor contains it, such as "./policy"
+ForwardPassExportWithoutTraining = forward passes are exported only by a run that trains, but training.enabled is false; set training.enabled to true or remove exports.forward_passes
+IterationCountZero = count must be at least 1
+IterationIntervalZero = interval_iterations must be at least 1
+IterationListEmpty = values is empty; list at least one iteration
+IterationListHoldsZero = iterations start at 1; remove 0 from values
+IterationListedTwice = iteration 3 is listed more than once; list each iteration once
+IterationListNotIncreasing = values must be in increasing order, but 2 follows 4; sort the list
+IterationAboveLimit = iteration 6 is above the largest iteration_limit (5) in training.stopping_rules, so the run never reaches it; remove it or raise the limit
 
 # case: schema-reason.Constraints
 NoRoomForDataIds = the scalar-parameter ids leave no room for the data terms and selectors of the constraints
@@ -137,8 +145,8 @@ UnitGroupsRequired = unit_groups is required: declare at least one group with id
 MustBeAtLeastZero = min_storage_hm3 must be >= 0, got -1.5
 StorageBoundsInverted = min_storage_hm3 (200) must be <= max_storage_hm3 (100)
 MustBeFiniteAtLeastZero = own_outflow_factor must be finite and >= 0, got NaN
-InfluenceListedTwice = hydro 3 is listed more than once in outflow_influences
-InfluenceListsItself = hydro 3 lists itself in outflow_influences; a hydro's own outflow is set by own_outflow_factor, not by listing itself
+InfluenceListedTwice = Hydro "LAJES" (id=3) is listed more than once in outflow_influences
+InfluenceListsItself = the hydro lists itself in outflow_influences; a hydro's own outflow is set by own_outflow_factor, not by listing itself
 EvaporationArrayLength = evaporation coefficients_mm must have exactly 12 elements (one per calendar month), got 11
 ReferenceVolumeNotFinite = evaporation reference_volumes_hm3[4] must be finite, got inf
 ReferenceVolumeBelowMin = evaporation reference_volumes_hm3[0] (5) must be >= min_storage_hm3 (10)
@@ -153,8 +161,10 @@ DuplicateHydroId = duplicate hydro_id 7 in storage
 HydroInBothArrays = hydro_id 7 appears in both storage and filling_storage; a hydro must appear in exactly one of the two arrays
 
 # case: schema-reason.Penalties
-PenaltyNotPositive = penalty value must be > 0.0, got 0
-PenaltyNegative = penalty value must be >= 0.0, got -1.5
+Penalty = penalty value must be > 0.0, got 0
+LinePenalty = penalty value must be > 0.0, got 0 (line 7, stage 4)
+NcsPenalty = penalty value must be >= 0.0, got -1.5 (ncs 3)
+StagePenalty = Hydro (id=124), stage 4: penalty value must be finite, got NaN
 DeficitCurve = depth_mw must be >= 0.0, got -5
 
 # case: schema-reason.Production
@@ -195,6 +205,7 @@ MeanOutOfUnitRange = value must be finite and in [0, 1], got 1.5
 WindowedColumnsRequired = scenarios/inflow_history.parquet must carry windowed "start_date"/"end_date" columns; a point-dated "date" column is not read
 InvalidDate32 = cannot convert date32 value 2147483647 to a valid calendar date
 DuplicateFactorEntry = duplicate (bus_id=3, stage_id=12) in load_factors
+BlockFactorInvalid = factor must be finite, >= 0.0 and not -0.0, got -0
 DuplicateAnnualRow = duplicate row for (hydro_id=1, stage_id=0)
 OrphanedRows = orphaned AR coefficients for (hydro_id=5, stage_id=0), (hydro_id=7, stage_id=3) have no matching inflow_seasonal_stats row
 NullInNonNullColumn = null value in non-null column annual_mean_m3s
@@ -244,7 +255,9 @@ SeasonIdMismatch = stage 7 declares season_id 5 but start_date 2024-03-01 resolv
 
 # case: schema-reason.System
 LeadStagesZero = lead_stages must be >= 1, got 0
-MustBeFiniteNonNegative = curtailment_cost must be finite and >= 0.0, got NaN
+
+# case: schema-reason.Cited
+Cited = Hydro "LAJES" (id=124): value must not be null
 
 # case: schema-reason.StageResolve
 StageResolve = stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]
@@ -254,11 +267,11 @@ DeserializerWithPosition = invalid type: string "x", expected u8 at line 1 colum
 DeserializerWithoutPosition = invalid type: string "x", expected u8
 
 # case: core-validation-error
-InvalidReference = Hydro with id 3 has invalid cross-reference in field 'bus_id': referenced Bus id 99 does not exist
+InvalidReference = Hydro "LAJES" (id=3) has invalid cross-reference in field 'bus_id': referenced Bus id 99 does not exist
 DuplicateId = duplicate Thermal id: 5
 CascadeCycle = hydro cascade contains a cycle: [1, 2, 3]
-InvalidFillingConfig = hydro 4 has invalid filling configuration: entry_stage_id is required
-MissingUnitGroups = hydro 7 declares no unit groups: at least one unit group is required
+InvalidFillingConfig = Hydro "FURNAS" (id=4) has invalid filling configuration: entry_stage_id is required
+MissingUnitGroups = Hydro "ITAIPU" (id=7) declares no unit groups: at least one unit group is required
 UnsortedModelTable = inflow_models is not sorted by its documented (id, stage_id) key: row 2 is out of order
 
 # case: constraint-reason.Findings
@@ -268,7 +281,7 @@ Findings = [FileNotFound] system/hydros.json (hydro_042): required file 'system/
 SchemaPhaseIncomplete = schema validation failed but no errors were collected
 
 # case: constraint-reason.SystemBuild
-SystemBuild = duplicate Bus id: 1\nhydro 7 declares no unit groups: at least one unit group is required
+SystemBuild = duplicate Bus id: 1\nHydro "FURNAS" (id=7) declares no unit groups: at least one unit group is required
 
 # case: constraint-reason.EstimationStatsMissing
 EstimationStatsMissing = manifest indicates inflow_seasonal_stats.parquet is present but system.inflow_models() is empty; no user stats available for partial estimation
@@ -277,13 +290,13 @@ EstimationStatsMissing = manifest indicates inflow_seasonal_stats.parquet is pre
 EstimationStatsUncovered = partial estimation: AR coefficients were estimated for hydro(s) [1, 2] but inflow_seasonal_stats.parquet has no entry for them; all hydros with estimated AR must have user-provided stats
 
 # case: constraint-reason.ResidualDerivation
-ResidualDerivation.NoResolvableSeason = hydro_id=7 stage_id=3 has AR order > 0 or an annual component but no resolvable season; cannot derive residual_std_ratio
-ResidualDerivation.SingularClosure = residual_std_ratio closure is singular for hydro_id=7
-ResidualDerivation.NonFiniteResidualRatio = derived residual_std_ratio is non-finite for hydro_id=9 season=2: the coefficients imply a non-stationary process (implied residual variance 1 - sum(psi*rho) is negative)
+ResidualDerivation.NoResolvableSeason = Hydro "LAJES" (id=7) stage_id=3 has AR order > 0 or an annual component but no resolvable season; cannot derive residual_std_ratio
+ResidualDerivation.SingularClosure = residual_std_ratio closure is singular for Hydro "LAJES" (id=7)
+ResidualDerivation.NonFiniteResidualRatio = derived residual_std_ratio is non-finite for Hydro "LAJES" (id=9) season=2: the coefficients imply a non-stationary process (implied residual variance 1 - sum(psi*rho) is negative)
 
 # case: deficit-curve-defect
 EmptyCurve = deficit_segments must not be empty
-SegmentCostNotPositive = penalty value must be > 0.0, got 0
+SegmentCost = penalty value must be > 0.0, got 0
 LastSegmentCapped = the last deficit segment must have depth_mw: null (uncapped final segment)
 CostsNotIncreasing = deficit segment costs must be monotonically increasing: segment[1].cost (500) must be > segment[0].cost (5000)
 UncappedBeforeLast = only the last deficit segment may have depth_mw: null

@@ -4,7 +4,7 @@ Internal = internal invariant violated
 # case: validation-reason.Setup
 NoStudyStages = o sistema não tem estágios do estudo
 ViolationToleranceBelowSolverTolerance = training.cut_selection.selection.violation_tolerance (0.000000001) é um fator relativo e deve ser no mínimo igual à tolerância de viabilidade primal do perfil do solver da fase backward (0.000001); aumente-o, ou omita-o para usar a tolerância do solver de cada fase
-AnticipatedLeadTimeFanOut = usina termelétrica com despacho antecipado 7: fan-out de LeadTime (um estágio de decisão grosseiro que ancora vários estágios de entrega) — a saída de simulação com fan-out por estágio de entrega ainda não é suportada
+AnticipatedLeadTimeFanOut = UTE "Angra 1" (id=7) com despacho antecipado: fan-out de LeadTime (um estágio de decisão grosseiro que ancora vários estágios de entrega) — a saída de simulação com fan-out por estágio de entrega ainda não é suportada
 ExternalLibraryWidthMismatch = incompatibilidade de largura da biblioteca externa inflow: n_entities() = 3, mas a largura do bloco de noise_entity_order é 4
 GapUnderRiskAversion = o critério de parada gap é inadmissível sob a medida de risco efetiva diferente de expectation no estágio 2 (CVaR { alpha: 0.5, lambda: 1.0 }) com seleção forward amostrada; a seleção forward enumerada admite um critério gap sob uma medida de risco uniforme
 GapUnderNonuniformRisk = o critério de parada gap sob a seleção forward enumerada exige uma medida de risco uniforme em todos os estágios; o estágio 2 (CVaR { alpha: 0.5, lambda: 1.0 }) difere do estágio 0 (Expectation). O limite superior ajustado ao risco aplica uma única medida CVaR estática aos custos dos caminhos enumerados, o que é indefinido quando os estágios diferem
@@ -22,28 +22,28 @@ InSampleClassUnderExternalNodes = o nó 4 (estágio 2) fixa uma coluna de cenár
 WithinNodeOpeningsUnderEnumeration = a seleção de cenários enumerada exige que todo nó tenha um conjunto de aberturas com um único elemento, mas o nó de id 4 (estágio 2) tem 3 aberturas; a enumeração ponderada de aberturas dentro do nó ainda não está implementada — declare a ramificação estruturalmente (uma realização por nó) ou use a seleção amostrada
 RecombiningGraphUnderEnumeration = a seleção de cenários enumerada exige um grafo da política com um único predecessor por nó (árvore), mas o nó de id 4 (estágio 2) é alcançado a partir de 2 nós predecessores (uma junção de recombinação); a reconstrução do estado por prefixo para um nó com múltiplos pais ainda não está implementada — use a seleção amostrada, que trata a recombinação, ou declare um grafo sem recombinação (requisito complementar: um conjunto de aberturas com um único elemento em todos os nós)
 EnergyConversion::DimensionMismatch = incompatibilidade de dimensão na conversão de energia: esperado 3 hydros, recebido 2 hydros
-EnergyConversion::InvalidStorageRange = a UHE 5 tem faixa de armazenamento inválida: max_storage_hm3=50 < min_storage_hm3=100
-EnergyConversion::NegativeMaxTurbined = UHE 5: max_turbined_m3s deve ser >= 0; recebido -1.5
-EnergyConversion::NonPositiveEquivalentHead = a UHE 5 tem queda equivalente não positiva h_eq=-2.5
-EnergyConversion::NonPositiveMeanEquivalentHead = a UHE 5 tem queda equivalente média não positiva na faixa útil, h_mean=-2.5; corrija sua geometria ou o canal de fuga, ou forneça integrated_equivalent_productivity_mw_per_m3s em system/hydro_energy_productivity.parquet
-EnergyConversion::ForebayTableInvalid = UHE 5: falha ao construir a tabela de nível de montante: volumes must be strictly increasing
+EnergyConversion::InvalidStorageRange = UHE "Furnas" (id=5) tem faixa de armazenamento inválida: max_storage_hm3=50 < min_storage_hm3=100
+EnergyConversion::NegativeMaxTurbined = UHE "Furnas" (id=5): max_turbined_m3s deve ser >= 0; recebido -1.5
+EnergyConversion::NonPositiveEquivalentHead = UHE "Furnas" (id=5) tem queda equivalente não positiva h_eq=-2.5
+EnergyConversion::NonPositiveMeanEquivalentHead = UHE "Furnas" (id=5) tem queda equivalente média não positiva na faixa útil, h_mean=-2.5; corrija sua geometria ou o canal de fuga, ou forneça integrated_equivalent_productivity_mw_per_m3s em system/hydro_energy_productivity.parquet
+EnergyConversion::ForebayTableInvalid = falha ao construir a tabela de nível de montante: volumes must be strictly increasing
 EnergyConversion::CascadeIndexMismatch = o tamanho da ordem topológica da cascata (2) não corresponde ao tamanho da lista de UHEs (3)
 EnergyConversion::DanglingDownstream = a cascata referencia uma UHE a jusante inexistente: a UHE 5 aponta para a UHE 9, que não está na lista de UHEs
-EnergyConversion::FphaMissingEquivalentProductivity = não é possível derivar ρ_eq da UHE Furnas (id=5), com modelo FPHA, para o estágio 2: não há um par de geometria VHA + ρ_esp e não existe linha de substituição. Correção: (1) forneça linhas de geometria do reservatório (VHA) e specific_productivity (ρ_esp) para esta UHE, (2) adicione uma linha em system/hydro_energy_productivity.parquet ou (3) altere o generation_model da UHE para outro modelo que não seja FPHA.
+EnergyConversion::FphaMissingEquivalentProductivity = não é possível derivar ρ_eq da UHE "Furnas" (id=5), com modelo FPHA, para o estágio 2: não há um par de geometria VHA + ρ_esp e não existe linha de substituição. Correção: (1) forneça linhas de geometria do reservatório (VHA) e specific_productivity (ρ_esp) para esta UHE, (2) adicione uma linha em system/hydro_energy_productivity.parquet ou (3) altere o generation_model da UHE para outro modelo que não seja FPHA.
 ResolvedParameters::PerStageLengthMismatch = parâmetro 'cost_ramp': o vetor PerStage tem 3 valores, mas n_stages = 4
 ResolvedParameters::MissingSeason = parâmetro 'seasonal_cost': não há valor sazonal para season_id=5 (exigido pelo estágio 2)
 ResolvedParameters::UnknownHydro = parâmetro 'rho_eq': a variante computed referencia uma UHE desconhecida (id=9)
-ResolvedParameters::MissingSpecificProductivity = parâmetro 'rho_esp': nenhuma produtibilidade específica (`ρ_esp`) disponível para a UHE (id=5)
+ResolvedParameters::MissingSpecificProductivity = parâmetro 'rho_esp': nenhuma produtibilidade específica (`ρ_esp`) disponível para a UHE "Furnas" (id=5)
 ResolvedParameters::PerStageBlockCoverage = parâmetro 'block_cost': a célula PerStageBlock (stage=1, block=2) não é coberta por nenhuma tripla
 ResolvedParameters::UnknownExpressionLeaf = parâmetro 'ratio': a expressão lê o parâmetro não declarado id=12
 ResolvedParameters::NonFiniteExpression = parâmetro 'ratio': a expressão resulta no valor não finito inf no estágio 3, patamar 0
 ResolvedParameters::ExpressionCycle = os parâmetros de expressão formam um ciclo de referências ou dependem de um: 'a', 'b'
-GenericCoefficients::Availability::NoUnitGroups = a UHE 7 não tem grupo de unidades geradoras, portanto sua disponibilidade no estágio 3 não tem capacidade a somar
-GenericCoefficients::Availability::NonFinite = a UHE 7 tem a disponibilidade não finita inf no estágio 3, patamar 1
-GenericCoefficients::AvailabilityBlockOutOfRange = a capacidade da UHE 7 lê o patamar 2, que o estágio 4 não tem
+GenericCoefficients::Availability::NoUnitGroups = UHE "Furnas" (id=7) não tem grupo de unidades geradoras, portanto sua disponibilidade no estágio 3 não tem capacidade a somar
+GenericCoefficients::Availability::NonFinite = UHE "Furnas" (id=7) tem a disponibilidade não finita inf no estágio 3, patamar 1
+GenericCoefficients::AvailabilityBlockOutOfRange = a capacidade da UHE "Furnas" (id=7) lê o patamar 2, que o estágio 4 não tem
 GenericCoefficients::UnresolvedParameter = a restrição genérica 500 'ramp' referencia o parâmetro escalar id=12, ausente da tabela de parâmetros resolvidos
 GenericCoefficients::ScenarioCoefficient = restrição genérica 500 'ramp': o coeficiente de hydro_storage(5) lê dados de cenário, que uma linha de estrutura fixa não pode conter
-GenericCoefficients::UnknownLoadBus = a restrição genérica 500 'ramp' lê a carga do barramento 3, que não tem carga
+GenericCoefficients::UnknownLoadBus = a restrição genérica 500 'ramp' lê a carga do barramento "Sul" (id=3), que não tem carga
 GenericCoefficients::LoadBlockOutOfRange = a restrição genérica 500 'ramp' lê a carga no patamar 2, que o estágio 4 não tem
 GenericCoefficients::NonFinite = restrição genérica 500 'ramp': o limite inferior resulta no valor não finito inf no estágio 4, patamar 1
 GenericCoefficients::SelectorOrder = o seletor de cenário 8 lê o seletor 9, que não está abaixo dele: uma resolução de PL define os seletores em ordem crescente de id
@@ -65,44 +65,44 @@ EnumeratedScenarioCountOverflow = a contagem de cenários enumerados excede u64:
 TooFewStages = HorizonMode::Finite exige pelo menos 2 estágios; recebido 1
 
 # case: validation-reason.ProductionModel
-ComputedStageUncovered = a UHE Furnas (id=3) tem source: "computed", mas nenhum FphaColumnLayout cobre o estágio 5 em hydro_production_models.json
-ComputedPrerequisiteMissing = a UHE Furnas (id=3) tem source: "computed", mas não tem dados de geometria do reservatório. O ajuste da FPHA com source: "computed" exige tailrace, hydraulic_losses, efficiency e dados de geometria do reservatório.
-FphaWithoutConfigEntry = a UHE Furnas (id=3) tem generation_model: "fpha" em hydros.json, mas não tem nenhum item em hydro_production_models.json. Adicione um item com source: "precomputed" para especificar a origem dos hiperplanos.
-NoHyperplaneRowsForStage = a UHE Furnas (id=3) está configurada como FPHA, mas não tem linhas de hiperplanos em fpha_hyperplanes.parquet para o estágio 5 (nem linhas globais para todos os estágios).
-NoPositiveTurbinedCoefficient = UHE Furnas (id=3), estágio 5: nenhum hiperplano tem gamma_q > 0, então a geração não dependeria da vazão turbinada
-TurbinedCoefficientNegative = UHE Furnas (id=3), plano 2, estágio 5: gamma_q deve ser >= 0 (mais vazão turbinada não pode diminuir a geração); recebido gamma_q = -0.25
-CorrectionFactorOutOfRange = UHE Furnas (id=3), plano 2, estágio 5: kappa deve estar em (0, 1] (faixa do fator de correção); recebido kappa = 1.5
+ComputedStageUncovered = UHE "Furnas" (id=3) tem source: "computed", mas nenhum FphaColumnLayout cobre o estágio 5 em hydro_production_models.json
+ComputedPrerequisiteMissing = UHE "Furnas" (id=3) tem source: "computed", mas não tem dados de geometria do reservatório. O ajuste da FPHA com source: "computed" exige tailrace, hydraulic_losses, efficiency e dados de geometria do reservatório.
+FphaWithoutConfigEntry = UHE "Furnas" (id=3) tem generation_model: "fpha" em hydros.json, mas não tem nenhum item em hydro_production_models.json. Adicione um item com source: "precomputed" para especificar a origem dos hiperplanos.
+NoHyperplaneRowsForStage = UHE "Furnas" (id=3) está configurada como FPHA, mas não tem linhas de hiperplanos em fpha_hyperplanes.parquet para o estágio 5 (nem linhas globais para todos os estágios).
+NoPositiveTurbinedCoefficient = UHE "Furnas" (id=3), estágio 5: nenhum hiperplano tem gamma_q > 0, então a geração não dependeria da vazão turbinada
+TurbinedCoefficientNegative = UHE "Furnas" (id=3), plano 2, estágio 5: gamma_q deve ser >= 0 (mais vazão turbinada não pode diminuir a geração); recebido gamma_q = -0.25
+CorrectionFactorOutOfRange = UHE "Furnas" (id=3), plano 2, estágio 5: kappa deve estar em (0, 1] (faixa do fator de correção); recebido kappa = 1.5
 ProductivityOverride = erro de esquema em <hydro_energy_productivity>, campo hydro_energy_productivity.duplicate_entry: chave (hydro_id=3, stage_id=NULL) duplicada
-FphaFitting::InsufficientPoints = hydro 'Furnas': VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)
-DownstreamForebayUnreadable::InsufficientPoints = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: hydro 'Furnas': VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)
-FphaFitting::NonMonotonicVolume = hydro 'Furnas': volume is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100
-DownstreamForebayUnreadable::NonMonotonicVolume = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: hydro 'Furnas': volume is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100
-FphaFitting::NonMonotonicHeight = hydro 'Furnas': height decreases at index 2: h[2]=399 < h[1]=400
-DownstreamForebayUnreadable::NonMonotonicHeight = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: hydro 'Furnas': height decreases at index 2: h[2]=399 < h[1]=400
-FphaFitting::EmptyFittingWindow = UHE 'Furnas': a janela de ajuste fica vazia depois de resolvida: v_min=100 >= v_max=50
-DownstreamForebayUnreadable::EmptyFittingWindow = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': a janela de ajuste fica vazia depois de resolvida: v_min=100 >= v_max=50
-FphaFitting::UncoveredFittingWindow = hydro 'Furnas': the fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to cover it
-DownstreamForebayUnreadable::UncoveredFittingWindow = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: hydro 'Furnas': the fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to cover it
-FphaFitting::InsufficientDiscretization = UHE 'Furnas': o número de pontos de discretização de 'volume' é 1, abaixo do mínimo exigido
-DownstreamForebayUnreadable::InsufficientDiscretization = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': o número de pontos de discretização de 'volume' é 1, abaixo do mínimo exigido
-FphaFitting::NonPositiveAlpha = UHE 'Furnas': o alpha_FPHA de mínimos quadrados -0.5 não é estritamente positivo; alpha_FPHA deve ser > 0
-DownstreamForebayUnreadable::NonPositiveAlpha = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': o alpha_FPHA de mínimos quadrados -0.5 não é estritamente positivo; alpha_FPHA deve ser > 0
-FphaFitting::NoHyperplanesProduced = UHE 'Furnas': o ajuste da FPHA não produziu nenhum hiperplano válido; verifique se a queda líquida é positiva em toda a grade de ajuste
-DownstreamForebayUnreadable::NoHyperplanesProduced = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': o ajuste da FPHA não produziu nenhum hiperplano válido; verifique se a queda líquida é positiva em toda a grade de ajuste
-FphaFitting::DegenerateProductionCloud = UHE 'Furnas': a nuvem de produção é degenerada (colinear ou coplanar); uma envoltória convexa 3-D exige pelo menos 4 pontos afinamente independentes
-DownstreamForebayUnreadable::DegenerateProductionCloud = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': a nuvem de produção é degenerada (colinear ou coplanar); uma envoltória convexa 3-D exige pelo menos 4 pontos afinamente independentes
-FphaFitting::InvalidCoefficient = UHE 'Furnas': o hiperplano 2 tem um coeficiente inválido: gamma_v=-1.000000e-2 deve ser >= 0 (mais armazenamento deve aumentar a produção)
-DownstreamForebayUnreadable::InvalidCoefficient = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': o hiperplano 2 tem um coeficiente inválido: gamma_v=-1.000000e-2 deve ser >= 0 (mais armazenamento deve aumentar a produção)
-FphaFitting::TailraceGap = UHE 'Furnas': os segmentos do canal de fuga deixam uma lacuna ou sobreposição na junção entre segmentos: o outflow_max=1000 anterior não coincide com o outflow_min=1200 seguinte
-DownstreamForebayUnreadable::TailraceGap = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': os segmentos do canal de fuga deixam uma lacuna ou sobreposição na junção entre segmentos: o outflow_max=1000 anterior não coincide com o outflow_min=1200 seguinte
-FphaFitting::TailraceDiscontinuity = UHE 'Furnas': os segmentos do canal de fuga são descontínuos em q=800: tailrace_level=100 à esquerda != tailrace_level=101.5 à direita
-DownstreamForebayUnreadable::TailraceDiscontinuity = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': os segmentos do canal de fuga são descontínuos em q=800: tailrace_level=100 à esquerda != tailrace_level=101.5 à direita
-FphaFitting::TailraceFamilyKeyMissing = UHE 'Furnas': a tabela do canal de fuga tem 2 famílias, mas pelo menos uma não informa nível de referência de jusante (downstream_reference_level_m); uma família sem chave só é válida para uma usina com uma única família
-DownstreamForebayUnreadable::TailraceFamilyKeyMissing = a UHE Furnas (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE 'Furnas': a tabela do canal de fuga tem 2 famílias, mas pelo menos uma não informa nível de referência de jusante (downstream_reference_level_m); uma família sem chave só é válida para uma usina com uma única família
+FphaFitting::InsufficientPoints = Hydro "Furnas" (id=6): VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)
+DownstreamForebayUnreadable::InsufficientPoints = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: Hydro "Furnas" (id=6): VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)
+FphaFitting::NonMonotonicVolume = Hydro "Furnas" (id=6): volume is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100
+DownstreamForebayUnreadable::NonMonotonicVolume = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: Hydro "Furnas" (id=6): volume is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100
+FphaFitting::NonMonotonicHeight = Hydro "Furnas" (id=6): height decreases at index 2: h[2]=399 < h[1]=400
+DownstreamForebayUnreadable::NonMonotonicHeight = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: Hydro "Furnas" (id=6): height decreases at index 2: h[2]=399 < h[1]=400
+FphaFitting::EmptyFittingWindow = UHE "Furnas" (id=6): a janela de ajuste fica vazia depois de resolvida: v_min=100 >= v_max=50
+DownstreamForebayUnreadable::EmptyFittingWindow = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): a janela de ajuste fica vazia depois de resolvida: v_min=100 >= v_max=50
+FphaFitting::UncoveredFittingWindow = Hydro "Furnas" (id=6): the fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to cover it
+DownstreamForebayUnreadable::UncoveredFittingWindow = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: Hydro "Furnas" (id=6): the fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to cover it
+FphaFitting::InsufficientDiscretization = UHE "Furnas" (id=6): o número de pontos de discretização de 'volume' é 1, abaixo do mínimo exigido
+DownstreamForebayUnreadable::InsufficientDiscretization = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): o número de pontos de discretização de 'volume' é 1, abaixo do mínimo exigido
+FphaFitting::NonPositiveAlpha = UHE "Furnas" (id=6): o alpha_FPHA de mínimos quadrados -0.5 não é estritamente positivo; alpha_FPHA deve ser > 0
+DownstreamForebayUnreadable::NonPositiveAlpha = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): o alpha_FPHA de mínimos quadrados -0.5 não é estritamente positivo; alpha_FPHA deve ser > 0
+FphaFitting::NoHyperplanesProduced = UHE "Furnas" (id=6): o ajuste da FPHA não produziu nenhum hiperplano válido; verifique se a queda líquida é positiva em toda a grade de ajuste
+DownstreamForebayUnreadable::NoHyperplanesProduced = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): o ajuste da FPHA não produziu nenhum hiperplano válido; verifique se a queda líquida é positiva em toda a grade de ajuste
+FphaFitting::DegenerateProductionCloud = UHE "Furnas" (id=6): a nuvem de produção é degenerada (colinear ou coplanar); uma envoltória convexa 3-D exige pelo menos 4 pontos afinamente independentes
+DownstreamForebayUnreadable::DegenerateProductionCloud = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): a nuvem de produção é degenerada (colinear ou coplanar); uma envoltória convexa 3-D exige pelo menos 4 pontos afinamente independentes
+FphaFitting::InvalidCoefficient = UHE "Furnas" (id=6): o hiperplano 2 tem um coeficiente inválido: gamma_v=-1.000000e-2 deve ser >= 0 (mais armazenamento deve aumentar a produção)
+DownstreamForebayUnreadable::InvalidCoefficient = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): o hiperplano 2 tem um coeficiente inválido: gamma_v=-1.000000e-2 deve ser >= 0 (mais armazenamento deve aumentar a produção)
+FphaFitting::TailraceGap = UHE "Furnas" (id=6): os segmentos do canal de fuga deixam uma lacuna ou sobreposição na junção entre segmentos: o outflow_max=1000 anterior não coincide com o outflow_min=1200 seguinte
+DownstreamForebayUnreadable::TailraceGap = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): os segmentos do canal de fuga deixam uma lacuna ou sobreposição na junção entre segmentos: o outflow_max=1000 anterior não coincide com o outflow_min=1200 seguinte
+FphaFitting::TailraceDiscontinuity = UHE "Furnas" (id=6): os segmentos do canal de fuga são descontínuos em q=800: tailrace_level=100 à esquerda != tailrace_level=101.5 à direita
+DownstreamForebayUnreadable::TailraceDiscontinuity = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): os segmentos do canal de fuga são descontínuos em q=800: tailrace_level=100 à esquerda != tailrace_level=101.5 à direita
+FphaFitting::TailraceFamilyKeyMissing = UHE "Furnas" (id=6): a tabela do canal de fuga tem 2 famílias, mas pelo menos uma não informa nível de referência de jusante (downstream_reference_level_m); uma família sem chave só é válida para uma usina com uma única família
+DownstreamForebayUnreadable::TailraceFamilyKeyMissing = UHE "Furnas" (id=3) não consegue ler a tabela de nível de montante da UHE a jusante: UHE "Furnas" (id=6): a tabela do canal de fuga tem 2 famílias, mas pelo menos uma não informa nível de referência de jusante (downstream_reference_level_m); uma família sem chave só é válida para uma usina com uma única família
 
 # case: validation-reason.Evaporation
-SlopeNotFinite = UHE Furnas (id=3), estágio 5: o volume_slope_m3s_per_hm3 calculado (inf) não é finito. Verifique se os dados de geometria do reservatório têm pontos degenerados na curva área-volume.
-InterceptNotFinite = UHE Furnas (id=3), estágio 5: o intercept_m3s calculado (NaN) não é finito. Verifique se os dados de geometria do reservatório têm pontos degenerados na curva área-volume.
+SlopeNotFinite = UHE "Furnas" (id=3), estágio 5: o volume_slope_m3s_per_hm3 calculado (inf) não é finito. Verifique se os dados de geometria do reservatório têm pontos degenerados na curva área-volume.
+InterceptNotFinite = UHE "Furnas" (id=3), estágio 5: o intercept_m3s calculado (NaN) não é finito. Verifique se os dados de geometria do reservatório têm pontos degenerados na curva área-volume.
 
 # case: validation-reason.PolicyLoad
 CheckpointPredatesSelfDescribingCuts = o checkpoint da política é anterior aos cortes autodescritivos (o cuts/<pool>.bin do conjunto 3 não traz cost_scale_factor); execute novamente o programa que o produziu com novomodelo 0.23.2; para uma política de fronteira convertida, converta-a novamente
@@ -128,10 +128,10 @@ BoundaryDirectoryMissing = a política de fronteira em runs/source/policy não e
 BoundaryPredatesSeasonDescriptor = o checkpoint da política de fronteira em runs/source/policy é anterior ao descritor sazonal (o seu manifesto não traz ciclo sazonal nem ordens do modelo PAR); execute novamente o programa que o produziu com novomodelo 0.23.2; para uma política de fronteira convertida, converta-a novamente
 SeasonCycleMismatch = política de fronteira em runs/source/policy: incompatibilidade no ciclo sazonal (ciclo do estudo: mensal, ciclo da origem: semanal)
 SeasonCountMismatch = política de fronteira em runs/source/policy: incompatibilidade na contagem de períodos sazonais (o estudo tem 12 períodos sazonais, a origem tem 52)
-HydroMissingFromBoundarySeasons = política de fronteira em runs/source/policy: a UHE 7 tem, no estudo atual, um item de período sazonal/ordem do modelo PAR para a afluência modelada, mas nenhum na origem da fronteira (a fronteira foi ajustada com um conjunto diferente de processos de afluência)
-ParOrderCountMismatch = política de fronteira em runs/source/policy: a UHE 7 traz 12 ordens do modelo PAR no estudo atual, mas 6 na origem da fronteira
-BoundaryPlantsNotPriced = a política de fronteira não precifica a UHE 3, a UHE 7; ela foi treinada com um conjunto diferente de usinas
-BoundaryLagCoefficientsMissing = a política de fronteira não tem coeficiente de defasagem de afluência para a UHE 3 na profundidade de defasagem 1, a UHE 7 na profundidade de defasagem 2: a fronteira é incompatível com a profundidade de defasagem do estudo atual
+HydroMissingFromBoundarySeasons = política de fronteira em runs/source/policy: UHE "Furnas" (id=7) tem, no estudo atual, um item de período sazonal/ordem do modelo PAR para a afluência modelada, mas nenhum na origem da fronteira (a fronteira foi ajustada com um conjunto diferente de processos de afluência)
+ParOrderCountMismatch = política de fronteira em runs/source/policy: UHE "Furnas" (id=7) traz 12 ordens do modelo PAR no estudo atual, mas 6 na origem da fronteira
+BoundaryPlantsNotPriced = a política de fronteira não precifica UHE "Furnas" (id=3), UHE "Furnas" (id=7); ela foi treinada com um conjunto diferente de usinas
+BoundaryLagCoefficientsMissing = a política de fronteira não tem coeficiente de defasagem de afluência para UHE "Furnas" (id=3) na profundidade de defasagem 1, UHE "Furnas" (id=7) na profundidade de defasagem 2: a fronteira é incompatível com a profundidade de defasagem do estudo atual
 BoundaryPoolSharedByNodes = política de fronteira em runs/source/policy: uma origem de fronteira deve ser um conjunto final de um único nó; o conjunto resolvido é compartilhado por vários nós
 BoundaryStateDimensionMismatch = incompatibilidade de state_dimension da política de fronteira: a política tem 4, o sistema atual tem 5 (uma causa comum é uma incompatibilidade na profundidade do estado de defasagem); um manifesto de entidades ausente não pode ser reconciliado por slot, portanto uma dimensão do estado diferente não pode ser resolvida
 BoundarySuperset = a política de fronteira em runs/source/policy é um superconjunto: 3 slots da origem precificam entidades que este estudo não modela (storage: 2, anticipated: 1); consulte o relatório de reconciliação ou defina policy.boundary.strict = false
@@ -162,9 +162,9 @@ ClpOverrideUnsupported::WithoutValue = o campo "scale" do perfil do solver da fa
 SourceIntervalStartUndecodable = o slot de origem da família forward da política de fronteira (entity_id=3, subindex=2) tem interval_start 20251399 não decodificável
 SourceIntervalEndUndecodable = o slot de origem da família forward da política de fronteira (entity_id=3, subindex=2) tem interval_end 20250231 não decodificável
 SourceIntervalNonPositive = o slot de origem da família forward da política de fronteira (entity_id=3, subindex=2) tem um intervalo de entrega não positivo: interval_start=20250201, interval_end=20250101
-StoragePlantNotPriced = a política de fronteira não precifica a UHE 7; ela foi treinada com um conjunto diferente de usinas
-LagCoefficientMissing = a política de fronteira não tem coeficiente de defasagem de afluência para a UHE 7 na profundidade de defasagem 4: a fronteira é incompatível com a profundidade de defasagem do estudo atual
-LagReferenceDateDiffers = o coeficiente de defasagem de afluência da política de fronteira para a UHE 7 na profundidade de defasagem 4 referencia um passado diferente daquele do estudo atual: fronteira 2024-12-01, atual 2025-01-01
+StoragePlantNotPriced = a política de fronteira não precifica a UHE "Furnas" (id=7); ela foi treinada com um conjunto diferente de usinas
+LagCoefficientMissing = a política de fronteira não tem coeficiente de defasagem de afluência para a UHE "Furnas" (id=7) na profundidade de defasagem 4: a fronteira é incompatível com a profundidade de defasagem do estudo atual
+LagReferenceDateDiffers = o coeficiente de defasagem de afluência da política de fronteira para a UHE "Furnas" (id=7) na profundidade de defasagem 4 referencia um passado diferente daquele do estudo atual: fronteira 2024-12-01, atual 2025-01-01
 TargetIntervalStartUndecodable = o slot de destino da família forward da política de fronteira (entity_id=3, subindex=2) tem interval_start 20251399 não decodificável
 TargetIntervalEndUndecodable = o slot de destino da família forward da política de fronteira (entity_id=3, subindex=2) tem interval_end 20250231 não decodificável
 
@@ -202,15 +202,15 @@ UnusedStoredBases::BasicCount = bases armazenadas não usadas: 3 de 12 não são
 UnusedStoredBases::UnmappedSlot = bases armazenadas não usadas: 3 de 12 não são compatíveis com o PL atual (primeira: nó 4, uma linha de corte no slot 9, que não contém corte carregado); uma base armazenada só é usada quando o seu número de colunas é igual ao do PL, o seu número de linhas é igual ao número de linhas do modelo do PL mais o das suas linhas de corte registradas, o seu número de entradas básicas é igual ao seu número de linhas e todo slot registrado de linha de corte contém um corte carregado; a política foi treinada com um PL diferente
 
 # case: inflow-residual-warning
-NonpositiveSeasonalMeans = modeling.inflow_residual.distribution = "lognormal_3p": a afluência média sazonal é <= 0 em UHE 0 (períodos sazonais 0-2, 5; estágio 7), UHE 1 (período sazonal 3), e mais 2; nesses pontos a afluência usa o resíduo normal sempre que a sua média condicional não é positiva
-NonpositiveSeasonalMeans::Single = modeling.inflow_residual.distribution = "lognormal_3p": a afluência média sazonal é <= 0 em UHE 4 (estágio 2); nesses pontos a afluência usa o resíduo normal sempre que a sua média condicional não é positiva
+NonpositiveSeasonalMeans = modeling.inflow_residual.distribution = "lognormal_3p": a afluência média sazonal é <= 0 em UHE "Furnas" (id=0) (períodos sazonais 0-2, 5; estágio 7), UHE "Sobradinho" (id=1) (período sazonal 3), e mais 2; nesses pontos a afluência usa o resíduo normal sempre que a sua média condicional não é positiva
+NonpositiveSeasonalMeans::Single = modeling.inflow_residual.distribution = "lognormal_3p": a afluência média sazonal é <= 0 em UHE "Itaipu" (id=4) (estágio 2); nesses pontos a afluência usa o resíduo normal sempre que a sua média condicional não é positiva
 NegativeInflowPossible = modeling.inflow_residual.distribution = "lognormal_3p" com modeling.inflow_non_negativity.method = "none": uma afluência que usa o resíduo normal pode ser negativa
 
 # case: boundary-dropped-detail
 dropped_source_detail_sample = 3 slots da origem precificam entidades que este estudo não modela (storage: 2, anticipated: 1); ids do estudo de origem: storage 4, 7; anticipated 2 @ [2025-01-01, 2025-02-01)
 
 # case: par-order-detail
-par_order_detail_sample = a ordem do modelo PAR difere da origem em 3 pares UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)\n  UHE 4 período sazonal 2: ordem na origem 3, ordem no destino 5\n... e mais 2
+par_order_detail_sample = a ordem do modelo PAR difere da origem em 3 pares UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)\n  UHE "Furnas" (id=4) período sazonal 2: ordem na origem 3, ordem no destino 5\n... e mais 2
 
 # case: invalid-correlation-reason
 Internal = internal invariant violated
@@ -249,12 +249,12 @@ FullFcfLoad.ResumeNeedsWholeStateHistory stored=1 = a retomada exige todos os es
 FullFcfLoad.ResumeNeedsWholeStateHistory stored=3 = a retomada exige todos os estados visitados da execução sob training.cut_selection.selection.method = level1 sem lookback_iterations; o checkpoint contém somente os das últimas 3 iterações; defina lookback_iterations como no máximo 3 ou continue com policy.mode = warm_start
 FullFcfLoad.ResumeStateWindowTooShort window=1 stored=3 = a retomada exige os estados visitados da última iteração (training.cut_selection.selection.lookback_iterations = 1); o checkpoint contém somente os das últimas 3 iterações; defina lookback_iterations como no máximo 3 ou continue com policy.mode = warm_start
 FullFcfLoad.ResumeStateWindowTooShort window=3 stored=1 = a retomada exige os estados visitados das últimas 3 iterações (training.cut_selection.selection.lookback_iterations = 3); o checkpoint contém somente os da última iteração; defina lookback_iterations como no máximo 1 ou continue com policy.mode = warm_start
-ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaV value=-0.01 = UHE 'Furnas': o hiperplano 2 tem um coeficiente inválido: gamma_v=-1.000000e-2 deve ser >= 0 (mais armazenamento deve aumentar a produção)
-ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaQ value=-0.01 = UHE 'Furnas': o hiperplano 2 tem um coeficiente inválido: gamma_q=-1.000000e-2 deve ser >= 0 (a vazão turbinada deve produzir potência)
-ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaS value=-0.01 = UHE 'Furnas': o hiperplano 2 tem um coeficiente inválido: gamma_s=-1.000000e-2 deve ser <= 0 (o vertimento não deve aumentar a produção)
+ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaV value=-0.01 = UHE "Furnas" (id=3): o hiperplano 2 tem um coeficiente inválido: gamma_v=-1.000000e-2 deve ser >= 0 (mais armazenamento deve aumentar a produção)
+ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaQ value=-0.01 = UHE "Furnas" (id=3): o hiperplano 2 tem um coeficiente inválido: gamma_q=-1.000000e-2 deve ser >= 0 (a vazão turbinada deve produzir potência)
+ProductionModel.FphaFitting.InvalidCoefficient hydro_name=Furnas plane_index=2 coefficient=GammaS value=-0.01 = UHE "Furnas" (id=3): o hiperplano 2 tem um coeficiente inválido: gamma_s=-1.000000e-2 deve ser <= 0 (o vertimento não deve aumentar a produção)
 DroppedSourceDetail total=1 per_family=[(HydroStorage, 1)] = 1 slot da origem precifica entidades que este estudo não modela (storage: 1); ids do estudo de origem: storage 4, 7; anticipated 2 @ [2025-01-01, 2025-02-01)
 DroppedSourceDetail total=2 per_family=[(HydroStorage, 2)] = 2 slots da origem precificam entidades que este estudo não modela (storage: 2); ids do estudo de origem: storage 4, 7; anticipated 2 @ [2025-01-01, 2025-02-01)
-ParOrderDetail total=1 = a ordem do modelo PAR difere da origem em 1 par UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)\n  UHE 4 período sazonal 2: ordem na origem 3, ordem no destino 5\n... e mais 2
-ParOrderDetail total=2 = a ordem do modelo PAR difere da origem em 2 pares UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)\n  UHE 4 período sazonal 2: ordem na origem 3, ordem no destino 5\n... e mais 2
+ParOrderDetail total=1 = a ordem do modelo PAR difere da origem em 1 par UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)\n  UHE "Furnas" (id=4) período sazonal 2: ordem na origem 3, ordem no destino 5\n... e mais 2
+ParOrderDetail total=2 = a ordem do modelo PAR difere da origem em 2 pares UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)\n  UHE "Furnas" (id=4) período sazonal 2: ordem na origem 3, ordem no destino 5\n... e mais 2
 EstimationStatsUncovered hydro_ids=[3] = estimação parcial: os coeficientes AR foram estimados para a UHE [3], mas inflow_seasonal_stats.parquet não tem linha para ela; todas as UHEs com AR estimado devem ter estatísticas fornecidas pelo usuário
 EstimationStatsUncovered hydro_ids=[3, 5] = estimação parcial: os coeficientes AR foram estimados para as UHEs [3, 5], mas inflow_seasonal_stats.parquet não tem linha para elas; todas as UHEs com AR estimado devem ter estatísticas fornecidas pelo usuário
