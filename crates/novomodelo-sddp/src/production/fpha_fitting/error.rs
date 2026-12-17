@@ -32,7 +32,7 @@ impl FphaCoefficient {
 /// Errors that arise during FPHA fitting geometry validation or evaluation.
 ///
 /// Every variant carries the rejected plant in its `hydro` field, written as
-/// [`EntityLabel`](novomodelo_core::EntityLabel) writes it.
+/// [`EntityLabel`] writes it.
 #[derive(Debug, Clone)]
 pub enum FphaFittingError {
     /// No VHA curve points were provided.
