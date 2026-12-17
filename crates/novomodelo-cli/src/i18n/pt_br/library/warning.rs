@@ -1,24 +1,11 @@
 use novomodelo_stochastic::correlation::partial_groups::{PartialGroup, decode_partial_groups};
 
 use super::super::super::{NumberText, WarningValue};
-use super::super::{PtBr, plural, rendered_entity};
+use super::super::{PtBr, plural};
+use super::rendered_entity;
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 pub(super) struct WarningArgs<'a>(pub(super) &'a [(&'static str, WarningValue)]);
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 impl WarningArgs<'_> {
     fn get(&self, name: &str) -> Option<&WarningValue> {
         self.0
@@ -49,13 +36,6 @@ impl WarningArgs<'_> {
     }
 }
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 impl PtBr {
     pub(super) fn sddp_warning(&self, code: &str, args: &WarningArgs<'_>) -> Option<String> {
         Some(match code {

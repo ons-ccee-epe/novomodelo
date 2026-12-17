@@ -18,7 +18,8 @@ use novomodelo_io::{ConstraintReason, LoadError};
 
 #[cfg(feature = "pt-br")]
 use crate::i18n::en::En;
-use crate::i18n::pt_br::{ENTITY_TYPES, PtBr};
+use crate::i18n::pt_br::PtBr;
+use crate::i18n::pt_br::library::ENTITY_TYPES;
 use crate::i18n::{DiagnosticText, ErrorText, PayloadText, WarningValue};
 
 use super::library_warnings::library_warning_args;

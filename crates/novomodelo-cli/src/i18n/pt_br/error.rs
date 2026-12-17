@@ -756,13 +756,6 @@ impl ErrorText for PtBr {
         "foi detectado UTF-8 inválido em um ou mais argumentos";
 }
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 impl PtBr {
     fn generic_constraint_location(location: &str) -> &str {
         match location {

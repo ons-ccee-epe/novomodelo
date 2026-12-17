@@ -4,7 +4,8 @@
 #![allow(dead_code)]
 
 use novomodelo_core::test_support::sample_coverage::{
-    assert_aggregate_samples_cover, assert_samples_cover, declared_variants,
+    assert_aggregate_samples_cover, assert_samples_cover, assert_samples_in_declaration_order,
+    declared_variants,
 };
 
 #[derive(Debug)]
@@ -259,6 +260,31 @@ fn a_prefix_related_name_with_unique_names_is_reported() {
                 "family.UnknownColumnSuggestion",
                 unknown_column_suggestion(),
             ),
+        ],
+    );
+}
+
+#[test]
+fn a_registry_of_bare_names_in_declaration_order_passes() {
+    assert_samples_in_declaration_order(
+        FAMILY_SOURCE,
+        "Family",
+        &[
+            ("UnknownColumn", unknown_column()),
+            ("UnknownColumnSuggestion", unknown_column_suggestion()),
+        ],
+    );
+}
+
+#[test]
+#[should_panic(expected = "not the declared variants in declaration order")]
+fn a_registry_out_of_declaration_order_is_reported() {
+    assert_samples_in_declaration_order(
+        FAMILY_SOURCE,
+        "Family",
+        &[
+            ("UnknownColumnSuggestion", unknown_column_suggestion()),
+            ("UnknownColumn", unknown_column()),
         ],
     );
 }

@@ -68,6 +68,27 @@ pub fn assert_samples_cover<N: AsRef<str>, T: Debug>(
     }
 }
 
+/// Checks, on top of [`assert_samples_cover`], that the names are the bare
+/// declared variants in declaration order.
+///
+/// # Panics
+///
+/// When [`assert_samples_cover`] does, or the names differ from the declared
+/// variants or from their order.
+pub fn assert_samples_in_declaration_order<N: AsRef<str>, T: Debug>(
+    source: &str,
+    enum_name: &str,
+    samples: &[(N, T)],
+) {
+    assert_samples_cover(source, enum_name, samples);
+    let names: Vec<&str> = samples.iter().map(|(name, _)| name.as_ref()).collect();
+    assert_eq!(
+        names,
+        declared_variants(source, enum_name),
+        "`{enum_name}`: the sample names are not the declared variants in declaration order"
+    );
+}
+
 /// Checks an aggregate registry whose names cannot meet the strict rule of
 /// [`assert_samples_cover`]; `reason` says why. Pairs of name and variant are
 /// unique, and each name has a segment that, lowercased with `_` removed,

@@ -13,18 +13,10 @@ use novomodelo_io::validation::structural::RemovedInput;
 use novomodelo_io::validation::{DataReadKind, EntityLocator};
 
 use super::super::super::{DiagnosticText, PayloadText, WarningValue};
-use super::super::{
-    PtBr, cite, cite_all, entity_type_label, entity_type_reference, join_ids, plural,
-};
+use super::super::{PtBr, plural};
 use super::warning::WarningArgs;
+use super::{cite, cite_all, entity_type_label, entity_type_reference, join_ids};
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 impl PtBr {
     fn structural(d: &StructuralDiagnostic) -> String {
         match d {
@@ -2388,13 +2380,6 @@ impl PtBr {
     }
 }
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 fn entity_locator(l: &EntityLocator) -> String {
     match l {
         EntityLocator::Row { row_type, index } => format!("{row_type}[{index}]"),

@@ -53,7 +53,8 @@ use novomodelo_stochastic::{
 };
 
 use super::super::super::{DiagnosticText, ErrorText, PayloadText};
-use super::super::{PtBr, cite, cite_all, entity_type_label, join_ids, plural};
+use super::super::{PtBr, plural};
+use super::{cite, cite_all, entity_type_label, join_ids};
 
 impl PayloadText for PtBr {
     fn parse_detail(&self, detail: &ParseDetail) -> String {

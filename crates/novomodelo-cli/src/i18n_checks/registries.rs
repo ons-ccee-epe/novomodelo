@@ -22,7 +22,7 @@ use novomodelo_stochastic::{
     UnsupportedNoiseMethodReason,
 };
 
-use crate::i18n::pt_br::ENTITY_TYPES;
+use crate::i18n::pt_br::library::ENTITY_TYPES;
 
 use super::{date, named_sample};
 

@@ -424,7 +424,7 @@ mod tests {
     use crate::cut::selection_reference::tests::fixtures;
     use crate::cut::selection_reference::{RefCut, RefRole, active_after};
     use crate::cut::{CutPool, SlotOrigin, SlotRole};
-    use novomodelo_core::test_support::sample_coverage::{assert_samples_cover, declared_variants};
+    use novomodelo_core::test_support::sample_coverage::assert_samples_in_declaration_order;
     use novomodelo_io::config::{RowSelectionConfig, SelectionMethod};
     use novomodelo_io::test_support::owned_piece_defaults;
     use proptest::prelude::*;
@@ -607,14 +607,10 @@ mod tests {
     #[test]
     fn every_cut_selection_config_error_variant_has_a_sample() {
         let samples = CutSelectionConfigError::samples();
-        assert_samples_cover(
+        assert_samples_in_declaration_order(
             include_str!("cut_selection.rs"),
             "CutSelectionConfigError",
             &samples,
-        );
-        assert_eq!(
-            declared_variants(include_str!("cut_selection.rs"), "CutSelectionConfigError"),
-            samples.iter().map(|(name, _)| *name).collect::<Vec<_>>()
         );
     }
 
