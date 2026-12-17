@@ -96,9 +96,15 @@ const COVERED_TRAITS: &[&str] = &[
     "PayloadText",
 ];
 
-const PT_BR_SOURCES: [(&str, &str); 2] = [
-    ("pt_br.rs", include_str!("i18n/pt_br.rs")),
+const PT_BR_SOURCES: [(&str, &str); 8] = [
     ("payload_pt_br.rs", include_str!("i18n/payload_pt_br.rs")),
+    ("pt_br/command.rs", include_str!("i18n/pt_br/command.rs")),
+    ("pt_br/error.rs", include_str!("i18n/pt_br/error.rs")),
+    ("pt_br/help.rs", include_str!("i18n/pt_br/help.rs")),
+    ("pt_br/mod.rs", include_str!("i18n/pt_br/mod.rs")),
+    ("pt_br/number.rs", include_str!("i18n/pt_br/number.rs")),
+    ("pt_br/progress.rs", include_str!("i18n/pt_br/progress.rs")),
+    ("pt_br/summary.rs", include_str!("i18n/pt_br/summary.rs")),
 ];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[

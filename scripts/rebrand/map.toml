@@ -50,7 +50,7 @@ pattern = '(?s)### Upstream reference\n.*?(?=\n## )'
 [[keep_span]]
 files = [
   "crates/novomodelo-cli/src/i18n/payload_pt_br.rs",
-  "crates/novomodelo-cli/src/i18n/pt_br.rs",
+  "crates/novomodelo-cli/src/i18n/pt_br/*",
   "crates/novomodelo-cli/tests/goldens/pt-br/*",
   "crates/novomodelo-cli/tests/refusal_parity.rs",
 ]
