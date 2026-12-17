@@ -1,12 +1,9 @@
 use std::collections::BTreeSet;
 use std::fmt::Display;
 
-use novomodelo_io::config::RawSamplingScheme;
-use novomodelo_io::{ConstraintReason, SchemaReason, StateFamily};
+use novomodelo_io::{ConstraintReason, SchemaReason};
+use novomodelo_sddp::ValidationReason;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
-use novomodelo_sddp::{
-    DroppedSourceDetail, DroppedSourceGroup, ParOrderDetail, SupersetSummary, ValidationReason,
-};
 use novomodelo_stochastic::{
     InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
     UnsupportedNoiseMethodReason,
@@ -17,10 +14,11 @@ use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
 
 use super::registries::{
-    core_validation_error_samples, par_order_detail_sample, parse_detail_samples,
+    core_validation_error_samples, dropped_detail_in_every_family, par_order_detail_per_scheme,
+    parse_detail_samples,
 };
 use super::{
-    IDENTICAL_ALLOWED, VALIDATION_SAMPLES_KEPT_ENGLISH, area_blocks, collapse_whitespace, date,
+    IDENTICAL_ALLOWED, VALIDATION_SAMPLES_KEPT_ENGLISH, area_blocks, collapse_whitespace,
     is_identical_allowed,
 };
 
@@ -32,47 +30,6 @@ fn assert_en_is_display<T: Display>(samples: Vec<(&str, T)>, en: impl Fn(&T) -> 
             "{name}: English is not the Display"
         );
     }
-}
-
-fn dropped_detail_in_every_family() -> DroppedSourceDetail {
-    let families = [
-        Some(StateFamily::HydroStorage),
-        Some(StateFamily::HydroInflowLag),
-        Some(StateFamily::HydroTransitBucket),
-        Some(StateFamily::AnticipatedThermalState),
-        None,
-    ];
-    DroppedSourceDetail {
-        summary: SupersetSummary {
-            total: 15,
-            per_family: families.iter().map(|family| (*family, 3)).collect(),
-        },
-        groups: families
-            .iter()
-            .map(|family| DroppedSourceGroup {
-                family: *family,
-                ids: vec![1, 2],
-                span: Some((date(2025, 1, 1), date(2025, 2, 1))),
-            })
-            .collect(),
-    }
-}
-
-fn par_order_detail_per_scheme() -> [(ParOrderDetail, &'static str); 5] {
-    [
-        (Some(RawSamplingScheme::InSample), "in_sample"),
-        (Some(RawSamplingScheme::OutOfSample), "out_of_sample"),
-        (Some(RawSamplingScheme::External), "external"),
-        (Some(RawSamplingScheme::Historical), "historical"),
-        (None, "desconhecido"),
-    ]
-    .map(|(scheme, spelling)| {
-        let detail = ParOrderDetail {
-            scheme,
-            ..par_order_detail_sample()
-        };
-        (detail, spelling)
-    })
 }
 
 fn assert_registry_special_cases() {
@@ -93,23 +50,6 @@ fn assert_registry_special_cases() {
                 "{name}: untranslated text must equal the English"
             );
         }
-    }
-
-    let detail = dropped_detail_in_every_family();
-    let en = En.boundary_dropped_detail(&detail);
-    let pt = PtBr.boundary_dropped_detail(&detail);
-    assert_ne!(collapse_whitespace(&en), collapse_whitespace(&pt));
-    assert_eq!(pt.lines().count(), en.lines().count());
-
-    for (detail, spelling) in par_order_detail_per_scheme() {
-        let en = En.par_order_detail(&detail);
-        let pt = PtBr.par_order_detail(&detail);
-        assert_ne!(
-            collapse_whitespace(&en.join(" ")),
-            collapse_whitespace(&pt.join(" "))
-        );
-        assert_eq!(pt.len(), en.len());
-        assert!(pt[0].ends_with(&format!("{spelling})")), "{}", pt[0]);
     }
 }
 
@@ -145,14 +85,17 @@ fn en_payload_text_is_the_library_display() {
         En.constraint_reason(reason)
     });
     assert_en_is_display(
-        vec![("every family", dropped_detail_in_every_family())],
+        vec![(
+            "dropped_detail_in_every_family",
+            dropped_detail_in_every_family(),
+        )],
         |detail| En.boundary_dropped_detail(detail),
     );
-    for (detail, _) in par_order_detail_per_scheme() {
+    for (name, detail) in par_order_detail_per_scheme() {
         assert_eq!(
             En.par_order_detail(&detail),
             detail.lines(),
-            "English is not lines()"
+            "{name}: English is not lines()"
         );
     }
 }

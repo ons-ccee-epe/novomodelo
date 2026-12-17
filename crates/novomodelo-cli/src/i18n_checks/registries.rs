@@ -67,6 +67,49 @@ pub(super) fn par_order_detail_sample() -> ParOrderDetail {
     }
 }
 
+pub(super) fn par_order_detail_per_scheme() -> Vec<(&'static str, ParOrderDetail)> {
+    [
+        ("scheme=InSample", Some(RawSamplingScheme::InSample)),
+        ("scheme=OutOfSample", Some(RawSamplingScheme::OutOfSample)),
+        ("scheme=External", Some(RawSamplingScheme::External)),
+        ("scheme=Historical", Some(RawSamplingScheme::Historical)),
+        ("scheme=None", None),
+    ]
+    .into_iter()
+    .map(|(name, scheme)| {
+        let detail = ParOrderDetail {
+            scheme,
+            ..par_order_detail_sample()
+        };
+        (name, detail)
+    })
+    .collect()
+}
+
+pub(super) fn dropped_detail_in_every_family() -> DroppedSourceDetail {
+    let families = [
+        Some(StateFamily::HydroStorage),
+        Some(StateFamily::HydroInflowLag),
+        Some(StateFamily::HydroTransitBucket),
+        Some(StateFamily::AnticipatedThermalState),
+        None,
+    ];
+    DroppedSourceDetail {
+        summary: SupersetSummary {
+            total: 15,
+            per_family: families.iter().map(|family| (*family, 3)).collect(),
+        },
+        groups: families
+            .iter()
+            .map(|family| DroppedSourceGroup {
+                family: *family,
+                ids: vec![1, 2],
+                span: Some((date(2025, 1, 1), date(2025, 2, 1))),
+            })
+            .collect(),
+    }
+}
+
 pub(super) fn policy_load_warning_sample(name: &str) -> PolicyLoadWarning {
     named_sample(PolicyLoadWarning::samples(), name)
 }

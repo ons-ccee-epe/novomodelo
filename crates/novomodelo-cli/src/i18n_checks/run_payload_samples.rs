@@ -1,25 +1,32 @@
+use std::iter;
 use std::num::NonZeroU64;
+use std::path::PathBuf;
 
 use novomodelo_core::{EntityId, EntityLabel};
 use novomodelo_io::{ConstraintReason, StateFamily};
 use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
 use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
 use novomodelo_sddp::validation_reason::{
-    EnumeratedAxis, FullFcfLoadReason, InflowResidualWarning, PolicyLoadWarning,
+    EnumeratedAxis, FullFcfLoadReason, InflowResidualWarning, PolicyLoadReason, PolicyLoadWarning,
     ProductionModelReason, SetupReason,
 };
-use novomodelo_sddp::{DroppedSourceDetail, ParOrderDetail, SupersetSummary, ValidationReason};
+use novomodelo_sddp::{
+    DroppedSourceDetail, ParOrderDetail, StoredBasisMisfit, SupersetSummary, ValidationReason,
+};
 use novomodelo_stochastic::{
-    InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
-    UnsupportedNoiseMethodReason,
+    ExternalLibraryReason, InsufficientDataReason, InvalidCorrelationReason,
+    InvalidParParametersReason, OpeningTreeDataReason, UnsupportedNoiseMethodReason,
 };
 
 use crate::i18n::PayloadText;
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
 
-use super::registries::{dropped_source_detail_sample, par_order_detail_sample};
-use super::{Case, assert_area_golden, blocks_by_arm, registry_cases};
+use super::registries::{
+    dropped_detail_in_every_family, dropped_source_detail_sample, par_order_detail_per_scheme,
+    par_order_detail_sample, policy_load_warning_sample,
+};
+use super::{Case, assert_area_golden, blocks_by_arm, named_sample, registry_cases};
 
 pub(super) fn run_payload_sample_blocks() -> Vec<(String, Vec<Case>)> {
     let mut blocks: Vec<(String, Vec<Case>)> = blocks_by_arm(
@@ -50,10 +57,16 @@ pub(super) fn run_payload_sample_blocks() -> Vec<(String, Vec<Case>)> {
         (
             "boundary-dropped-detail".to_owned(),
             registry_cases(
-                vec![(
-                    "dropped_source_detail_sample",
-                    dropped_source_detail_sample(),
-                )],
+                vec![
+                    (
+                        "dropped_source_detail_sample",
+                        dropped_source_detail_sample(),
+                    ),
+                    (
+                        "dropped_detail_in_every_family",
+                        dropped_detail_in_every_family(),
+                    ),
+                ],
                 |d| En.boundary_dropped_detail(d),
                 |d| PtBr.boundary_dropped_detail(d),
             ),
@@ -61,7 +74,9 @@ pub(super) fn run_payload_sample_blocks() -> Vec<(String, Vec<Case>)> {
         (
             "par-order-detail".to_owned(),
             registry_cases(
-                vec![("par_order_detail_sample", par_order_detail_sample())],
+                iter::once(("par_order_detail_sample", par_order_detail_sample()))
+                    .chain(par_order_detail_per_scheme())
+                    .collect(),
                 |d| En.par_order_detail(d).join("\n"),
                 |d| PtBr.par_order_detail(d).join("\n"),
             ),
@@ -240,7 +255,200 @@ fn extra_run_payload_cases() -> Vec<Case> {
         |r| En.constraint_reason(r),
         |r| PtBr.constraint_reason(r),
     ));
+    cases.extend(validation_count_cases());
+    cases.extend(insufficient_data_count_cases());
+    cases.extend(stored_basis_count_cases());
     cases
+}
+
+fn validation_count_cases() -> Vec<Case> {
+    let load = ValidationReason::PolicyLoad;
+    let nodes =
+        |source, current| load(PolicyLoadReason::GraphNodeCountMismatch { source, current });
+    let edges =
+        |source, current| load(PolicyLoadReason::GraphEdgeCountMismatch { source, current });
+    let slots =
+        |source, current| load(PolicyLoadReason::ManifestLengthMismatch { source, current });
+    let seasons = |study, source| {
+        load(PolicyLoadReason::SeasonCountMismatch {
+            path: PathBuf::from("boundary"),
+            study,
+            source,
+        })
+    };
+    let par_orders = |study, source| {
+        load(PolicyLoadReason::ParOrderCountMismatch {
+            path: PathBuf::from("boundary"),
+            hydro: EntityLabel::hydro("Furnas", EntityId(7)),
+            study,
+            source,
+        })
+    };
+    let in_sample = |count| {
+        let mut reason = named_sample(SetupReason::samples(), "InSampleClassUnderExternalNodes");
+        if let SetupReason::InSampleClassUnderExternalNodes { count: sampled, .. } = &mut reason {
+            *sampled = count;
+        }
+        ValidationReason::Setup(reason)
+    };
+    registry_cases(
+        vec![
+            (
+                "PolicyLoad.GraphNodeCountMismatch source=1 current=2",
+                nodes(1, 2),
+            ),
+            (
+                "PolicyLoad.GraphNodeCountMismatch source=2 current=1",
+                nodes(2, 1),
+            ),
+            (
+                "PolicyLoad.GraphEdgeCountMismatch source=1 current=2",
+                edges(1, 2),
+            ),
+            (
+                "PolicyLoad.GraphEdgeCountMismatch source=2 current=1",
+                edges(2, 1),
+            ),
+            (
+                "PolicyLoad.ManifestLengthMismatch source=1 current=2",
+                slots(1, 2),
+            ),
+            (
+                "PolicyLoad.ManifestLengthMismatch source=2 current=1",
+                slots(2, 1),
+            ),
+            (
+                "PolicyLoad.SeasonCountMismatch path=boundary study=1 source=2",
+                seasons(1, 2),
+            ),
+            (
+                "PolicyLoad.SeasonCountMismatch path=boundary study=2 source=1",
+                seasons(2, 1),
+            ),
+            (
+                "PolicyLoad.ParOrderCountMismatch path=boundary hydro=Furnas (id=7) study=1 \
+                 source=2",
+                par_orders(1, 2),
+            ),
+            (
+                "PolicyLoad.ParOrderCountMismatch path=boundary hydro=Furnas (id=7) study=2 \
+                 source=1",
+                par_orders(2, 1),
+            ),
+            (
+                "Setup.InSampleClassUnderExternalNodes count=1",
+                in_sample(1),
+            ),
+            (
+                "Setup.InSampleClassUnderExternalNodes count=2",
+                in_sample(2),
+            ),
+        ],
+        |r| En.validation_reason(r),
+        |r| PtBr.validation_reason(r),
+    )
+}
+
+fn insufficient_data_count_cases() -> Vec<Case> {
+    let rows = |row_count, entity_count| {
+        InsufficientDataReason::ExternalLibrary(
+            ExternalLibraryReason::StageRowsNotMultipleOfEntities {
+                class: "ncs".to_owned(),
+                row_count,
+                stage_index: 1,
+                entity_count,
+            },
+        )
+    };
+    let openings = |openings| {
+        InsufficientDataReason::OpeningTree(
+            OpeningTreeDataReason::GroupStageExceedsFirstStageOpenings {
+                stage_id: 3,
+                openings,
+                first_stage_id: 1,
+                first_stage_openings: 1,
+            },
+        )
+    };
+    registry_cases(
+        vec![
+            (
+                "ExternalLibrary.StageRowsNotMultipleOfEntities class=ncs row_count=1 \
+                 stage_index=1 entity_count=2",
+                rows(1, 2),
+            ),
+            (
+                "ExternalLibrary.StageRowsNotMultipleOfEntities class=ncs row_count=2 \
+                 stage_index=1 entity_count=1",
+                rows(2, 1),
+            ),
+            (
+                "OpeningTree.GroupStageExceedsFirstStageOpenings stage_id=3 openings=1 \
+                 first_stage_id=1 first_stage_openings=1",
+                openings(1),
+            ),
+            (
+                "OpeningTree.GroupStageExceedsFirstStageOpenings stage_id=3 openings=2 \
+                 first_stage_id=1 first_stage_openings=1",
+                openings(2),
+            ),
+        ],
+        |r| En.insufficient_data_reason(r),
+        |r| PtBr.insufficient_data_reason(r),
+    )
+}
+
+fn stored_basis_count_cases() -> Vec<Case> {
+    let misfit = |first_reason| {
+        let mut warning = policy_load_warning_sample("UnusedStoredBases::Columns");
+        if let PolicyLoadWarning::UnusedStoredBases(unused) = &mut warning {
+            unused.first_reason = first_reason;
+        }
+        warning
+    };
+    let columns = |found| {
+        misfit(StoredBasisMisfit::Columns {
+            expected: 40,
+            found,
+        })
+    };
+    let rows = |found| {
+        misfit(StoredBasisMisfit::Rows {
+            expected: 25,
+            found,
+        })
+    };
+    let basic = |expected, found| misfit(StoredBasisMisfit::BasicCount { expected, found });
+    registry_cases(
+        vec![
+            (
+                "UnusedStoredBases first_reason=Columns expected=40 found=1",
+                columns(1),
+            ),
+            (
+                "UnusedStoredBases first_reason=Columns expected=40 found=2",
+                columns(2),
+            ),
+            (
+                "UnusedStoredBases first_reason=Rows expected=25 found=1",
+                rows(1),
+            ),
+            (
+                "UnusedStoredBases first_reason=Rows expected=25 found=2",
+                rows(2),
+            ),
+            (
+                "UnusedStoredBases first_reason=BasicCount expected=2 found=1",
+                basic(2, 1),
+            ),
+            (
+                "UnusedStoredBases first_reason=BasicCount expected=1 found=2",
+                basic(1, 2),
+            ),
+        ],
+        |w| En.policy_load_warning(w),
+        |w| PtBr.policy_load_warning(w),
+    )
 }
 
 #[test]

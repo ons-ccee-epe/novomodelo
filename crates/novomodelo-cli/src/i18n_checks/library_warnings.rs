@@ -228,18 +228,40 @@ pub(super) fn library_warning_args(
     if code == GROUPS_CODE {
         Vec::from(groups_args(&sample_groups()[..1], 1))
     } else {
-        arg_names
-            .iter()
-            .map(|name| {
-                let value = if LABEL_WARNING_ARGS.contains(&(code, *name)) {
-                    WarningValue::Text(EntityLabel::hydro("Furnas", EntityId(5)).to_string())
-                } else {
-                    WarningValue::UInt(1)
-                };
-                (*name, value)
-            })
-            .collect()
+        numeric_warning_args(code, arg_names, |_| 1)
     }
+}
+
+/// [`library_warning_args`] with a value of its own for each argument, so a text that reads one
+/// argument in place of another shows it.
+pub(super) fn distinct_library_warning_args(
+    code: &str,
+    arg_names: &[&'static str],
+) -> Vec<(&'static str, WarningValue)> {
+    if code == GROUPS_CODE {
+        Vec::from(groups_args(&sample_groups(), 2))
+    } else {
+        numeric_warning_args(code, arg_names, |index| 1001 + index)
+    }
+}
+
+fn numeric_warning_args(
+    code: &str,
+    arg_names: &[&'static str],
+    value: impl Fn(u64) -> u64,
+) -> Vec<(&'static str, WarningValue)> {
+    arg_names
+        .iter()
+        .zip(0..)
+        .map(|(name, index)| {
+            let value = if LABEL_WARNING_ARGS.contains(&(code, *name)) {
+                WarningValue::Text(EntityLabel::hydro("Furnas", EntityId(5)).to_string())
+            } else {
+                WarningValue::UInt(value(index))
+            };
+            (*name, value)
+        })
+        .collect()
 }
 
 #[test]

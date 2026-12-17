@@ -7,8 +7,8 @@ use crate::i18n::pt_br::PtBr;
 use crate::i18n::{DiagnosticText, PayloadText, WarningValue};
 
 use super::library_warnings::{
-    GROUPS_CODE, NOISE_METHOD_CODE, groups_args, library_warning_args, noise_method_args,
-    sample_groups,
+    GROUPS_CODE, NOISE_METHOD_CODE, distinct_library_warning_args, groups_args,
+    library_warning_args, noise_method_args, sample_groups,
 };
 use super::registries::entity_locator_samples;
 use super::{Case, assert_area_golden, registry_cases};
@@ -17,12 +17,14 @@ fn text_or_none(text: Option<String>) -> String {
     text.unwrap_or_else(|| "(none)".to_owned())
 }
 
+type WarningArgsFn = fn(&str, &[&'static str]) -> Vec<(&'static str, WarningValue)>;
+
 pub(super) fn entity_and_warning_sample_blocks() -> Vec<(String, Vec<Case>)> {
-    let warnings = |codes: &[(&str, &[&'static str])]| {
+    let warnings = |codes: &[(&str, &[&'static str])], args: WarningArgsFn| {
         registry_cases(
             codes
                 .iter()
-                .map(|&(code, arg_names)| (code, (code, library_warning_args(code, arg_names))))
+                .map(|&(code, arg_names)| (code, (code, args(code, arg_names))))
                 .collect(),
             |(code, args)| text_or_none(En.library_warning(code, args)),
             |(code, args)| text_or_none(PtBr.library_warning(code, args)),
@@ -39,15 +41,27 @@ pub(super) fn entity_and_warning_sample_blocks() -> Vec<(String, Vec<Case>)> {
         ),
         (
             "sddp-warnings".to_owned(),
-            warnings(novomodelo_sddp::WARNING_CODES),
+            warnings(novomodelo_sddp::WARNING_CODES, library_warning_args),
         ),
         (
             "stochastic-warnings".to_owned(),
-            warnings(novomodelo_stochastic::WARNING_CODES),
+            warnings(novomodelo_stochastic::WARNING_CODES, library_warning_args),
         ),
         (
             "io-warnings".to_owned(),
-            warnings(novomodelo_io::WARNING_CODES),
+            warnings(novomodelo_io::WARNING_CODES, library_warning_args),
+        ),
+        (
+            "distinct-warning-args".to_owned(),
+            warnings(
+                &[
+                    novomodelo_sddp::WARNING_CODES,
+                    novomodelo_stochastic::WARNING_CODES,
+                    novomodelo_io::WARNING_CODES,
+                ]
+                .concat(),
+                distinct_library_warning_args,
+            ),
         ),
         ("extra".to_owned(), extra_entity_and_warning_cases()),
     ]
