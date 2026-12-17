@@ -1,6 +1,8 @@
 //! Cross-locale checks of the terminal text catalog.
 
 use std::fmt::Debug;
+use std::fs;
+use std::path::PathBuf;
 
 use catalogue_items::catalogue_item_blocks;
 use diagnostic_samples::diagnostic_sample_blocks;
@@ -29,34 +31,29 @@ struct Case {
     pt: String,
 }
 
-const PT_BR_SOURCES: [(&str, &str); 11] = [
-    ("pt_br/command.rs", include_str!("../i18n/pt_br/command.rs")),
-    ("pt_br/error.rs", include_str!("../i18n/pt_br/error.rs")),
-    ("pt_br/help.rs", include_str!("../i18n/pt_br/help.rs")),
-    (
-        "pt_br/library/diagnostic.rs",
-        include_str!("../i18n/pt_br/library/diagnostic.rs"),
-    ),
-    (
-        "pt_br/library/mod.rs",
-        include_str!("../i18n/pt_br/library/mod.rs"),
-    ),
-    (
-        "pt_br/library/payload.rs",
-        include_str!("../i18n/pt_br/library/payload.rs"),
-    ),
-    (
-        "pt_br/library/warning.rs",
-        include_str!("../i18n/pt_br/library/warning.rs"),
-    ),
-    ("pt_br/mod.rs", include_str!("../i18n/pt_br/mod.rs")),
-    ("pt_br/number.rs", include_str!("../i18n/pt_br/number.rs")),
-    (
-        "pt_br/progress.rs",
-        include_str!("../i18n/pt_br/progress.rs"),
-    ),
-    ("pt_br/summary.rs", include_str!("../i18n/pt_br/summary.rs")),
-];
+fn pt_br_sources() -> Vec<(String, String)> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
+    let mut sources = Vec::new();
+    let mut dirs = vec![root.join("pt_br")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("the pt-BR catalogue directory is readable") {
+            let path = entry.expect("a directory entry is readable").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let file = path
+                    .strip_prefix(&root)
+                    .expect("a path under src/i18n")
+                    .to_string_lossy()
+                    .into_owned();
+                let source = fs::read_to_string(&path).expect("a catalogue file is readable");
+                sources.push((file, source));
+            }
+        }
+    }
+    sources.sort();
+    sources
+}
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     (

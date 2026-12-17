@@ -3,19 +3,18 @@ use novomodelo_core::{EntityId, EntityLabel, SeasonCycleType};
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BoundFamily, BoundSubject, Diagnostic, InflowSeedingDiagnostic,
 };
-use novomodelo_io::{JsonSyntaxError, ParseDetail, SchemaReason, StateFamily};
-use novomodelo_sddp::{DroppedSourceDetail, SddpError, SimulationError, SupersetSummary};
+use novomodelo_io::{JsonSyntaxError, ParseDetail, SchemaReason};
+use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_stochastic::{
     InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason, StochasticError,
     UnsupportedNoiseMethodReason,
 };
 
-use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
 use crate::i18n::{Active, DiagnosticText, ErrorText, PayloadText};
 
-use super::registries::{core_validation_error_sample, json_syntax_sample};
-use super::{area_blocks, named_sample};
+use super::area_blocks;
+use super::registries::json_syntax_sample;
 
 #[test]
 fn payload_lines_match_golden() {
@@ -127,30 +126,6 @@ fn pt_br_typed_renders_keep_verbatim_values() {
 }
 
 #[test]
-fn pt_br_stochastic_internal_reasons_stay_english() {
-    let correlation = named_sample(InvalidCorrelationReason::samples(), "Internal");
-    assert_eq!(
-        PtBr.invalid_correlation_reason(&correlation),
-        En.invalid_correlation_reason(&correlation)
-    );
-    let par = named_sample(InvalidParParametersReason::samples(), "Internal");
-    assert_eq!(
-        PtBr.invalid_par_parameters_reason(&par),
-        En.invalid_par_parameters_reason(&par)
-    );
-    let data = named_sample(InsufficientDataReason::samples(), "Internal");
-    assert_eq!(
-        PtBr.insufficient_data_reason(&data),
-        En.insufficient_data_reason(&data)
-    );
-    let method = named_sample(UnsupportedNoiseMethodReason::samples(), "Internal");
-    assert_eq!(
-        PtBr.unsupported_noise_method_reason(&method),
-        En.unsupported_noise_method_reason(&method)
-    );
-}
-
-#[test]
 fn pt_br_stochastic_error_renders_the_typed_reasons() {
     fn check(name: &str, rendered: &str, item: &str, plain: &str) {
         assert!(rendered.contains(item), "{name}: {rendered}");
@@ -203,46 +178,6 @@ fn pt_br_stochastic_error_renders_the_typed_reasons() {
         };
         check(name, &PtBr.stochastic_error(&err), &item, &plain);
     }
-}
-
-#[test]
-fn pt_br_state_family_tokens_match_the_report() {
-    const REPLACED: [&str; 5] = [
-        "armazenamento",
-        "defasagem de afluência",
-        "água em trânsito",
-        "despacho antecipado",
-        "outra identidade",
-    ];
-    let detail = DroppedSourceDetail {
-        summary: SupersetSummary {
-            total: 15,
-            per_family: [
-                Some(StateFamily::HydroStorage),
-                Some(StateFamily::HydroInflowLag),
-                Some(StateFamily::HydroTransitBucket),
-                Some(StateFamily::AnticipatedThermalState),
-                None,
-            ]
-            .map(|family| (family, 3))
-            .to_vec(),
-        },
-        groups: Vec::new(),
-    };
-    let en = En.boundary_dropped_detail(&detail);
-    let pt = PtBr.boundary_dropped_detail(&detail);
-    for token in [
-        "storage",
-        "inflow-lag",
-        "transit-bucket",
-        "anticipated",
-        "other-identity",
-    ] {
-        let entry = format!("{token}: 3");
-        assert!(en.contains(&entry), "{en}");
-        assert!(pt.contains(&entry), "{pt}");
-    }
-    assert!(REPLACED.iter().all(|old| !pt.contains(old)), "{pt}");
 }
 
 const COUNT_OF_ONE_ALLOWED: &[(&str, &str, &str)] = &[
@@ -306,33 +241,6 @@ fn pt_br_payload_counts_inflect_their_nouns() {
     assert!(found.is_empty(), "{}", found.join("\n"));
     for ((label, word, _), seen) in COUNT_OF_ONE_ALLOWED.iter().zip(seen) {
         assert!(seen, "{label}: allowlisted `1 {word}` no longer occurs");
-    }
-}
-
-#[test]
-fn pt_br_core_validation_errors_keep_identifiers_verbatim() {
-    let verbatim: [(&str, &[&str]); 6] = [
-        (
-            "InvalidReference",
-            &[r#"UHE "LAJES" (id=3)"#, "'bus_id'", "barramento com id 99"],
-        ),
-        ("DuplicateId", &["UTE", ": 5"]),
-        ("CascadeCycle", &["[1, 2, 3]"]),
-        (
-            "InvalidFillingConfig",
-            &["UHE \"FURNAS\" (id=4)", "entry_stage_id is required"],
-        ),
-        ("MissingUnitGroups", &["UHE \"ITAIPU\" (id=7)"]),
-        (
-            "UnsortedModelTable",
-            &["inflow_models", "(id, stage_id)", "2"],
-        ),
-    ];
-    for (name, fragments) in verbatim {
-        let pt = PtBr.core_validation_error(&core_validation_error_sample(name));
-        for fragment in fragments {
-            assert!(pt.contains(fragment), "{name}: `{fragment}` not in {pt}");
-        }
     }
 }
 

@@ -308,24 +308,12 @@ fn pt_br_translates_every_library_warning_code() {
     }
 }
 
-fn assert_text_carries_args(code: &str, args: &[(&'static str, WarningValue)]) {
-    let text = PtBr
-        .library_warning(code, args)
-        .expect("the code has a Portuguese text");
-    for (name, value) in args {
-        assert!(
-            text.contains(&value.to_string()),
-            "{code}: the text omits `{name}`: {text}"
-        );
-    }
-}
-
 #[test]
-fn pt_br_correlation_warnings_carry_their_field_values() {
-    let cases: [(&str, [(&'static str, WarningValue); 3]); 4] = [
+fn pt_br_warnings_carry_their_typed_field_values() {
+    let cases: [(&str, Vec<(&'static str, WarningValue)>); 9] = [
         (
             "stochastic.correlation.jacobi_not_converged",
-            [
+            vec![
                 ("dim", WarningValue::UInt(7)),
                 ("max_sweeps", WarningValue::UInt(100)),
                 ("off_diagonal_norm", WarningValue::Float(0.25)),
@@ -333,7 +321,7 @@ fn pt_br_correlation_warnings_carry_their_field_values() {
         ),
         (
             "stochastic.estimation.majority_negative_observations",
-            [
+            vec![
                 ("hydro_id", WarningValue::Int(12)),
                 ("season", WarningValue::UInt(3)),
                 ("negative_fraction", WarningValue::Float(0.75)),
@@ -341,7 +329,7 @@ fn pt_br_correlation_warnings_carry_their_field_values() {
         ),
         (
             "stochastic.estimation.constant_series",
-            [
+            vec![
                 ("hydro_id", WarningValue::Int(12)),
                 ("season", WarningValue::UInt(3)),
                 ("value", WarningValue::Float(42.5)),
@@ -349,24 +337,15 @@ fn pt_br_correlation_warnings_carry_their_field_values() {
         ),
         (
             "stochastic.estimation.near_zero_standardized_variance",
-            [
+            vec![
                 ("hydro_id", WarningValue::Int(12)),
                 ("season", WarningValue::UInt(3)),
                 ("series_std", WarningValue::Float(0.000_125)),
             ],
         ),
-    ];
-    for (code, args) in cases {
-        assert_text_carries_args(code, &args);
-    }
-}
-
-#[test]
-fn pt_br_sampling_and_tree_warnings_carry_their_field_values() {
-    let cases: [(&str, [(&'static str, WarningValue); 3]); 3] = [
         (
             "stochastic.sampling.external_library_fewer_scenarios_than_forward_passes",
-            [
+            vec![
                 ("entity_class", WarningValue::Text("load".to_owned())),
                 ("n_scenarios", WarningValue::UInt(4_201)),
                 ("forward_passes", WarningValue::UInt(6_302)),
@@ -374,7 +353,7 @@ fn pt_br_sampling_and_tree_warnings_carry_their_field_values() {
         ),
         (
             "stochastic.tree.external_scenarios_below_branching_factor",
-            [
+            vec![
                 ("raw_scenarios", WarningValue::UInt(7_301)),
                 ("branching_factor", WarningValue::UInt(8_402)),
                 ("stage_id", WarningValue::Int(9_503)),
@@ -382,21 +361,12 @@ fn pt_br_sampling_and_tree_warnings_carry_their_field_values() {
         ),
         (
             "stochastic.tree.historical_windows_below_branching_factor",
-            [
+            vec![
                 ("n_windows", WarningValue::UInt(5_101)),
                 ("branching_factor", WarningValue::UInt(8_402)),
                 ("stage_id", WarningValue::Int(9_503)),
             ],
         ),
-    ];
-    for (code, args) in cases {
-        assert_text_carries_args(code, &args);
-    }
-}
-
-#[test]
-fn pt_br_sddp_warnings_carry_their_field_values() {
-    let cases: [(&str, Vec<(&'static str, WarningValue)>); 2] = [
         (
             "sddp.solve.stage_lp_hard_generic_constraints",
             vec![
@@ -412,6 +382,15 @@ fn pt_br_sddp_warnings_carry_their_field_values() {
         ),
     ];
     for (code, args) in cases {
-        assert_text_carries_args(code, &args);
+        let text = PtBr
+            .library_warning(code, &args)
+            .ok_or(code)
+            .expect("no Portuguese text for the argument types the library emits");
+        for (name, value) in &args {
+            assert!(
+                text.contains(&value.to_string()),
+                "{code}: the text omits `{name}`: {text}"
+            );
+        }
     }
 }

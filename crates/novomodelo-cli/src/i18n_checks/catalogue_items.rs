@@ -24,7 +24,7 @@ use super::registries::{
     json_syntax_sample, par_order_detail_sample, policy_load_warning_sample, schema_reason_sample,
     validation_reason_sample,
 };
-use super::{Case, PT_BR_SOURCES, assert_area_golden, named_sample};
+use super::{Case, assert_area_golden, named_sample, pt_br_sources};
 
 macro_rules! constant {
     ($name:ident) => {
@@ -730,6 +730,7 @@ fn catalogue_items_match_golden() {
 
 #[test]
 fn pt_br_leak_cases_cover_every_item() {
+    let sources = pt_br_sources();
     let mut seen_across_traits = BTreeSet::new();
     for trait_name in COVERED_TRAITS {
         let cases = cases_for(trait_name);
@@ -740,7 +741,7 @@ fn pt_br_leak_cases_cover_every_item() {
             case_names.len(),
             "{trait_name}: duplicate case names"
         );
-        let item_names: BTreeSet<String> = PT_BR_SOURCES
+        let item_names: BTreeSet<String> = sources
             .iter()
             .flat_map(|(_, source)| pt_br_item_names(source, trait_name))
             .collect();
