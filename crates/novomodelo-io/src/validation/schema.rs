@@ -1102,7 +1102,7 @@ mod tests {
         let parse_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::ParseError)
+            .filter(|e| e.kind() == ErrorKind::ParseError)
             .collect();
         assert!(
             !parse_errors.is_empty(),
@@ -1152,7 +1152,7 @@ mod tests {
             ctx.errors().len(),
             ctx.errors()
                 .iter()
-                .map(|e| format!("{:?} @ {}", e.kind, e.file.display()))
+                .map(|e| format!("{:?} @ {}", e.kind(), e.file.display()))
                 .collect::<Vec<_>>()
         );
 
@@ -1282,7 +1282,7 @@ mod tests {
         );
         map_load_error(&err, "system/hydros.json", &mut ctx);
         assert_eq!(ctx.errors().len(), 1);
-        assert_eq!(ctx.errors()[0].kind, ErrorKind::FileNotFound);
+        assert_eq!(ctx.errors()[0].kind(), ErrorKind::FileNotFound);
         assert!(
             ctx.errors()[0]
                 .file
@@ -1298,7 +1298,7 @@ mod tests {
         let err = LoadError::json("stages.json", &serde::de::Error::custom("unexpected token"));
         map_load_error(&err, "stages.json", &mut ctx);
         assert_eq!(ctx.errors().len(), 1);
-        assert_eq!(ctx.errors()[0].kind, ErrorKind::ParseError);
+        assert_eq!(ctx.errors()[0].kind(), ErrorKind::ParseError);
         assert!(
             ctx.errors()[0]
                 .file
@@ -1318,7 +1318,7 @@ mod tests {
         };
         map_load_error(&err, "system/buses.json", &mut ctx);
         assert_eq!(ctx.errors().len(), 1);
-        assert_eq!(ctx.errors()[0].kind, ErrorKind::SchemaViolation);
+        assert_eq!(ctx.errors()[0].kind(), ErrorKind::SchemaViolation);
         assert!(
             ctx.errors()[0]
                 .file
@@ -1639,7 +1639,7 @@ mod tests {
         let schema_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::SchemaViolation)
+            .filter(|e| e.kind() == ErrorKind::SchemaViolation)
             .collect();
         assert!(
             !schema_errors.is_empty(),

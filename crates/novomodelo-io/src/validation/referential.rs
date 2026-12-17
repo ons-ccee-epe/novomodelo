@@ -1967,7 +1967,7 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv_ref.len(),
@@ -2005,7 +2005,7 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert!(
             !inv_ref.is_empty(),
@@ -2048,7 +2048,7 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv_ref.len(), 2, "got: {inv_ref:?}");
         let outflow = &inv_ref[0].message();
@@ -2095,7 +2095,9 @@ mod tests {
         validate_referential_integrity(&data, &mut ctx);
         let errors = ctx.errors();
         assert!(
-            errors.iter().all(|e| e.kind != ErrorKind::InvalidReference),
+            errors
+                .iter()
+                .all(|e| e.kind() != ErrorKind::InvalidReference),
             "got: {errors:?}"
         );
     }
@@ -2150,7 +2152,7 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv_ref.len(),
@@ -2205,7 +2207,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("Hydro 10 unit group 0"));
@@ -2265,7 +2267,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("diversion.downstream_id"));
@@ -2306,7 +2308,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2356,7 +2358,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("source_hydro_id"));
@@ -2378,7 +2380,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("bus_id"));
@@ -2400,7 +2402,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("destination_hydro_id"));
@@ -2426,7 +2428,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("999"));
@@ -2452,7 +2454,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("777"));
@@ -2498,7 +2500,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2569,7 +2571,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("999"));
@@ -2594,7 +2596,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("555"));
@@ -2635,7 +2637,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2681,7 +2683,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2744,7 +2746,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file == std::path::Path::new("constraints/hydro_unit_group_bounds.parquet")
             })
@@ -2776,7 +2778,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("333"));
@@ -2803,7 +2805,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("888"));
@@ -2833,7 +2835,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2946,7 +2948,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3061,7 +3063,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3093,7 +3095,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3126,7 +3128,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -3155,7 +3157,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -3184,7 +3186,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -3214,7 +3216,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -3240,7 +3242,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("777"));
@@ -3265,7 +3267,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("444"));
@@ -3311,7 +3313,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("999"));
@@ -3347,7 +3349,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("999"));
@@ -3422,7 +3424,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file.to_str().unwrap_or("").contains("ncs_bounds"))
             .collect();
         assert_eq!(inv.len(), 1);
@@ -3472,7 +3474,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file
                     .to_str()
@@ -3505,7 +3507,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file
                     .to_str()
@@ -3556,7 +3558,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3610,7 +3612,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3661,7 +3663,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3724,7 +3726,7 @@ mod tests {
             let inv: Vec<_> = ctx
                 .errors()
                 .into_iter()
-                .filter(|e| e.kind == ErrorKind::InvalidReference)
+                .filter(|e| e.kind() == ErrorKind::InvalidReference)
                 .collect();
             assert_eq!(
                 inv.len(),
@@ -3776,7 +3778,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3827,7 +3829,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3909,7 +3911,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
@@ -3992,7 +3994,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert!(
@@ -4039,7 +4041,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
@@ -4097,7 +4099,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
@@ -4187,7 +4189,7 @@ mod tests {
     fn boundary_invalid_refs(ctx: &ValidationContext) -> Vec<crate::validation::ValidationEntry> {
         ctx.errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .cloned()
             .collect()
     }
@@ -4316,7 +4318,7 @@ mod tests {
         ctx.errors()
             .into_iter()
             .map(|entry| {
-                assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
+                assert_eq!(entry.kind(), ErrorKind::InvalidReference, "{entry:?}");
                 assert_eq!(
                     entry.file,
                     std::path::Path::new("constraints/generic_constraints.json"),
@@ -4672,7 +4674,7 @@ mod tests {
             .errors()
             .into_iter()
             .map(|entry| {
-                assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
+                assert_eq!(entry.kind(), ErrorKind::InvalidReference, "{entry:?}");
                 assert_eq!(entry.file, file, "{entry:?}");
                 entry.message()
             })

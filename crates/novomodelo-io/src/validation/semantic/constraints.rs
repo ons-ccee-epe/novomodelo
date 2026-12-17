@@ -1069,7 +1069,7 @@ mod tests {
         ctx.errors()
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file
                         .to_string_lossy()
                         .contains("constraints/generic_constraints.json")
@@ -1782,7 +1782,7 @@ mod tests {
             .warnings()
             .iter()
             .map(|e| {
-                assert_eq!(e.kind, ErrorKind::SemanticAmbiguity);
+                assert_eq!(e.kind(), ErrorKind::SemanticAmbiguity);
                 e.message().clone()
             })
             .collect();
@@ -1830,7 +1830,7 @@ mod tests {
 
         let warnings = ctx.warnings();
         assert_eq!(warnings.len(), 1, "expected one warning, got: {warnings:?}");
-        assert_eq!(warnings[0].kind, ErrorKind::SemanticAmbiguity);
+        assert_eq!(warnings[0].kind(), ErrorKind::SemanticAmbiguity);
     }
 
     #[test]
@@ -1896,7 +1896,7 @@ mod tests {
             .warnings()
             .iter()
             .map(|e| {
-                assert_eq!(e.kind, ErrorKind::SemanticAmbiguity);
+                assert_eq!(e.kind(), ErrorKind::SemanticAmbiguity);
                 e.message().clone()
             })
             .collect();
@@ -2119,7 +2119,7 @@ mod tests {
             ]
         );
         for entry in &entries {
-            assert_eq!(entry.kind, ErrorKind::BusinessRuleViolation);
+            assert_eq!(entry.kind(), ErrorKind::BusinessRuleViolation);
             assert_eq!(
                 entry.file.to_string_lossy(),
                 "constraints/generic_constraints.json"
@@ -2327,7 +2327,7 @@ mod tests {
         let entries = volume_refusal_entries(&data);
         let messages: Vec<String> = entries.iter().map(ValidationEntry::message).collect();
         assert_eq!(messages, [per_block_refusal("k")]);
-        assert_eq!(entries[0].kind, ErrorKind::BusinessRuleViolation);
+        assert_eq!(entries[0].kind(), ErrorKind::BusinessRuleViolation);
         assert_eq!(
             entries[0].file.to_string_lossy(),
             "constraints/generic_constraints.json"
@@ -2464,7 +2464,7 @@ mod tests {
             [block_bound_refusal(0, 1), block_bound_refusal(0, 2)]
         );
         for entry in &entries {
-            assert_eq!(entry.kind, ErrorKind::BusinessRuleViolation);
+            assert_eq!(entry.kind(), ErrorKind::BusinessRuleViolation);
             assert_eq!(
                 entry.file.to_string_lossy(),
                 "constraints/generic_constraint_bounds.parquet"

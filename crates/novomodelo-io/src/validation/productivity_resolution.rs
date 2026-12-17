@@ -341,7 +341,7 @@ mod tests {
 
         assert_eq!(ctx.error_count(), 1, "expected exactly one conflict error");
         let err = ctx.errors()[0];
-        assert_eq!(err.kind, ErrorKind::SchemaViolation);
+        assert_eq!(err.kind(), ErrorKind::SchemaViolation);
         let msg = &err.message();
         assert!(
             msg.contains("conflict for (hydro_id=0, stage_id=0)"),
@@ -370,7 +370,7 @@ mod tests {
 
         assert_eq!(ctx.error_count(), 1, "expected exactly one gap error");
         let err = ctx.errors()[0];
-        assert_eq!(err.kind, ErrorKind::DimensionMismatch);
+        assert_eq!(err.kind(), ErrorKind::DimensionMismatch);
         let msg = &err.message();
         assert!(
             msg.contains("no productivity_mw_per_m3s available for (hydro_id=0, stage_id=0)"),
@@ -460,7 +460,7 @@ mod tests {
             2,
             "expected two errors: one conflict and one gap"
         );
-        let kinds: Vec<ErrorKind> = ctx.errors().iter().map(|e| e.kind).collect();
+        let kinds: Vec<ErrorKind> = ctx.errors().iter().map(|e| e.kind()).collect();
         assert!(
             kinds.contains(&ErrorKind::SchemaViolation),
             "expected a SchemaViolation for the conflict"

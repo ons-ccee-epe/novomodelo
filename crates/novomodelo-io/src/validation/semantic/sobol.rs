@@ -143,7 +143,7 @@ mod tests {
         let all_warnings = ctx.warnings();
         let quality_warnings: Vec<_> = all_warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
+            .filter(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
             .collect();
         assert_eq!(
             quality_warnings.len(),
@@ -185,7 +185,7 @@ mod tests {
         let all_warnings = ctx.warnings();
         let quality_warnings: Vec<_> = all_warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
+            .filter(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
             .collect();
         assert!(
             quality_warnings.is_empty(),
@@ -217,7 +217,7 @@ mod tests {
         let all_warnings = ctx.warnings();
         let quality_warnings: Vec<_> = all_warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
+            .filter(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
             .collect();
         assert!(
             quality_warnings.is_empty(),
@@ -254,7 +254,7 @@ mod tests {
         let all_warnings = ctx.warnings();
         let quality_warnings: Vec<_> = all_warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
+            .filter(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
             .collect();
         assert_eq!(
             quality_warnings.len(),

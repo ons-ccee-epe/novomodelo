@@ -857,8 +857,8 @@ mod tests {
                 None => assert!(emitted.is_empty(), "files: {files:?}, got: {emitted:?}"),
                 Some(rule) => {
                     assert_eq!(emitted.len(), 1, "files: {files:?}, got: {emitted:?}");
-                    assert_eq!(emitted[0].kind, rule.kind, "files: {files:?}");
-                    assert_eq!(emitted[0].severity, rule.severity, "files: {files:?}");
+                    assert_eq!(emitted[0].kind(), rule.kind, "files: {files:?}");
+                    assert_eq!(emitted[0].severity(), rule.severity, "files: {files:?}");
                     assert_eq!(
                         emitted[0].file.to_string_lossy(),
                         "boundary_conditions.json",
@@ -871,7 +871,7 @@ mod tests {
             if matches!(expected_source, Some(Legacy { .. })) {
                 assert_eq!(warnings.len(), 1, "files: {files:?}, got: {warnings:?}");
                 assert_eq!(
-                    warnings[0].kind,
+                    warnings[0].kind(),
                     ErrorKind::ModelQuality,
                     "files: {files:?}"
                 );
@@ -922,7 +922,7 @@ mod tests {
         let _manifest = validate_structure(dir.path(), &mut ctx);
 
         let entry = ctx.errors()[0];
-        assert_eq!(entry.kind, ErrorKind::BusinessRuleViolation);
+        assert_eq!(entry.kind(), ErrorKind::BusinessRuleViolation);
         assert!(
             entry
                 .message()
@@ -940,7 +940,7 @@ mod tests {
         let _manifest = validate_structure(dir.path(), &mut ctx);
 
         let entry = ctx.errors()[0];
-        assert_eq!(entry.kind, ErrorKind::FileNotFound);
+        assert_eq!(entry.kind(), ErrorKind::FileNotFound);
         assert_eq!(
             entry.message(),
             "required file 'boundary_conditions.json' (or the deprecated \
@@ -1072,7 +1072,7 @@ mod tests {
         assert_eq!(ctx.errors().len(), 1, "should have exactly 1 error");
         let entry = &ctx.errors()[0];
         assert_eq!(
-            entry.kind,
+            entry.kind(),
             ErrorKind::FileNotFound,
             "error kind should be FileNotFound"
         );
@@ -1167,7 +1167,7 @@ mod tests {
         );
         for entry in ctx.errors() {
             assert_eq!(
-                entry.kind,
+                entry.kind(),
                 ErrorKind::FileNotFound,
                 "all errors should be FileNotFound"
             );
@@ -1510,7 +1510,7 @@ mod tests {
         );
         let entry = ctx.errors()[0];
         assert_eq!(
-            entry.kind,
+            entry.kind(),
             ErrorKind::BusinessRuleViolation,
             "removed-file rejection should carry BusinessRuleViolation"
         );
@@ -1559,7 +1559,7 @@ mod tests {
         );
         let entry = ctx.errors()[0];
         assert_eq!(
-            entry.kind,
+            entry.kind(),
             ErrorKind::BusinessRuleViolation,
             "removed-file rejection should carry BusinessRuleViolation"
         );

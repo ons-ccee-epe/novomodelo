@@ -1341,7 +1341,7 @@ mod tests {
         assert!(ctx.has_errors());
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::InvalidValue),
+            errors.iter().any(|e| e.kind() == ErrorKind::InvalidValue),
             "should have InvalidValue for invalid source_id"
         );
     }
@@ -1370,7 +1370,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::InvalidValue),
+                .any(|e| e.kind() == ErrorKind::InvalidValue),
             "should have InvalidValue for invalid target_id"
         );
     }
@@ -1402,7 +1402,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(relevant.len(), 1, "exactly 1 InvalidValue error expected");
         let msg = &relevant[0].message();
@@ -1447,7 +1447,7 @@ mod tests {
         let prob_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             prob_errors.is_empty(),
@@ -1477,7 +1477,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::InvalidValue),
+                .any(|e| e.kind() == ErrorKind::InvalidValue),
             "cyclic with 0 discount rate should produce InvalidValue"
         );
     }
@@ -1501,7 +1501,7 @@ mod tests {
         let discount_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             discount_errors.is_empty(),
@@ -1548,7 +1548,7 @@ mod tests {
         let model_quality: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("inflow lags"))
+            .filter(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("inflow lags"))
             .collect();
         assert_eq!(
             model_quality.len(),
@@ -1581,7 +1581,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("inflow lags")),
+                .any(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("inflow lags")),
             "no inflow-lags warning when any stage enables inflow_lags"
         );
     }
@@ -1604,7 +1604,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("inflow lags")),
+                .any(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("inflow lags")),
             "no inflow-lags warning for white-noise (order 0) models"
         );
     }
@@ -2025,7 +2025,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::CycleDetected),
+                .any(|e| e.kind() == ErrorKind::CycleDetected),
             "cycle must be rejected: {:?}",
             ctx.errors()
         );
@@ -2086,7 +2086,7 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality
+                .any(|w| w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("structurally identical")),
             "identical sibling subtrees must warn: {:?}",
             ctx.warnings()
@@ -2101,7 +2101,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::DuplicateId),
+                .any(|e| e.kind() == ErrorKind::DuplicateId),
             "duplicate node id must be rejected: {:?}",
             ctx.errors()
         );
@@ -2146,7 +2146,7 @@ mod tests {
             "unknown source endpoint must be rejected once: {:?}",
             ctx.errors()
         );
-        assert_eq!(matching[0].kind, ErrorKind::InvalidValue);
+        assert_eq!(matching[0].kind(), ErrorKind::InvalidValue);
     }
 
     /// A node whose `stage_id` names no declared study stage is rejected.
@@ -2322,7 +2322,7 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality
+                .any(|w| w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("stage 1")
                     && w.message().contains("sampling_method is ignored")),
             "multi-node stage must warn naming the stage: {:?}",
@@ -2368,7 +2368,7 @@ mod tests {
         super::check_study_stage_blocks(&data, &mut ctx);
         let errors = ctx.errors();
         assert_eq!(errors.len(), 1, "expected exactly one error: {errors:?}");
-        assert_eq!(errors[0].kind, ErrorKind::InvalidValue);
+        assert_eq!(errors[0].kind(), ErrorKind::InvalidValue);
         assert!(
             errors[0].message().contains("stage 3"),
             "message must name stage 3: {}",
@@ -2392,7 +2392,7 @@ mod tests {
         assert_eq!(errors.len(), 3, "expected exactly three errors: {errors:?}");
         for (index, value) in [(1, "0"), (2, "-5"), (3, "NaN")] {
             assert!(
-                errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
+                errors.iter().any(|e| e.kind() == ErrorKind::InvalidValue
                     && e.message().contains("stage 0")
                     && e.message().contains(&format!("block {index}"))
                     && e.message().contains(&format!("duration_hours {value},"))),

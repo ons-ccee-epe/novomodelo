@@ -1818,7 +1818,7 @@ mod tests {
         ctx.errors()
             .iter()
             .filter(|e| {
-                e.kind == kind
+                e.kind() == kind
                     && e.file == std::path::Path::new("constraints/hydro_unit_group_bounds.parquet")
             })
             .map(|e| (*e).clone())
@@ -1880,7 +1880,7 @@ mod tests {
     fn bus_deficit_errors_of_kind(data: &ParsedData, kind: ErrorKind) -> Vec<ValidationEntry> {
         bus_deficit_findings(data)
             .into_iter()
-            .filter(|e| e.kind == kind)
+            .filter(|e| e.kind() == kind)
             .collect()
     }
 
@@ -1891,7 +1891,9 @@ mod tests {
         validate_semantic_hydro_thermal(data, &mut ctx);
         ctx.errors()
             .iter()
-            .filter(|e| e.kind == kind && BOUND_FILES.contains(&e.file.to_string_lossy().as_ref()))
+            .filter(|e| {
+                e.kind() == kind && BOUND_FILES.contains(&e.file.to_string_lossy().as_ref())
+            })
             .map(|e| (*e).clone())
             .collect()
     }
@@ -3005,7 +3007,7 @@ mod tests {
         validate_semantic_hydro_thermal(data, &mut ctx);
         ctx.errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::DuplicateId)
+            .filter(|e| e.kind() == ErrorKind::DuplicateId)
             .map(|e| {
                 (
                     e.file.to_string_lossy().into_owned(),

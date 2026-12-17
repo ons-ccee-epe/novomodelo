@@ -780,7 +780,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("stages.json")
                     && e.message().contains("season_definitions")
             })
@@ -815,7 +815,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("stage 5")
                     && e.message().contains("season_id 15")
             })
@@ -888,7 +888,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("season_definitions")
             })
             .collect();
@@ -1268,7 +1268,7 @@ mod tests {
         ctx.errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("incompatible durations")
             })
             .map(|e| e.message().clone())
@@ -1450,7 +1450,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("has no inflow observations")
             })
             .collect();
@@ -1553,7 +1553,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("has no inflow observations")
             })
             .collect();
@@ -1586,7 +1586,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("has no inflow observations")
             })
             .collect();
@@ -1620,7 +1620,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("not referenced by any stage")
             })
             .collect();
@@ -1693,7 +1693,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("not referenced by any stage")
             })
             .collect();
@@ -1727,7 +1727,7 @@ mod tests {
         let alignment_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(
             alignment_errors.is_empty(),
@@ -1738,7 +1738,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::BusinessRuleViolation && w.message().contains("aggregated")
+                w.kind() == ErrorKind::BusinessRuleViolation && w.message().contains("aggregated")
             })
             .collect();
         assert!(
@@ -1804,7 +1804,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::BusinessRuleViolation
+                w.kind() == ErrorKind::BusinessRuleViolation
                     && w.message().contains("will be aggregated")
             })
             .collect();
@@ -1908,7 +1908,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("coarser-than-season")
             })
             .collect();
@@ -2065,7 +2065,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("coarser-than-season")
             })
             .collect();
@@ -2109,7 +2109,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("coarser-than-season")
             })
             .collect();

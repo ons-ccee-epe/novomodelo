@@ -610,7 +610,7 @@ mod tests {
             errors.len(),
             errors
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
             errors[0].message().contains("Hydro 2"),
             "error message should contain 'Hydro 2', got: {}",
@@ -662,7 +662,7 @@ mod tests {
             !errors.is_empty(),
             "expected at least 1 error for row count mismatch"
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
             errors[0].message().contains("Southeast"),
             "error should mention group name 'Southeast', got: {}",
@@ -711,7 +711,7 @@ mod tests {
             "expected exactly 1 column mismatch error, got: {:?}",
             errors
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
             errors[0].message().contains("North"),
             "error should mention group name 'North', got: {}",
@@ -766,7 +766,7 @@ mod tests {
             "expected exactly 1 error for missing FPHA hyperplanes, got: {:?}",
             errors
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
             errors[0].message().contains('1'),
             "error should mention hydro ID 1, got: {}",
@@ -807,7 +807,7 @@ mod tests {
             1,
             "only the plant with turbined-flow and generation capacity needs rows, got: {errors:?}"
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
             errors[0].message().contains("Hydro 2"),
             "error should name hydro 2, got: {}",
@@ -841,7 +841,7 @@ mod tests {
             1,
             "only the plant with turbined-flow and generation capacity needs rows, got: {errors:?}"
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
             errors[0].message().contains("Hydro 2"),
             "error should name hydro 2, got: {}",
@@ -1029,7 +1029,7 @@ mod tests {
             "expected 1 error for missing load stats, got: {:?}",
             errors
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
             errors[0].message().contains("Bus 2"),
             "error should mention 'Bus 2', got: {}",
@@ -1066,7 +1066,7 @@ mod tests {
             !errors.is_empty(),
             "expected error for missing profile reference"
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
             errors[0].message().contains("nonexistent_profile"),
             "error should mention the missing profile name, got: {}",
@@ -1109,7 +1109,7 @@ mod tests {
 
         assert!(
             ctx.errors().iter().any(|e| {
-                e.kind == ErrorKind::DimensionMismatch
+                e.kind() == ErrorKind::DimensionMismatch
                     && e.message().contains("Hydro 1")
                     && e.message().contains("minimum 1 required")
             }),
@@ -1151,7 +1151,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .all(|e| e.kind == ErrorKind::DimensionMismatch),
+                .all(|e| e.kind() == ErrorKind::DimensionMismatch),
             "all errors should be DimensionMismatch"
         );
     }

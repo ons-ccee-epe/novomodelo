@@ -161,7 +161,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
         .errors()
         .into_iter()
         .map(|entry| ReportEntry {
-            kind: format!("{:?}", entry.kind),
+            kind: format!("{:?}", entry.kind()),
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),
@@ -173,7 +173,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
         .warnings()
         .into_iter()
         .map(|entry| ReportEntry {
-            kind: format!("{:?}", entry.kind),
+            kind: format!("{:?}", entry.kind()),
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),

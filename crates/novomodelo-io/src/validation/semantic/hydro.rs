@@ -2287,7 +2287,7 @@ mod tests {
         let cycle_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::CycleDetected)
+            .filter(|e| e.kind() == ErrorKind::CycleDetected)
             .collect();
         assert!(
             !cycle_errors.is_empty(),
@@ -2327,7 +2327,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(relevant.len(), 1, "exactly 1 InvalidValue error expected");
         let msg = &relevant[0].message();
@@ -2398,7 +2398,7 @@ mod tests {
         let turbine_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         let plant_level: Vec<_> = turbine_errors
             .iter()
@@ -2508,7 +2508,7 @@ mod tests {
             crate::validation::rules::SEMANTIC_HYDRO_SPILLAGE_BOUNDS_INVERTED.id,
             "semantic.5a.69"
         );
-        assert_eq!(errors[0].kind, ErrorKind::InvalidValue);
+        assert_eq!(errors[0].kind(), ErrorKind::InvalidValue);
         assert!(
             errors[0]
                 .message()
@@ -2566,7 +2566,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::InvalidValue && e.message().contains("min_diversion_m3s")
+                e.kind() == ErrorKind::InvalidValue && e.message().contains("min_diversion_m3s")
             })
             .collect();
         assert_eq!(
@@ -2666,7 +2666,7 @@ mod tests {
         validate_semantic_hydro_thermal(&data, &mut ctx);
         ctx.errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("diversion"))
+            .filter(|e| e.kind() == ErrorKind::InvalidValue && e.message().contains("diversion"))
             .map(|e| e.message().clone())
             .collect()
     }
@@ -2771,7 +2771,7 @@ mod tests {
         assert!(ctx.has_errors());
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::InvalidValue),
+            errors.iter().any(|e| e.kind() == ErrorKind::InvalidValue),
             "should have InvalidValue error for lifecycle"
         );
     }
@@ -2875,7 +2875,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::InvalidValue
+                e.kind() == ErrorKind::InvalidValue
                     && e.file.to_string_lossy() == "system/pumping_stations.json"
             })
             .collect();
@@ -2907,7 +2907,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::InvalidValue
+                e.kind() == ErrorKind::InvalidValue
                     && e.file.to_string_lossy() == "system/non_controllable_sources.json"
             })
             .collect();
@@ -2934,7 +2934,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::InvalidValue
+                e.kind() == ErrorKind::InvalidValue
                     && e.file.to_string_lossy() == "system/energy_contracts.json"
             })
             .collect();
@@ -2974,7 +2974,7 @@ mod tests {
         let warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::ModelQuality)
+            .filter(|e| e.kind() == ErrorKind::ModelQuality)
             .collect();
         assert!(
             warnings.is_empty(),
@@ -3011,7 +3011,7 @@ mod tests {
         let warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::ModelQuality)
+            .filter(|e| e.kind() == ErrorKind::ModelQuality)
             .collect();
         assert!(
             warnings.is_empty(),
@@ -3038,7 +3038,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|e| e.kind == ErrorKind::ModelQuality),
+                .any(|e| e.kind() == ErrorKind::ModelQuality),
             "no entity sets entry/exit, so no ModelQuality warning is expected, got: {:?}",
             ctx.warnings()
         );
@@ -3079,7 +3079,7 @@ mod tests {
         let model_quality: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::ModelQuality)
+            .filter(|e| e.kind() == ErrorKind::ModelQuality)
             .collect();
         assert!(
             model_quality.is_empty(),
@@ -3110,7 +3110,7 @@ mod tests {
         let model_quality: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::ModelQuality)
+            .filter(|e| e.kind() == ErrorKind::ModelQuality)
             .collect();
         assert!(
             model_quality.is_empty(),
@@ -3145,7 +3145,7 @@ mod tests {
         ctx.errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::InvalidValue
+                e.kind() == ErrorKind::InvalidValue
                     && e.file.to_string_lossy() == "system/hydros.json"
             })
             .map(|e| e.message().clone())
@@ -3295,7 +3295,7 @@ mod tests {
             let warnings: Vec<_> = ctx
                 .warnings()
                 .into_iter()
-                .filter(|e| e.kind == ErrorKind::ModelQuality)
+                .filter(|e| e.kind() == ErrorKind::ModelQuality)
                 .map(|e| e.message().clone())
                 .collect();
             assert!(
@@ -3588,7 +3588,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(!relevant.is_empty(), "should have BusinessRuleViolation");
         let msg = &relevant[0].message();
@@ -3624,7 +3624,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(!relevant.is_empty());
         let msg = &relevant[0].message();
@@ -3683,7 +3683,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("height")
+                e.kind() == ErrorKind::BusinessRuleViolation && e.message().contains("height")
             })
             .collect();
         assert_eq!(
@@ -3743,7 +3743,9 @@ mod tests {
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("area"))
+            .filter(|e| {
+                e.kind() == ErrorKind::BusinessRuleViolation && e.message().contains("area")
+            })
             .collect();
         assert_eq!(
             relevant.len(),
@@ -3845,7 +3847,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation),
             "negative gamma_v should produce BusinessRuleViolation"
         );
     }
@@ -3871,7 +3873,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation),
             "positive gamma_s should produce BusinessRuleViolation"
         );
     }
@@ -4020,7 +4022,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(relevant.len(), 1);
         let msg = &relevant[0].message();
@@ -4042,7 +4044,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::CycleDetected),
+                .any(|e| e.kind() == ErrorKind::CycleDetected),
             "should have CycleDetected error"
         );
     }
@@ -4071,7 +4073,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(!relevant.is_empty(), "should have BusinessRuleViolation");
         let msg = &relevant[0].message();
@@ -4134,7 +4136,7 @@ mod tests {
         let duplicates: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::DuplicateId)
+            .filter(|e| e.kind() == ErrorKind::DuplicateId)
             .collect();
         assert_eq!(
             duplicates.len(),
@@ -4190,7 +4192,7 @@ mod tests {
         let invalid_values: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             invalid_values.len(),
@@ -4268,7 +4270,7 @@ mod tests {
         let invalid_values: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             invalid_values.len(),
@@ -4343,7 +4345,7 @@ mod tests {
         let invalid_values: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             invalid_values.len(),
@@ -4833,7 +4835,7 @@ mod tests {
                     .contains("rises above the previous stage's floor")
             })
             .map(|e| {
-                assert_eq!(e.kind, ErrorKind::ModelQuality);
+                assert_eq!(e.kind(), ErrorKind::ModelQuality);
                 assert_eq!(e.file.to_string_lossy(), "constraints/hydro_bounds.parquet");
                 assert_eq!(e.entity, None);
                 e.message().clone()
@@ -5022,7 +5024,7 @@ mod tests {
             .into_iter()
             .filter(|e| e.message().contains("A minimum outflow has no effect"))
             .map(|e| {
-                assert_eq!(e.kind, ErrorKind::ModelQuality);
+                assert_eq!(e.kind(), ErrorKind::ModelQuality);
                 assert_eq!(e.file.to_string_lossy(), "constraints/hydro_bounds.parquet");
                 assert_eq!(e.entity, None);
                 e.message().clone()
@@ -5097,7 +5099,7 @@ mod tests {
                     .contains("min_storage_hm3 exceeds max_storage_hm3")
             })
             .map(|e| {
-                assert_eq!(e.kind, ErrorKind::InvalidValue);
+                assert_eq!(e.kind(), ErrorKind::InvalidValue);
                 assert_eq!(e.file.to_string_lossy(), "constraints/hydro_bounds.parquet");
                 assert_eq!(e.entity, None);
                 e.message().clone()
@@ -5251,7 +5253,7 @@ mod tests {
         );
         assert_eq!(entries.len(), 1, "got: {entries:?}");
         let entry = &entries[0];
-        assert_eq!(entry.kind, ErrorKind::BusinessRuleViolation);
+        assert_eq!(entry.kind(), ErrorKind::BusinessRuleViolation);
         assert_eq!(
             entry.file.to_string_lossy(),
             "system/hydro_geometry.parquet"
@@ -5394,7 +5396,7 @@ mod tests {
     fn tailrace_flow_effect_warns_without_any_fpha_stage() {
         let entries = tailrace_flow_effect_warnings(declared_tailrace_flow(), vec![]);
         assert_eq!(entries.len(), 1, "got: {entries:?}");
-        assert_eq!(entries[0].kind, ErrorKind::ModelQuality);
+        assert_eq!(entries[0].kind(), ErrorKind::ModelQuality);
         assert_eq!(entries[0].file.to_string_lossy(), "system/hydros.json");
         assert_eq!(entries[0].entity.as_deref(), Some("Hydro Hydro 1 (id=1)"));
     }

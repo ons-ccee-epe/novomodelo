@@ -727,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn record_takes_kind_and_severity_from_the_diagnostic_rule() {
+    fn an_entry_takes_kind_and_severity_from_its_diagnostic_rule() {
         let mut problems: Vec<String> = Vec::new();
 
         for (name, diagnostic) in Diagnostic::samples() {
@@ -750,10 +750,14 @@ mod tests {
                 continue;
             }
             let entry = own[0];
-            if entry.kind != rule.kind || entry.severity != rule.severity {
+            if entry.kind() != rule.kind || entry.severity() != rule.severity {
                 problems.push(format!(
                     "{name} ({}): recorded {:?}/{:?}, the rule says {:?}/{:?}",
-                    rule.id, entry.kind, entry.severity, rule.kind, rule.severity
+                    rule.id,
+                    entry.kind(),
+                    entry.severity(),
+                    rule.kind,
+                    rule.severity
                 ));
             }
         }

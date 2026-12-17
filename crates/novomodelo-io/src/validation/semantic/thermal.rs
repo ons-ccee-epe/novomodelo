@@ -2474,7 +2474,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::NotImplemented),
+                .any(|e| e.kind() == ErrorKind::NotImplemented),
             "LeadTime must not be rejected as NotImplemented, got: {:?}",
             ctx.errors()
         );
@@ -2524,7 +2524,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(
             !relevant.is_empty(),
@@ -2567,7 +2567,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(
             !relevant.is_empty(),
@@ -2596,7 +2596,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("beyond the leading")
             })
             .collect();
@@ -2627,7 +2627,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("do not tile the leading")
             })
             .collect();
@@ -2690,7 +2690,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("beyond the leading")
             })
             .collect();
@@ -2728,7 +2728,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("do not tile the leading")
             })
             .collect();
@@ -2761,7 +2761,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("lead_stages exceeds study horizon")
             })
             .collect();
@@ -2810,7 +2810,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
@@ -2879,7 +2879,7 @@ mod tests {
         let lead_cap_errors: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
@@ -2909,7 +2909,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
@@ -2938,7 +2938,7 @@ mod tests {
         let lead_cap_errors: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
@@ -2968,7 +2968,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
@@ -3463,7 +3463,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("no thermal_bounds entry")
             })
             .collect();
@@ -3612,7 +3612,7 @@ mod tests {
         let relevant: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("Thermal 1"))
+            .filter(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("Thermal 1"))
             .collect();
         assert_eq!(
             relevant.len(),
@@ -3654,7 +3654,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("cadence")),
+                .any(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("cadence")),
             "a uniform calendar must not trigger a cadence-transition advisory, got: {:?}",
             ctx.warnings()
         );
@@ -3716,7 +3716,7 @@ mod tests {
         let coverage_errors: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && (e.message().contains("do not tile the leading")
                         || e.message().contains("beyond the leading"))
             })
@@ -3745,7 +3745,7 @@ mod tests {
         let coverage_errors: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("do not tile the leading")
             })
             .collect();
@@ -3828,7 +3828,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message()
                         .contains("outside the plant's commissioning window")
             })
@@ -3938,7 +3938,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("outside the resolved generation box")
             })
             .collect();
@@ -3991,7 +3991,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("outside the resolved generation box")
             })
             .collect();
@@ -4064,7 +4064,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("outside the resolved generation box")
             })
             .collect();
@@ -4136,7 +4136,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("outside the resolved generation box")
             })
             .collect();
@@ -4176,7 +4176,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message()
                         .contains("outside the plant's generation bounds")
             })
@@ -4269,7 +4269,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("outside the resolved generation box")
             })
             .collect();
@@ -4306,7 +4306,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("empty resolved generation box")
             })
             .collect();
@@ -4335,7 +4335,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert_eq!(
             relevant.len(),
@@ -4395,7 +4395,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("outside the resolved generation box")
             })
             .collect();
@@ -4461,7 +4461,7 @@ mod tests {
         let ambiguity_warnings: Vec<_> = all_warnings
             .iter()
             .filter(|w| {
-                w.kind == ErrorKind::SemanticAmbiguity
+                w.kind() == ErrorKind::SemanticAmbiguity
                     && w.file.to_string_lossy().contains("initial_conditions.json")
             })
             .collect();
@@ -4486,7 +4486,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("outside the resolved generation box")
             })
             .collect();
@@ -4522,7 +4522,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(relevant.len(), 1, "exactly 1 InvalidValue error expected");
         let msg = &relevant[0].message();
@@ -4595,7 +4595,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(
             !relevant.is_empty(),
@@ -4657,7 +4657,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file
                         .to_string_lossy()
                         .contains("generic_constraints.json")
@@ -4722,7 +4722,7 @@ mod tests {
         let warnings = ctx.warnings();
         let relevant: Vec<_> = warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::SemanticAmbiguity)
+            .filter(|w| w.kind() == ErrorKind::SemanticAmbiguity)
             .collect();
         assert_eq!(
             relevant.len(),
@@ -4792,7 +4792,7 @@ mod tests {
         let warnings = ctx.warnings();
         let relevant: Vec<_> = warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::SemanticAmbiguity)
+            .filter(|w| w.kind() == ErrorKind::SemanticAmbiguity)
             .collect();
         assert!(
             relevant.is_empty(),

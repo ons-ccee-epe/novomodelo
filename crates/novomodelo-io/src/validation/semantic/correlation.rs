@@ -340,7 +340,7 @@ mod tests {
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(
             !relevant.is_empty(),
@@ -380,7 +380,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation),
             "diagonal != 1.0 should produce BusinessRuleViolation"
         );
     }
@@ -412,7 +412,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation),
             "off-diagonal > 1.0 should produce BusinessRuleViolation"
         );
     }
@@ -440,7 +440,7 @@ mod tests {
         let relevant: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("must share the same entity_type")
             })
             .collect();

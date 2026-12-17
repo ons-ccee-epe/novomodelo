@@ -2964,7 +2964,7 @@ mod tests {
             "std_m3s=0.0 should produce at least 1 ModelQuality warning"
         );
         assert!(
-            warnings.iter().any(|w| w.kind == ErrorKind::ModelQuality),
+            warnings.iter().any(|w| w.kind() == ErrorKind::ModelQuality),
             "should have ModelQuality warning"
         );
     }
@@ -3038,7 +3038,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
+            .filter(|e| e.kind() == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -3156,7 +3156,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("stationarity")
                     && e.message().contains("season_definitions")
             })
@@ -3199,7 +3199,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("stationarity")
+                e.kind() == ErrorKind::BusinessRuleViolation && e.message().contains("stationarity")
             })
             .collect();
         assert!(
@@ -3211,7 +3211,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
+            .filter(|e| e.kind() == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -3262,7 +3262,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
+            .filter(|e| e.kind() == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -3307,7 +3307,7 @@ mod tests {
         let errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert_eq!(
             errors.len(),
@@ -3362,7 +3362,7 @@ mod tests {
         let warnings = ctx.warnings();
         let relevant: Vec<_> = warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality)
+            .filter(|w| w.kind() == ErrorKind::ModelQuality)
             .filter(|w| {
                 let msg = w.message().to_lowercase();
                 msg.contains("deterministic") || msg.contains("no effect")
@@ -3424,7 +3424,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("season_definitions is required")
             })
             .collect();
@@ -3467,7 +3467,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality && w.message().contains("has 3 observations")
+                w.kind() == ErrorKind::ModelQuality && w.message().contains("has 3 observations")
             })
             .collect();
         assert!(
@@ -3494,7 +3494,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("hydro 2 has no observations")
             })
             .collect();
@@ -3731,7 +3731,7 @@ mod tests {
         let matching: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("config.json")
                     && e.entity
                         .as_deref()
@@ -3769,7 +3769,7 @@ mod tests {
         let matching: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("config.json")
                     && e.entity
                         .as_deref()
@@ -3812,7 +3812,7 @@ mod tests {
         let external_errors: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("config.json")
             })
             .collect();
@@ -3896,7 +3896,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("system/hydros.json")
                     && e.message().contains("filling schedule is insufficient")
             })
@@ -5115,7 +5115,7 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality
+                .any(|w| w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("deterministic inflow")),
             "SEMANTIC_INFLOW_STD_ZERO must still fire for a generated class: {:?}",
             ctx.warnings()

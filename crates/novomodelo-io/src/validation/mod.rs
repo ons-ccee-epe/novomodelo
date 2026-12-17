@@ -103,14 +103,10 @@ pub enum ErrorKind {
 
 /// A single diagnostic emitted during validation.
 ///
-/// Each entry records the source file, the affected entity (if any), the kind of
-/// problem, and a human-readable message.
+/// Each entry records the source file, the affected entity (if any) and the
+/// typed finding; its severity, kind and text derive from the finding.
 #[derive(Debug, Clone)]
 pub struct ValidationEntry {
-    /// Severity of this diagnostic.
-    pub severity: Severity,
-    /// Categorised kind of the problem.
-    pub kind: ErrorKind,
     /// Path to the file in which the problem was detected.
     pub file: PathBuf,
     /// Optional identifier of the entity involved (e.g., `"hydro_042"`).
@@ -119,6 +115,18 @@ pub struct ValidationEntry {
 }
 
 impl ValidationEntry {
+    /// The severity of the finding's rule.
+    #[must_use]
+    pub fn severity(&self) -> Severity {
+        self.diagnostic.rule().severity
+    }
+
+    /// The kind of the finding's rule.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        self.diagnostic.rule().kind
+    }
+
     /// The finding's English text.
     #[must_use]
     pub fn message(&self) -> String {
@@ -142,9 +150,9 @@ impl ValidationEntry {
     pub fn line_at(&self, entity: Option<&str>, text: impl std::fmt::Display) -> String {
         let file = self.file.display();
         if let Some(entity) = entity {
-            format!("[{:?}] {file} ({entity}): {text}", self.kind)
+            format!("[{:?}] {file} ({entity}): {text}", self.kind())
         } else {
-            format!("[{:?}] {file}: {text}", self.kind)
+            format!("[{:?}] {file}: {text}", self.kind())
         }
     }
 }
@@ -180,28 +188,24 @@ impl ValidationContext {
         Self::default()
     }
 
-    /// Adds a typed diagnostic, with the kind and severity of its rule.
+    /// Adds a typed diagnostic.
     pub fn record(
         &mut self,
         file: impl Into<PathBuf>,
         entity: Option<impl Into<String>>,
         diagnostic: impl Into<Diagnostic>,
     ) {
-        let diagnostic = diagnostic.into();
-        let rule = diagnostic.rule();
         self.entries.push(ValidationEntry {
-            severity: rule.severity,
-            kind: rule.kind,
             file: file.into(),
             entity: entity.map(Into::into),
-            diagnostic,
+            diagnostic: diagnostic.into(),
         });
     }
 
     /// Returns `true` if any error-severity diagnostics have been collected.
     #[must_use]
     pub fn has_errors(&self) -> bool {
-        self.entries.iter().any(|e| e.severity == Severity::Error)
+        self.entries.iter().any(|e| e.severity() == Severity::Error)
     }
 
     /// Returns the number of error-severity diagnostics without allocating.
@@ -209,7 +213,7 @@ impl ValidationContext {
     pub fn error_count(&self) -> usize {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Error)
+            .filter(|e| e.severity() == Severity::Error)
             .count()
     }
 
@@ -218,7 +222,7 @@ impl ValidationContext {
     pub fn errors(&self) -> Vec<&ValidationEntry> {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Error)
+            .filter(|e| e.severity() == Severity::Error)
             .collect()
     }
 
@@ -227,7 +231,7 @@ impl ValidationContext {
     pub fn warnings(&self) -> Vec<&ValidationEntry> {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Warning)
+            .filter(|e| e.severity() == Severity::Warning)
             .collect()
     }
 
@@ -267,7 +271,7 @@ impl ValidationContext {
         let entries: Vec<ValidationEntry> = self
             .entries
             .into_iter()
-            .filter(|e| e.severity == Severity::Error)
+            .filter(|e| e.severity() == Severity::Error)
             .collect();
 
         if entries.is_empty() {

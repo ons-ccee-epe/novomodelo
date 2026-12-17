@@ -301,7 +301,7 @@ mod tests {
 
         assert_eq!(findings.len(), 1, "{findings:?}");
         let finding = &findings[0];
-        assert_eq!(finding.kind, ErrorKind::BusinessRuleViolation);
+        assert_eq!(finding.kind(), ErrorKind::BusinessRuleViolation);
         assert_eq!(finding.file, std::path::Path::new(FILE));
         assert_eq!(finding.entity.as_deref(), Some("bus_id=1, stage_id=0"));
         assert_eq!(
@@ -418,7 +418,7 @@ mod tests {
 
         assert_eq!(findings.len(), 1, "{findings:?}");
         let finding = &findings[0];
-        assert_eq!(finding.kind, ErrorKind::InvalidValue);
+        assert_eq!(finding.kind(), ErrorKind::InvalidValue);
         assert_eq!(finding.file, std::path::Path::new(FILE));
         assert_eq!(finding.entity.as_deref(), Some("bus_id=1, stage_id=0"));
         assert_eq!(

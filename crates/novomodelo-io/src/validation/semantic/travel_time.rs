@@ -746,7 +746,7 @@ mod tests {
         assert!(ctx.has_errors(), "negative travel_time_hours must error");
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
+            errors.iter().any(|e| e.kind() == ErrorKind::InvalidValue
                 && e.message().contains("Hydro 1")
                 && e.message().contains("travel_time_hours")),
             "error must name the offending hydro, got: {errors:?}"
@@ -766,7 +766,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("Hydro 3")),
+                .any(|e| e.kind() == ErrorKind::InvalidValue && e.message().contains("Hydro 3")),
         );
     }
 
@@ -805,7 +805,7 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality
+                .any(|w| w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("Hydro 1")
                     && w.message().contains("undeclared")),
             "expected an advisory naming the hydro, got: {:?}",
@@ -970,7 +970,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("Hydro 1")
                     && e.message().contains("48")
                     && e.message().contains("uncovered")),
@@ -994,7 +994,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("Hydro 1")
                     && e.message().contains("uncovered")),
             "error must name the hydro and the uncovered span, got: {errors:?}"
@@ -1020,7 +1020,7 @@ mod tests {
         assert!(ctx.has_errors(), "a future-dated window must hard-error");
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
+            errors.iter().any(|e| e.kind() == ErrorKind::InvalidValue
                 && e.message().contains("Hydro 1")
                 && e.message().contains("after the study start")),
             "error must flag the future-dated window naming the hydro, got: {errors:?}"
@@ -1106,7 +1106,7 @@ mod tests {
         );
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::NotImplemented
+            errors.iter().any(|e| e.kind() == ErrorKind::NotImplemented
                 && e.message().contains("Hydro 3")
                 && e.message().contains("chronological confluence")),
             "error must name the downstream plant and the condition, got: {errors:?}"
@@ -1123,7 +1123,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::NotImplemented),
+                .any(|e| e.kind() == ErrorKind::NotImplemented),
             "equal travel_time_hours confluence must not be rejected, got: {:?}",
             ctx.errors()
         );
@@ -1139,7 +1139,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::NotImplemented),
+                .any(|e| e.kind() == ErrorKind::NotImplemented),
             "a parallel-mode confluence must not be rejected, got: {:?}",
             ctx.errors()
         );
@@ -1170,7 +1170,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("Hydro 2")
                     && e.message().contains("stage 0")),
             "error must name the downstream plant and the offending stage, got: {errors:?}"

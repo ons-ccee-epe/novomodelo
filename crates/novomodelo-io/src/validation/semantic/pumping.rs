@@ -222,7 +222,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
@@ -322,7 +322,8 @@ mod tests {
         ctx.errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("PumpingStation")
+                e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains("PumpingStation")
             })
             .map(|e| e.message().clone())
             .collect()
