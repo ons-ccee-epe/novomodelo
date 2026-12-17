@@ -42,8 +42,7 @@ pub(crate) fn fill_thermal_generation_bounds_duals(
     }
 }
 
-/// A rate column's reduced cost in currency per unit-hour, the `spot_price`
-/// rule: `reduced_cost · cost_scale_factor / hours`.
+/// A rate column's reduced cost in currency per unit-hour, the `spot_price` rule.
 pub(crate) fn per_hour(reduced_cost: f64, cost_scale_factor: f64, hours: f64) -> f64 {
     if hours > 0.0 {
         reduced_cost * cost_scale_factor / hours

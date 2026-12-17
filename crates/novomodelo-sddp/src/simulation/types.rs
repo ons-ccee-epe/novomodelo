@@ -527,9 +527,11 @@ pub struct SimulationDualResult {
     pub cell: Option<i32>,
     /// The row's element within the entity, where the family has one.
     pub element: Option<i32>,
-    /// The dual times the cost scale factor, in the raw solver sign.
+    /// The dual in the solver's sign, times the cost scale factor except on a
+    /// cuts row, whose dual is a pure number.
     pub dual: f64,
-    /// The unit of the row, or `None` where it is that of the entity.
+    /// The unit of the row; `None` on a generic-constraint row, whose unit is the
+    /// constraint's, and on a cuts row.
     pub unit: Option<DualUnit>,
 }
 

@@ -551,12 +551,6 @@ static DUALS_SCHEMA: LazyLock<Arc<Schema>> = LazyLock::new(|| Arc::new(build_dua
 
 /// Schema of the per-scenario LP duals that no entity table carries a column
 /// for, one row per exported dual.
-///
-/// Row invariant:
-/// - `family` is the `exports.duals` family name of the row's LP row family;
-/// - `block_id` is null on a row that holds for every block of the stage;
-/// - `entity_id`, `cell` and `element` are null where the family has no such
-///   axis.
 pub(crate) fn duals_schema() -> Arc<Schema> {
     Arc::clone(&DUALS_SCHEMA)
 }

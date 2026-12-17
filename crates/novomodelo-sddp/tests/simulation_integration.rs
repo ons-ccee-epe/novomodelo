@@ -3383,7 +3383,7 @@ mod duals_export {
         );
     }
 
-    /// T4 on d13, where `cap_T0` caps thermal 0's generation per block: a row with
+    /// On d13, where `cap_T0` caps thermal 0's generation per block: a row with
     /// room under its cap prices at zero, and a row that prices at all is at its
     /// cap or past it. Both kinds of row must occur, so neither check is vacuous.
     /// The `(generation of thermal 0, generic dual)` of every block row of a
@@ -3419,7 +3419,7 @@ mod duals_export {
         rows
     }
 
-    /// T4: a generic row prices only where it binds, never past its slack
+    /// A generic row prices only where it binds, never past its slack
     /// penalty, with the sign of the bound that binds. d13 caps thermal 0 at
     /// 10 MW, and as shipped every row sits on the cap; with thermal 0 limited to
     /// 8 MW no row reaches it. d54 floors thermal 0 at 35 MW, which its 30 MW
@@ -3461,7 +3461,7 @@ mod duals_export {
         }
     }
 
-    /// T6: the `other_duals` rows of every scenario are the same, bit for bit, whether
+    /// The `other_duals` rows of every scenario are the same, bit for bit, whether
     /// the study runs on one thread or on four.
     #[test]
     fn the_duals_rows_are_the_same_on_one_and_four_threads() {

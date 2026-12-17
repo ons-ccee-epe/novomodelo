@@ -269,8 +269,7 @@ pub struct StudySetup {
     /// [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) simulation_tailrace: SimulationTailrace,
 
-    /// The simulation dual families to export, threaded into the simulation's
-    /// [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
+    /// The simulation dual families to export.
     pub(crate) duals_export: DualsExportConfig,
 
     /// The bases and trial states of a loaded checkpoint, set by

@@ -2513,7 +2513,6 @@ impl StageGeometry {
         self.load_balance.row(bus.get(), blk, self.n_blks)
     }
 
-    /// The rows of `family` at this stage, read from [`Self::row_families`].
     pub(crate) fn row_family(&self, family: RowFamily) -> Range<usize> {
         let rows = self
             .row_families
@@ -2524,7 +2523,6 @@ impl StageGeometry {
         rows.unwrap_or(0..0)
     }
 
-    /// Evaporating hydro `local`'s evaporation row at slot `slot`.
     #[must_use]
     pub(crate) fn evaporation_row(&self, local: EvapLocal, slot: BlockIdx) -> usize {
         let n_slots = evaporation_slot_count(self.block_mode, self.n_blks);
@@ -2534,19 +2532,16 @@ impl StageGeometry {
         )
     }
 
-    /// Hydro `h`'s minimum-outflow row for block `blk`.
     #[must_use]
     pub(crate) fn min_outflow_row(&self, h: HydroSys, blk: BlockIdx) -> usize {
         self.block_flat(&self.row_family(RowFamily::MinOutflow), h.get(), blk)
     }
 
-    /// Hydro `h`'s maximum-outflow row for block `blk`.
     #[must_use]
     pub(crate) fn max_outflow_row(&self, h: HydroSys, blk: BlockIdx) -> usize {
         self.block_flat(&self.row_family(RowFamily::MaxOutflow), h.get(), blk)
     }
 
-    /// Cell `c`'s minimum turbined-flow row for block `blk`.
     #[must_use]
     pub(crate) fn min_turbine_row(&self, c: HydroCell, blk: BlockIdx) -> usize {
         self.block_flat(&self.row_family(RowFamily::MinTurbine), c.get(), blk)
@@ -2560,13 +2555,11 @@ impl StageGeometry {
         rows.start + i
     }
 
-    /// Cell `c`'s minimum generation row for block `blk`.
     #[must_use]
     pub(crate) fn min_generation_row(&self, c: HydroCell, blk: BlockIdx) -> usize {
         self.block_flat(&self.row_family(RowFamily::MinGeneration), c.get(), blk)
     }
 
-    /// Plant-floor-local `local`'s minimum turbined-flow row for block `blk`.
     #[must_use]
     pub(crate) fn plant_min_turbine_row(&self, local: PlantFloorLocal, blk: BlockIdx) -> usize {
         self.block_flat(
@@ -2576,7 +2569,6 @@ impl StageGeometry {
         )
     }
 
-    /// Plant-floor-local `local`'s minimum generation row for block `blk`.
     #[must_use]
     pub(crate) fn plant_min_generation_row(&self, local: PlantFloorLocal, blk: BlockIdx) -> usize {
         self.block_flat(
@@ -2586,25 +2578,21 @@ impl StageGeometry {
         )
     }
 
-    /// Plant-cap-local `local`'s maximum turbined-flow row for block `blk`.
     #[must_use]
     pub(crate) fn plant_max_turbine_row(&self, local: PlantCapLocal, blk: BlockIdx) -> usize {
         self.block_flat(&self.plant_max_turbine, local.get(), blk)
     }
 
-    /// Plant-cap-local `local`'s maximum generation row for block `blk`.
     #[must_use]
     pub(crate) fn plant_max_generation_row(&self, local: PlantCapLocal, blk: BlockIdx) -> usize {
         self.block_flat(&self.plant_max_generation, local.get(), blk)
     }
 
-    /// Filling-target-local `local`'s filling-target row.
     #[must_use]
     pub(crate) fn filling_target_row(&self, local: FillingTargetLocal) -> usize {
         entity_flat(&self.filling_target, local.get())
     }
 
-    /// Floor-local `local`'s minimum-storage floor row.
     #[must_use]
     pub(crate) fn filled_min_storage_floor_row(&self, local: FloorLocal) -> usize {
         entity_flat(&self.filled_min_storage_floor, local.get())
