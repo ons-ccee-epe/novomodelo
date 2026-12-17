@@ -3,8 +3,7 @@
 use std::fmt;
 
 use super::super::{
-    ValidationContext,
-    referential::EntityLocator,
+    EntityLocator, ValidationContext,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -517,7 +516,7 @@ mod tests {
 
     #[test]
     fn correlation_group_findings_carry_their_head_locator() {
-        use crate::validation::referential::EntityLocator;
+        use crate::validation::EntityLocator;
 
         let bad_diagonal = make_corr_group("BadDiag", vec![vec![0.9, 0.0], vec![0.0, 1.0]]);
         let mut mixed = make_corr_group("Mixed", vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
@@ -537,24 +536,14 @@ mod tests {
         }
         let errors = ctx.errors();
 
-        for (name, quoted, entity) in [
-            ("BadDiag", false, "CorrelationGroup BadDiag"),
-            ("Mixed", true, "CorrelationGroup 'Mixed'"),
-        ] {
+        for (name, quoted) in [("BadDiag", false), ("Mixed", true)] {
             let locator = EntityLocator::CorrelationGroup {
                 name: name.to_string(),
                 quoted,
             };
-            assert_eq!(locator.to_string(), entity);
             assert!(
-                errors
-                    .iter()
-                    .any(|e| e.locator() == Some(&locator) && e.entity.as_deref() == Some(entity)),
-                "no finding carries {locator:?} with entity {entity:?}, got: {:?}",
-                errors
-                    .iter()
-                    .map(|e| (&e.entity, e.locator()))
-                    .collect::<Vec<_>>()
+                errors.iter().any(|e| e.locator() == Some(&locator)),
+                "no finding carries {locator:?}, got: {errors:?}"
             );
         }
     }

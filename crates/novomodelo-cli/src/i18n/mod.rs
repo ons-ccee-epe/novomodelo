@@ -6,8 +6,8 @@ use std::fmt::{self, Display};
 
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::ValidationError;
+use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::Diagnostic;
-use novomodelo_io::validation::referential::EntityLocator;
 use novomodelo_io::{ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};

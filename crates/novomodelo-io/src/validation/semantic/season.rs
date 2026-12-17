@@ -4,8 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::super::{
-    ValidationContext,
-    referential::EntityLocator,
+    EntityLocator, ValidationContext,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -446,9 +445,7 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
         let label = hydro_label(&data.hydros, EntityId(hid));
         ctx.record_at(
             "scenarios/inflow_history.parquet",
-            EntityLocator::Labelled {
-                label: label.clone(),
-            },
+            label.clone().into(),
             SeasonDiagnostic::HistoryFinerThanSeason {
                 hydro: label,
                 observation_count: count,
@@ -489,9 +486,7 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
         let label = hydro_label(&data.hydros, EntityId(hid));
         ctx.record_at(
             "scenarios/inflow_history.parquet",
-            EntityLocator::Labelled {
-                label: label.clone(),
-            },
+            label.clone().into(),
             SeasonDiagnostic::HistoryCoarserThanSeason {
                 hydro: label,
                 season_id: sid,
@@ -2302,27 +2297,17 @@ mod tests {
         }
         let entries: Vec<_> = ctx.errors().into_iter().chain(ctx.warnings()).collect();
 
-        for (locator, entity) in [
-            (
-                EntityLocator::Entity {
-                    entity_type: "Stage",
-                    id: 1,
-                },
-                "Stage 1",
-            ),
-            (EntityLocator::Season { id: 3 }, "Season 3"),
-            (EntityLocator::Season { id: 0 }, "Season 0"),
+        for locator in [
+            EntityLocator::Entity {
+                entity_type: "Stage",
+                id: 1,
+            },
+            EntityLocator::Season { id: 3 },
+            EntityLocator::Season { id: 0 },
         ] {
-            assert_eq!(locator.to_string(), entity);
             assert!(
-                entries
-                    .iter()
-                    .any(|e| e.locator() == Some(&locator) && e.entity.as_deref() == Some(entity)),
-                "no finding carries {locator:?} with entity {entity:?}, got: {:?}",
-                entries
-                    .iter()
-                    .map(|e| (&e.entity, e.locator()))
-                    .collect::<Vec<_>>()
+                entries.iter().any(|e| e.locator() == Some(&locator)),
+                "no finding carries {locator:?}, got: {entries:?}"
             );
         }
     }

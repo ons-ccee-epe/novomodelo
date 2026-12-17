@@ -29,6 +29,7 @@
 
 pub mod diagnostic;
 pub mod dimensional;
+mod locator;
 pub mod productivity_resolution;
 pub mod referential;
 pub mod rules;
@@ -43,8 +44,9 @@ use novomodelo_core::entity_label::EntityKind;
 
 use crate::{ConstraintReason, LoadError};
 
+pub use self::locator::{DataReadKind, EntityLocator};
+
 use self::diagnostic::Diagnostic;
-use self::referential::EntityLocator;
 
 // ── Severity ─────────────────────────────────────────────────────────────────
 
@@ -160,13 +162,9 @@ impl ValidationEntry {
     /// when the recorded entity and the English text say so, whatever the language of `entity` and `text`.
     #[must_use]
     pub fn line_at(&self, entity: Option<&str>, text: impl std::fmt::Display) -> String {
-        let cited = names_cited_entity(self.entity.as_deref(), &self.message());
-        let line = located_message(
-            &self.file.display().to_string(),
-            entity,
-            &text.to_string(),
-            cited,
-        );
+        let entity =
+            entity.filter(|_| !names_cited_entity(self.entity.as_deref(), &self.message()));
+        let line = located_message(&self.file.display().to_string(), entity, &text.to_string());
         format!("[{:?}] {line}", self.kind())
     }
 }
@@ -176,17 +174,11 @@ pub(crate) fn names_cited_entity(entity: Option<&str>, message: &str) -> bool {
     entity.is_some_and(|entity| is_plant_or_bus(entity) && cites(message, entity))
 }
 
-/// A diagnostic's `file (entity): message` text, without `(entity)` when `cited` (the entity is a
-/// plant or a bus that the message already cites), so a line names it once.
-pub(crate) fn located_message(
-    file: &str,
-    entity: Option<&str>,
-    message: &str,
-    cited: bool,
-) -> String {
+/// A diagnostic's `file (entity): message` text; `(entity)` is left out when `entity` is `None`.
+pub(crate) fn located_message(file: &str, entity: Option<&str>, message: &str) -> String {
     match entity {
-        Some(entity) if !cited => format!("{file} ({entity}): {message}"),
-        _ => format!("{file}: {message}"),
+        Some(entity) => format!("{file} ({entity}): {message}"),
+        None => format!("{file}: {message}"),
     }
 }
 
@@ -921,15 +913,8 @@ mod tests {
                 r#"f.json: Hydro "FURNAS" (id=6) unit group 3: min_turbined_m3s (9) > max_turbined_m3s (6)"#,
             ),
         ] {
-            assert_eq!(
-                located_message(
-                    "f.json",
-                    Some(entity),
-                    message,
-                    names_cited_entity(Some(entity), message)
-                ),
-                expected
-            );
+            let shown = Some(entity).filter(|_| !names_cited_entity(Some(entity), message));
+            assert_eq!(located_message("f.json", shown, message), expected);
         }
     }
 
@@ -963,15 +948,8 @@ mod tests {
             ),
             (None, "no stage is declared", "f.json: no stage is declared"),
         ] {
-            assert_eq!(
-                located_message(
-                    "f.json",
-                    entity,
-                    message,
-                    names_cited_entity(entity, message)
-                ),
-                expected
-            );
+            let shown = entity.filter(|_| !names_cited_entity(entity, message));
+            assert_eq!(located_message("f.json", shown, message), expected);
         }
     }
 
@@ -981,16 +959,14 @@ mod tests {
         let mut ctx = ValidationContext::new();
         ctx.record_at(
             "system/fpha_hyperplanes.parquet",
-            EntityLocator::Labelled {
-                label: furnas.clone(),
-            },
+            furnas.clone().into(),
             DimensionalDiagnostic::FphaHyperplanesMissing {
                 hydro: furnas.clone(),
             },
         );
         ctx.record_at(
             "constraints/ncs_bounds.parquet",
-            EntityLocator::Labelled { label: furnas },
+            furnas.into(),
             ReferentialDiagnostic::NcsBoundsInvalidStage {
                 row: 0,
                 stage_id: 9,

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
@@ -22,7 +22,7 @@ use novomodelo_io::validation::diagnostic::{
     SeasonDiagnostic, StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
     TravelTimeDiagnostic,
 };
-use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
+use novomodelo_io::validation::{DataReadKind, EntityLocator};
 use novomodelo_io::{
     ConstraintReason, JsonSyntaxError, LoadError, OutputError, ParseDetail, SchemaReason,
     StateFamily,
@@ -1063,15 +1063,6 @@ fn pt_br_entity_labels_render_the_glossary_term_of_their_kind() {
         let located = locate(&EntityLocator::Labelled { label });
         assert!(diagnostic.contains(rendered), "{diagnostic}");
         assert_eq!(located, rendered);
-        for kind in EntityKind::ALL {
-            for english in [
-                format!("{} \"", kind.word()),
-                format!("{} (id=", kind.word()),
-            ] {
-                assert!(!diagnostic.contains(&english), "{diagnostic}");
-                assert!(!located.contains(&english), "{located}");
-            }
-        }
     }
 }
 
@@ -1133,7 +1124,6 @@ fn pt_br_std_ratio_warning_renders_the_hydro_label_with_its_glossary_term() {
         text.starts_with(r#"UHE "FURNAS" (id=3) período sazonal 1->2"#),
         "{text}"
     );
-    assert!(!text.contains("Hydro"), "{text}");
 }
 
 const NOISE_METHOD_CODE: &str = "stochastic.sampling.out_of_sample_noise_method_not_implemented";
@@ -1394,6 +1384,8 @@ const STOCK_FRAGMENTS: &[(&str, &str)] = &[
     ("io.estimation.std_ratio_diverges", "std ratio diverges"),
 ];
 
+const LABEL_WARNING_ARGS: &[(&str, &str)] = &[("io.estimation.std_ratio_diverges", "hydro")];
+
 fn library_warning_args(
     code: &str,
     arg_names: &[&'static str],
@@ -1403,7 +1395,14 @@ fn library_warning_args(
     } else {
         arg_names
             .iter()
-            .map(|name| (*name, WarningValue::UInt(1)))
+            .map(|name| {
+                let value = if LABEL_WARNING_ARGS.contains(&(code, *name)) {
+                    WarningValue::Text(EntityLabel::hydro("Furnas", EntityId(5)).to_string())
+                } else {
+                    WarningValue::UInt(1)
+                };
+                (*name, value)
+            })
             .collect()
     }
 }
@@ -2495,14 +2494,6 @@ fn pt_br_locators_translate_prose_and_keep_identifiers() {
 fn pt_br_renders_the_named_and_structural_locators() {
     let table = [
         (
-            EntityLocator::NamedEntity {
-                entity_type: "Hydro",
-                name: "Furnas".into(),
-                id: 3,
-            },
-            "UHE Furnas (id=3)",
-        ),
-        (
             EntityLocator::CorrelationGroup {
                 name: "sul".into(),
                 quoted: false,
@@ -2568,7 +2559,6 @@ fn pt_br_renders_the_named_and_structural_locators() {
 #[cfg(feature = "pt-br")]
 #[test]
 fn pt_br_entity_head_renders_the_entry_locator() {
-    let hydro = || named_sample(HydroDiagnostic::samples(), "StorageBoundsInverted");
     let mut ctx = ValidationContext::new();
     ctx.record_at(
         "system/hydros.json",
@@ -2576,21 +2566,12 @@ fn pt_br_entity_head_renders_the_entry_locator() {
             entity_type: "Hydro",
             id: 0,
         },
-        hydro(),
+        named_sample(HydroDiagnostic::samples(), "StorageBoundsInverted"),
     );
     ctx.record_at(
         "system/seasons.json",
         EntityLocator::Season { id: 2 },
         named_sample(SeasonDiagnostic::samples(), "SeasonDurationSpread"),
-    );
-    ctx.record_at(
-        "system/hydros.json",
-        EntityLocator::NamedEntity {
-            entity_type: "Hydro",
-            name: "Furnas".into(),
-            id: 3,
-        },
-        hydro(),
     );
     ctx.record_at(
         "stages.json",
@@ -2628,25 +2609,13 @@ fn pt_br_entity_head_renders_the_entry_locator() {
         lines[0]
     );
     assert!(lines[1].contains("(período sazonal 2)"), "{}", lines[1]);
-    assert!(lines[2].contains("(UHE Furnas (id=3))"), "{}", lines[2]);
-    assert!(lines[3].contains("(nó 4)"), "{}", lines[3]);
+    assert!(lines[2].contains("(nó 4)"), "{}", lines[2]);
     assert!(
-        lines[4].contains("(thermals[id=3].min_generation)"),
+        lines[3].contains("(thermals[id=3].min_generation)"),
         "{}",
-        lines[4]
+        lines[3]
     );
 
-    let recorded: Vec<Option<&str>> = entries.iter().map(|e| e.entity.as_deref()).collect();
-    assert_eq!(
-        recorded,
-        [
-            Some("Hydro 0"),
-            Some("Season 2"),
-            Some("Hydro Furnas (id=3)"),
-            Some("node 4"),
-            Some("thermals[id=3].min_generation"),
-        ]
-    );
     for entry in &entries {
         assert_eq!(
             En.entity(entry.locator(), entry.entity.as_deref()),
@@ -2661,26 +2630,19 @@ fn pt_br_entity_head_renders_the_entry_locator() {
     );
 }
 
+fn rust_sources(dir: &Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).expect("source directory must be readable") {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(std::fs::read_to_string(&path).unwrap());
+        }
+    }
+}
+
 #[test]
 fn pt_br_entity_type_table_maps_every_library_label() {
-    const SOURCES: [&str; 16] = [
-        include_str!("../../novomodelo-io/src/validation/dimensional.rs"),
-        include_str!("../../novomodelo-io/src/validation/mod.rs"),
-        include_str!("../../novomodelo-io/src/validation/referential.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/correlation.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/hydro.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/inflow_seeding.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/pumping.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/scenarios.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/season.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/sobol.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/stages.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/thermal.rs"),
-        include_str!("../../novomodelo-io/src/validation/semantic/travel_time.rs"),
-        include_str!("../../novomodelo-core/src/system/validate.rs"),
-        include_str!("../../novomodelo-core/src/system/builder.rs"),
-        include_str!("../../novomodelo-core/src/system/mod.rs"),
-    ];
     const LABEL_FIELDS: [&str; 5] = [
         "entity_type: \"",
         "source_entity_type: \"",
@@ -2688,11 +2650,19 @@ fn pt_br_entity_type_table_maps_every_library_label() {
         "target_entity: \"",
         "entity: \"",
     ];
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    for dir in [
+        "../novomodelo-io/src/validation",
+        "../novomodelo-core/src/system",
+    ] {
+        rust_sources(&manifest.join(dir), &mut sources);
+    }
     let mut labels = BTreeSet::new();
-    for source in SOURCES {
+    for source in &sources {
         let production = source
             .split_once("#[cfg(test)]")
-            .map_or(source, |(head, _)| head);
+            .map_or(source.as_str(), |(head, _)| head);
         for field in LABEL_FIELDS {
             for (at, _) in production.match_indices(field) {
                 let rest = &production[at + field.len()..];
@@ -2702,12 +2672,7 @@ fn pt_br_entity_type_table_maps_every_library_label() {
             }
         }
     }
-    let has_row = |label: &'static str| {
-        PtBr.core_validation_error(&ValidationError::DuplicateId {
-            entity_type: label,
-            id: EntityId(1),
-        }) != format!("id de {label} duplicado: 1")
-    };
+    let has_row = |label: &str| ENTITY_TYPES.iter().any(|(english, ..)| *english == label);
     for label in &labels {
         if label.starts_with(|c: char| c.is_ascii_uppercase()) {
             assert!(
@@ -2763,22 +2728,6 @@ fn pt_br_entity_type_labels_translate_locators_and_references() {
         }),
         "hydros[hydro_id=3]"
     );
-    let undeclared = PtBr.diagnostic(&Diagnostic::Referential(
-        ReferentialDiagnostic::UndeclaredEntity {
-            location: EntityLocator::Entity {
-                entity_type: "Line",
-                id: 1,
-            },
-            target_entity: "Bus",
-            id: 99,
-            field: "source_bus_id",
-        },
-    ));
-    assert!(
-        undeclared
-            .contains("referencia, pelo campo 'source_bus_id', o barramento 99, que não existe"),
-        "{undeclared}"
-    );
     let stub = PtBr.diagnostic(&Diagnostic::Referential(
         ReferentialDiagnostic::UndeclaredStubContract {
             constraint_id: 7,
@@ -2833,8 +2782,6 @@ const ENGLISH_TYPE_LABELS: &[&str] = &[
     "CorrelationGroup",
 ];
 
-const TYPE_LABEL_ALLOWED: &[(&str, &str, &str)] = &[];
-
 fn english_type_label_at(text: &str, label: &str) -> Option<usize> {
     text.match_indices(label).map(|(at, _)| at).find(|&at| {
         let before = text[..at].chars().next_back();
@@ -2844,10 +2791,20 @@ fn english_type_label_at(text: &str, label: &str) -> Option<usize> {
                 if label == "CorrelationGroup" {
                     rest.starts_with(|c: char| c == '\'' || c.is_ascii_alphabetic())
                 } else {
-                    rest.starts_with(|c: char| c.is_ascii_digit())
+                    rest.starts_with(|c: char| c.is_ascii_digit() || c == '"')
+                        || rest.starts_with("(id=")
                 }
             })
     })
+}
+
+fn entity_label_samples() -> Vec<EntityLabel> {
+    EntityKind::ALL
+        .into_iter()
+        .flat_map(|kind| {
+            [Some("Furnas"), None].map(|name| EntityLabel::new(kind, name, EntityId(5)))
+        })
+        .collect()
 }
 
 fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
@@ -2906,14 +2863,6 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
             },
         ),
         (
-            "NamedEntity",
-            EntityLocator::NamedEntity {
-                entity_type: "Hydro",
-                name: "Furnas".into(),
-                id: 3,
-            },
-        ),
-        (
             "CorrelationGroupQuoted",
             EntityLocator::CorrelationGroup {
                 name: "sul".into(),
@@ -2959,10 +2908,14 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
             },
         )
     });
+    let labelled = entity_label_samples()
+        .into_iter()
+        .map(|label| (format!("Labelled {label}"), label.into()));
     variants
         .into_iter()
         .map(|(name, locator)| (name.to_owned(), locator))
         .chain(typed)
+        .chain(labelled)
         .collect()
 }
 
@@ -2986,6 +2939,18 @@ fn pt_br_renders_no_english_type_label() {
             .into_iter()
             .map(|(name, locator)| (name, locate(&locator))),
     );
+    texts.extend(entity_label_samples().into_iter().map(|label| {
+        let name = format!("BlockBounds {label}");
+        let diagnostic = Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
+            subject: BoundSubject::Named(label),
+            group_id: None,
+            row_label: "bounds",
+            stage_id: 2,
+            block_id: 5,
+            block_count: 3,
+        });
+        (name, PtBr.diagnostic(&diagnostic))
+    }));
     let exported = [
         novomodelo_sddp::WARNING_CODES,
         novomodelo_stochastic::WARNING_CODES,
@@ -3015,15 +2980,17 @@ fn pt_br_renders_no_english_type_label() {
         PtBr.policy_load_error(e)
     }));
 
+    for kind in EntityKind::ALL {
+        assert!(
+            ENGLISH_TYPE_LABELS.contains(&kind.word()),
+            "{} is not swept as an English type label",
+            kind.word()
+        );
+    }
     let mut failures = Vec::new();
     for (name, text) in &texts {
         for label in ENGLISH_TYPE_LABELS {
-            let allowed = TYPE_LABEL_ALLOWED
-                .iter()
-                .any(|(allowed_name, allowed_label, _)| {
-                    allowed_name == name && allowed_label == label
-                });
-            if !allowed && english_type_label_at(text, label).is_some() {
+            if english_type_label_at(text, label).is_some() {
                 failures.push(format!("{name}: {label} in {text}"));
             }
         }

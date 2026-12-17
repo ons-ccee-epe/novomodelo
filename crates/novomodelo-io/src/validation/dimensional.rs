@@ -15,7 +15,7 @@ use novomodelo_core::entities::HydroGenerationModel;
 use novomodelo_core::{EntityId, EntityLabel, Hydro, hydro_label};
 
 use super::rules::ValidationRule;
-use super::{ValidationContext, referential::EntityLocator, rules, schema::ParsedData};
+use super::{EntityLocator, ValidationContext, rules, schema::ParsedData};
 use crate::extensions::ProductionModelConfig;
 
 // ── DimensionalDiagnostic ─────────────────────────────────────────────────────
@@ -248,9 +248,7 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 if !inflow_pairs.contains(&(hydro.id.0, stage_id)) {
                     ctx.record_at(
                         "scenarios/inflow_seasonal_stats.parquet",
-                        EntityLocator::Labelled {
-                            label: hydro.label(),
-                        },
+                        hydro.label().into(),
                         DimensionalDiagnostic::InflowStatsMissing {
                             hydro: hydro.label(),
                             stage_id,
@@ -273,7 +271,7 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 if !load_pairs.contains(&(bus.id.0, stage_id)) {
                     ctx.record_at(
                         "scenarios/load_seasonal_stats.parquet",
-                        EntityLocator::Labelled { label: bus.label() },
+                        bus.label().into(),
                         DimensionalDiagnostic::LoadStatsMissing {
                             bus: bus.label(),
                             stage_id,
@@ -364,9 +362,7 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 let label = hydro_label(&data.hydros, EntityId(hydro_id));
                 ctx.record_at(
                     "system/fpha_hyperplanes.parquet",
-                    EntityLocator::Labelled {
-                        label: label.clone(),
-                    },
+                    label.clone().into(),
                     DimensionalDiagnostic::FphaHyperplanesMissing { hydro: label },
                 );
             }
@@ -386,9 +382,7 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 let label = hydro_label(&data.hydros, EntityId(hydro_id));
                 ctx.record_at(
                     "system/hydro_geometry.parquet",
-                    EntityLocator::Labelled {
-                        label: label.clone(),
-                    },
+                    label.clone().into(),
                     DimensionalDiagnostic::GeometryRowsMissing { hydro: label },
                 );
             }

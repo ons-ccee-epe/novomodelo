@@ -37,12 +37,13 @@
 //! assert!(json.contains("error_count"));
 //! ```
 
+use std::fmt::Display;
+
 use serde::Serialize;
 
 use crate::LoadError;
 use crate::validation::diagnostic::Diagnostic;
-use crate::validation::referential::EntityLocator;
-use crate::validation::{ValidationContext, located_message, names_cited_entity};
+use crate::validation::{EntityLocator, ValidationContext, located_message, names_cited_entity};
 
 // ── ReportEntry ───────────────────────────────────────────────────────────────
 
@@ -89,15 +90,15 @@ impl ReportEntry {
     /// ```
     #[must_use]
     pub fn line(&self) -> String {
-        self.line_in(self.entity.as_deref(), &self.message)
+        self.line_at(self.entity.as_deref(), &self.message)
     }
 
-    /// The entry's line with `entity` and `message` in place of its own; `(entity)` is left out when
+    /// The entry's line with `entity` and `text` in place of its own; `(entity)` is left out when
     /// the entry's own entity and English message say so, whatever the language of the given ones.
     #[must_use]
-    pub fn line_in(&self, entity: Option<&str>, message: &str) -> String {
-        let cited = names_cited_entity(self.entity.as_deref(), &self.message);
-        located_message(&self.file, entity, message, cited)
+    pub fn line_at(&self, entity: Option<&str>, text: impl Display) -> String {
+        let entity = entity.filter(|_| !names_cited_entity(self.entity.as_deref(), &self.message));
+        located_message(&self.file, entity, &text.to_string())
     }
 }
 

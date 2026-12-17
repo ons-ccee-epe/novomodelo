@@ -19,8 +19,7 @@ use crate::scenarios::estimation::estimation_samples;
 use crate::stage_resolve::StageResolveError;
 
 use super::super::{
-    ValidationContext,
-    referential::EntityLocator,
+    EntityLocator, ValidationContext,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -1056,9 +1055,7 @@ pub(super) fn check_fpha_precomputed_plane_at_zero_turbining(
         let label = hydro.label();
         ctx.record_at(
             "system/fpha_hyperplanes.parquet",
-            EntityLocator::Labelled {
-                label: label.clone(),
-            },
+            label.clone().into(),
             ScenariosDiagnostic::FphaPlaneNegativeAtZeroTurbining {
                 hydro: label,
                 pair_count: n_pairs,
@@ -1108,9 +1105,7 @@ pub(super) fn check_scenario_models(data: &ParsedData, ctx: &mut ValidationConte
             let label = hydro_label(&data.hydros, row.hydro_id);
             ctx.record_at(
                 "scenarios/inflow_seasonal_stats.parquet",
-                EntityLocator::Labelled {
-                    label: label.clone(),
-                },
+                label.clone().into(),
                 ScenariosDiagnostic::InflowStdZero {
                     hydro: label,
                     stage_id: row.stage_id,
@@ -1228,9 +1223,7 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
         if !unresolved.is_empty() {
             ctx.record_at(
                 "scenarios/inflow_ar_coefficients.parquet",
-                EntityLocator::Labelled {
-                    label: label.clone(),
-                },
+                label.clone().into(),
                 ScenariosDiagnostic::ArCoefficientSeasonUnresolved {
                     hydro: label,
                     stage_ids: unresolved,
@@ -1272,9 +1265,7 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
         if let Err(rejection) = result {
             ctx.record_at(
                 "scenarios/inflow_ar_coefficients.parquet",
-                EntityLocator::Labelled {
-                    label: label.clone(),
-                },
+                label.clone().into(),
                 par_rejection_diagnostic(label, &rejection),
             );
         }
@@ -1526,9 +1517,12 @@ fn extract_class(
             !seen_keys.insert((stage_idx, scenario_id, entity_id))
         };
         if is_duplicate {
-            ctx.record(
+            ctx.record_at(
                 file,
-                Some(format!("{row_label}[{i}]")),
+                EntityLocator::Row {
+                    row_type: row_label,
+                    index: i,
+                },
                 ScenariosDiagnostic::ExternalDuplicateRow {
                     class: name.to_string(),
                     stage_id,
@@ -1768,9 +1762,12 @@ pub(super) fn check_load_factor_consistency(data: &ParsedData, ctx: &mut Validat
             if !valid_indices.contains(&block_idx) {
                 let mut sorted: Vec<usize> = valid_indices.iter().copied().collect();
                 sorted.sort_unstable();
-                ctx.record(
+                ctx.record_at(
                     "scenarios/load_factors.json",
-                    Some(format!("LoadFactorEntry[{i}]")),
+                    EntityLocator::Row {
+                        row_type: "LoadFactorEntry",
+                        index: i,
+                    },
                     ScenariosDiagnostic::LoadFactorBlockNotInStage {
                         entry_index: i,
                         block_id: bf.block_id,
@@ -1826,9 +1823,7 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         let label = hydro_label(&data.hydros, EntityId(id));
         ctx.record_at(
             "scenarios/inflow_history.parquet",
-            EntityLocator::Labelled {
-                label: label.clone(),
-            },
+            label.clone().into(),
             ScenariosDiagnostic::EstimationHydroWithoutHistory { hydro: label },
         );
     }
@@ -1868,9 +1863,7 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
             let label = hydro_label(&data.hydros, EntityId(hid));
             ctx.record_at(
                 "scenarios/inflow_history.parquet",
-                EntityLocator::Labelled {
-                    label: label.clone(),
-                },
+                label.clone().into(),
                 ScenariosDiagnostic::EstimationFewObservations {
                     hydro: label,
                     season_id: sid,
@@ -2015,9 +2008,7 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
             let label = hydro.label();
             ctx.record_at(
                 "system/hydros.json",
-                EntityLocator::Labelled {
-                    label: label.clone(),
-                },
+                label.clone().into(),
                 ScenariosDiagnostic::FillingScheduleShortOfDeadVolume {
                     hydro: label,
                     entry_stage_id: entry,

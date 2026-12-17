@@ -3,8 +3,8 @@
 use std::fmt::Display;
 
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::Diagnostic;
-use novomodelo_io::validation::referential::EntityLocator;
 use novomodelo_io::{LoadError, OutputError};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::{SddpError, SimulationError};

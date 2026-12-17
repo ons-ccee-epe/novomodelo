@@ -14,8 +14,7 @@ use novomodelo_core::commissioning::{commissioning_active, hydro_operating_activ
 use novomodelo_core::{EntityLabel, Hydro, PumpingStation};
 
 use super::super::{
-    ValidationContext,
-    referential::EntityLocator,
+    EntityLocator, ValidationContext,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };

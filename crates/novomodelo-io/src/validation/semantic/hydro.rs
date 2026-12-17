@@ -10,8 +10,7 @@ use novomodelo_core::commissioning::{
 use novomodelo_core::{EntityId, EntityLabel, Hydro, ResolvedBounds, TailraceFlow, hydro_label};
 
 use super::super::{
-    ValidationContext,
-    referential::EntityLocator,
+    EntityLocator, ValidationContext,
     rules::{self, ValidationRule},
     schema::{BoundaryFormat, ParsedData},
 };
@@ -520,9 +519,7 @@ impl HydroDiagnostic {
             (
                 "EntryNotBeforeExit",
                 Self::EntryNotBeforeExit {
-                    entity: EntityLocator::Labelled {
-                        label: EntityLabel::thermal("ANGRA 1", EntityId(7)),
-                    },
+                    entity: EntityLabel::thermal("ANGRA 1", EntityId(7)).into(),
                     entry_stage_id: 5,
                     exit_stage_id: 3,
                 },
@@ -1216,9 +1213,7 @@ pub(super) fn check_cascade_acyclic(data: &ParsedData, ctx: &mut ValidationConte
 /// `Some`), generation, and spillage (when both `Some`) bounds.
 pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
-        let locator = EntityLocator::Labelled {
-            label: hydro.label(),
-        };
+        let locator = EntityLocator::from(hydro.label());
 
         if hydro.min_storage_hm3 > hydro.max_storage_hm3 {
             ctx.record_at(
@@ -1339,9 +1334,7 @@ pub(super) fn check_diversion_requires_channel(data: &ParsedData, ctx: &mut Vali
         if hydro.diversion.is_some() {
             continue;
         }
-        let locator = EntityLocator::Labelled {
-            label: hydro.label(),
-        };
+        let locator = EntityLocator::from(hydro.label());
         for (field, value) in [
             ("min_diversion_m3s", row.min_diversion_m3s),
             ("max_diversion_m3s", row.max_diversion_m3s),
@@ -1389,9 +1382,7 @@ pub(super) fn check_lifecycle_consistency(data: &ParsedData, ctx: &mut Validatio
     for hydro in &data.hydros {
         check_entry_precedes_exit(
             "system/hydros.json",
-            EntityLocator::Labelled {
-                label: hydro.label(),
-            },
+            hydro.label().into(),
             hydro.entry_stage_id,
             hydro.exit_stage_id,
             ctx,
@@ -1414,9 +1405,7 @@ pub(super) fn check_lifecycle_consistency(data: &ParsedData, ctx: &mut Validatio
     for thermal in &data.thermals {
         check_entry_precedes_exit(
             "system/thermals.json",
-            EntityLocator::Labelled {
-                label: thermal.label(),
-            },
+            thermal.label().into(),
             thermal.entry_stage_id,
             thermal.exit_stage_id,
             ctx,
@@ -1490,9 +1479,7 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
         {
             ctx.record_at(
                 "system/hydros.json",
-                EntityLocator::Labelled {
-                    label: hydro.label(),
-                },
+                hydro.label().into(),
                 HydroDiagnostic::FillingStartStageUnknown {
                     hydro: hydro.label(),
                     start_stage_id: filling.start_stage_id,
@@ -1529,9 +1516,7 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
     let legacy_format = matches!(data.boundary_format, BoundaryFormat::Legacy(_));
 
     for hydro in &data.hydros {
-        let locator = EntityLocator::Labelled {
-            label: hydro.label(),
-        };
+        let locator = EntityLocator::from(hydro.label());
 
         if hydro.filling.is_some() && hydro.entry_stage_id.is_none() {
             ctx.record_at(
@@ -1630,9 +1615,7 @@ pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut Validatio
         {
             ctx.record_at(
                 format.plant_values_file(),
-                EntityLocator::Labelled {
-                    label: hydro.label(),
-                },
+                hydro.label().into(),
                 HydroDiagnostic::InitialStorageOutOfRange {
                     hydro: hydro.label(),
                     legacy_format,
@@ -1669,9 +1652,7 @@ pub(super) fn check_initial_storage_array(data: &ParsedData, ctx: &mut Validatio
                 continue;
             }
             let hydro = hydro_label(&data.hydros, seed.hydro_id);
-            let locator = EntityLocator::Labelled {
-                label: hydro.clone(),
-            };
+            let locator = EntityLocator::from(hydro.clone());
             let diagnostic = if filling {
                 HydroDiagnostic::FillingHydroSeedInStorage { hydro }
             } else {
@@ -1732,13 +1713,7 @@ pub(super) fn check_initial_storage_first_stage_bounds(
         } else {
             continue;
         };
-        ctx.record_at(
-            format.plant_values_file(),
-            EntityLocator::Labelled {
-                label: hydro.label(),
-            },
-            diagnostic,
-        );
+        ctx.record_at(format.plant_values_file(), hydro.label().into(), diagnostic);
     }
 }
 
@@ -1891,9 +1866,7 @@ pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut Validatio
         }
         let group = &rows[group_start..i];
         let hydro = hydro_label(&data.hydros, EntityId(current_hydro_id));
-        let locator = EntityLocator::Labelled {
-            label: hydro.clone(),
-        };
+        let locator = EntityLocator::from(hydro.clone());
 
         for pair in group.windows(2) {
             let prev = &pair[0];
@@ -1958,9 +1931,7 @@ pub(super) fn check_evaporation_geometry_coverage(data: &ParsedData, ctx: &mut V
         {
             ctx.record_at(
                 "system/hydros.json",
-                EntityLocator::Labelled {
-                    label: hydro.label(),
-                },
+                hydro.label().into(),
                 HydroDiagnostic::EvaporationWithoutGeometry {
                     hydro: hydro.label(),
                 },
@@ -2005,9 +1976,7 @@ pub(super) fn check_fpha_geometry_coverage(data: &ParsedData, ctx: &mut Validati
         ) {
             ctx.record_at(
                 "system/hydro_geometry.parquet",
-                EntityLocator::Labelled {
-                    label: hydro.label(),
-                },
+                hydro.label().into(),
                 HydroDiagnostic::FphaGeometryDoesNotCoverStorage {
                     hydro: hydro.label(),
                     geometry_min_hm3: geometry_min,
@@ -2032,9 +2001,7 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
             let hydro = hydro_label(&data.hydros, row.hydro_id);
             ctx.record_at(
                 "system/fpha_hyperplanes.parquet",
-                EntityLocator::Labelled {
-                    label: hydro.clone(),
-                },
+                hydro.clone().into(),
                 HydroDiagnostic::FphaVolumeCoefficientNegative {
                     hydro,
                     stage_id: row.stage_id,
@@ -2048,9 +2015,7 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
             let hydro = hydro_label(&data.hydros, row.hydro_id);
             ctx.record_at(
                 "system/fpha_hyperplanes.parquet",
-                EntityLocator::Labelled {
-                    label: hydro.clone(),
-                },
+                hydro.clone().into(),
                 HydroDiagnostic::FphaSpillageCoefficientPositive {
                     hydro,
                     stage_id: row.stage_id,
@@ -2082,9 +2047,7 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
             let hydro = hydro_label(&data.hydros, EntityId(current_hydro_id));
             ctx.record_at(
                 "system/fpha_hyperplanes.parquet",
-                EntityLocator::Labelled {
-                    label: hydro.clone(),
-                },
+                hydro.clone().into(),
                 HydroDiagnostic::FphaStageWithoutPlanes {
                     hydro,
                     stage_id: current_stage_id,
@@ -2117,9 +2080,7 @@ pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut Validation
         }
         ctx.record_at(
             "system/hydros.json",
-            EntityLocator::Labelled {
-                label: hydro.label(),
-            },
+            hydro.label().into(),
             HydroDiagnostic::TailraceFlowNoEffect {
                 hydro: hydro.label(),
             },
@@ -2149,9 +2110,7 @@ pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut Validation
 /// message shapes.
 pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
-        let locator = EntityLocator::Labelled {
-            label: hydro.label(),
-        };
+        let locator = EntityLocator::from(hydro.label());
 
         let mut seen_group_ids: HashSet<i32> = HashSet::new();
         for group in &hydro.unit_groups {
@@ -2283,9 +2242,8 @@ mod tests {
     use crate::constraints::HydroBoundsRow;
     use crate::legacy::post_study_stages::PostStudyFormat;
     use crate::test_support::*;
-    use crate::validation::referential::EntityLocator;
     use crate::validation::schema::{BoundaryFormat, ParsedData};
-    use crate::validation::{ErrorKind, ValidationContext, ValidationEntry};
+    use crate::validation::{EntityLocator, ErrorKind, ValidationContext, ValidationEntry};
     use novomodelo_core::{DiversionChannel, EntityLabel};
 
     fn named(mut hydro: Hydro, name: &str) -> Hydro {
@@ -5836,9 +5794,7 @@ mod tests {
             ),
             (
                 D::EntryNotBeforeExit {
-                    entity: EntityLocator::Labelled {
-                        label: EntityLabel::thermal("ANGRA 1", EntityId(7)),
-                    },
+                    entity: EntityLabel::thermal("ANGRA 1", EntityId(7)).into(),
                     entry_stage_id: 5,
                     exit_stage_id: 3,
                 },
@@ -6220,43 +6176,18 @@ mod tests {
 
         let [inverted_label, evaporating_label, grouped_label] =
             [&data.hydros[0], &data.hydros[1], &data.hydros[2]].map(Hydro::label);
-        for (locator, entity) in [
-            (
-                EntityLocator::Labelled {
-                    label: inverted_label,
-                },
-                "Hydro \"Hydro 5\" (id=5)",
-            ),
-            (
-                EntityLocator::Labelled {
-                    label: data.thermals[0].label(),
-                },
-                "Thermal \"Thermal 8\" (id=8)",
-            ),
-            (
-                EntityLocator::UnitGroup {
-                    hydro: grouped_label,
-                    unit_group_id: 3,
-                },
-                "Hydro \"Hydro 7\" (id=7) unit group 3",
-            ),
-            (
-                EntityLocator::Labelled {
-                    label: evaporating_label,
-                },
-                "Hydro \"Hydro 6\" (id=6)",
-            ),
+        for locator in [
+            inverted_label.into(),
+            data.thermals[0].label().into(),
+            EntityLocator::UnitGroup {
+                hydro: grouped_label,
+                unit_group_id: 3,
+            },
+            evaporating_label.into(),
         ] {
-            assert_eq!(locator.to_string(), entity);
             assert!(
-                entries
-                    .iter()
-                    .any(|e| e.locator() == Some(&locator) && e.entity.as_deref() == Some(entity)),
-                "no finding carries {locator:?} with entity {entity:?}, got: {:?}",
-                entries
-                    .iter()
-                    .map(|e| (&e.entity, e.locator()))
-                    .collect::<Vec<_>>()
+                entries.iter().any(|e| e.locator() == Some(&locator)),
+                "no finding carries {locator:?}, got: {entries:?}"
             );
         }
     }

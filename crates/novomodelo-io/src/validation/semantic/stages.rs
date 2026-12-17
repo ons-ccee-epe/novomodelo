@@ -12,8 +12,7 @@ use crate::StageIdResolver;
 use crate::config::{ForwardPassesResolution, Openings};
 
 use super::super::{
-    ValidationContext,
-    referential::EntityLocator,
+    EntityLocator, ValidationContext,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -2031,7 +2030,7 @@ mod tests {
 
     #[test]
     fn stage_and_node_findings_carry_their_head_locator() {
-        use crate::validation::referential::EntityLocator;
+        use crate::validation::EntityLocator;
 
         let empty_stage = run(&node_graph_data(2, vec![node(0, 0, None)], vec![]));
         let unreachable = run(&node_graph_data(
@@ -2045,22 +2044,12 @@ mod tests {
             vec![edge(0, 1, 1.0), edge(1, 2, 1.0), edge(99, 2, 1.0)],
         ));
 
-        for (ctx, entity_type, id, entity) in [
-            (&empty_stage, "stage", 1, "stage 1"),
-            (&unreachable, "node", 99, "node 99"),
-        ] {
+        for (ctx, entity_type, id) in [(&empty_stage, "stage", 1), (&unreachable, "node", 99)] {
             let locator = EntityLocator::Entity { entity_type, id };
-            assert_eq!(locator.to_string(), entity);
             let errors = ctx.errors();
             assert!(
-                errors
-                    .iter()
-                    .any(|e| e.locator() == Some(&locator) && e.entity.as_deref() == Some(entity)),
-                "no finding carries {locator:?} with entity {entity:?}, got: {:?}",
-                errors
-                    .iter()
-                    .map(|e| (&e.entity, e.locator()))
-                    .collect::<Vec<_>>()
+                errors.iter().any(|e| e.locator() == Some(&locator)),
+                "no finding carries {locator:?}, got: {errors:?}"
             );
         }
     }

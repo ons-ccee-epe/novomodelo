@@ -164,10 +164,10 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
     let mut lines = vec![T.validation_header(0, warnings.len(), case_dir.display())];
     for entry in warnings {
         let line = match &entry.diagnostic {
-            Some(diagnostic) => entry.line_in(
+            Some(diagnostic) => entry.line_at(
                 T.entity(entry.locator.as_ref(), entry.entity.as_deref())
                     .as_deref(),
-                &T.diagnostic(diagnostic),
+                T.diagnostic(diagnostic),
             ),
             None => entry.line(),
         };
@@ -493,11 +493,11 @@ mod tests {
     #[cfg(feature = "pt-br")]
     use novomodelo_io::generate_report;
     use novomodelo_io::schema_reason::config::ConfigReason;
+    use novomodelo_io::validation::EntityLocator;
     use novomodelo_io::validation::ValidationContext;
     use novomodelo_io::validation::diagnostic::{
         Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
     };
-    use novomodelo_io::validation::referential::EntityLocator;
     use novomodelo_io::{ReportEntry, SchemaReason, ValidationReport};
     use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
     use novomodelo_sddp::validate_phases::PrepPhase;

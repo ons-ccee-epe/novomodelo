@@ -5,6 +5,7 @@ use std::fmt::Display;
 use std::num::IntErrorKind;
 
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_core::entity_label::EntityKind;
 use novomodelo_core::{EntityLabel, SeasonCycleType};
 use novomodelo_io::config::InflowNonNegativityMethod;
 use novomodelo_io::validation::diagnostic::{
@@ -16,8 +17,8 @@ use novomodelo_io::validation::diagnostic::{
     SeasonDiagnostic, SobolDiagnostic, StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
     TravelTimeDiagnostic,
 };
-use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
+use novomodelo_io::validation::{DataReadKind, EntityLocator};
 use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{ForwardPassExportError, SddpError, SimulationError};
@@ -129,7 +130,12 @@ pub(super) fn join_ids(ids: impl IntoIterator<Item = impl Display>) -> String {
     )
 )]
 pub(super) fn cite(label: &EntityLabel) -> String {
-    rendered_entity(&label.to_string())
+    let term = match label.kind() {
+        EntityKind::Hydro => "UHE",
+        EntityKind::Thermal => "UTE",
+        EntityKind::Bus => "barramento",
+    };
+    label.display_with(term).to_string()
 }
 
 #[cfg_attr(
@@ -2903,13 +2909,13 @@ impl PtBr {
     }
 
     fn bound_family(family: BoundFamily) -> &'static str {
-        match family {
-            BoundFamily::Line => "linha",
-            BoundFamily::Pumping => "usina elevatória",
-            BoundFamily::Contract => "contrato de energia",
-            BoundFamily::GenericConstraint => "restrição genérica",
-            BoundFamily::NonControllableSource => "fonte não despachável",
-        }
+        entity_type_label(match family {
+            BoundFamily::Line => "Line",
+            BoundFamily::Pumping => "PumpingStation",
+            BoundFamily::Contract => "EnergyContract",
+            BoundFamily::GenericConstraint => "GenericConstraint",
+            BoundFamily::NonControllableSource => "NonControllableSource",
+        })
     }
 
     fn bound_subject(subject: &BoundSubject) -> String {
@@ -3966,11 +3972,6 @@ fn entity_locator(l: &EntityLocator) -> String {
                 None => format!("{kind}({id})"),
             }
         }
-        EntityLocator::NamedEntity {
-            entity_type,
-            name,
-            id,
-        } => format!("{} {name} (id={id})", entity_type_label(entity_type)),
         EntityLocator::CorrelationGroup { name, quoted: true } => {
             format!("grupo de correlação '{name}'")
         }

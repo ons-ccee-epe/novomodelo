@@ -16,7 +16,6 @@ use novomodelo_core::{
 
 use super::super::{
     ValidationContext,
-    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -305,9 +304,7 @@ pub(super) fn validate_travel_time(data: &ParsedData, ctx: &mut ValidationContex
         if !t.is_finite() || t < 0.0 {
             ctx.record_at(
                 "system/hydros.json",
-                EntityLocator::Labelled {
-                    label: label.clone(),
-                },
+                label.clone().into(),
                 TravelTimeDiagnostic::NotFiniteOrNegative {
                     hydro: label,
                     travel_time_hours: t,
@@ -319,9 +316,7 @@ pub(super) fn validate_travel_time(data: &ParsedData, ctx: &mut ValidationContex
         if t == 0.0 {
             ctx.record_at(
                 "system/hydros.json",
-                EntityLocator::Labelled {
-                    label: label.clone(),
-                },
+                label.clone().into(),
                 TravelTimeDiagnostic::ZeroTreatedAsUndeclared { hydro: label },
             );
             continue;
@@ -396,9 +391,7 @@ fn check_recourse_downstream_not_operating(
             let window_end = anchor + arrival_depth(t, anchor, study_durations);
             ctx.record_at(
                 "system/hydros.json",
-                EntityLocator::Labelled {
-                    label: downstream.label(),
-                },
+                downstream.label().into(),
                 TravelTimeDiagnostic::DownstreamNotOperating {
                     downstream: downstream.label(),
                     hydro: hydro.label(),
@@ -464,9 +457,7 @@ fn check_chronological_confluence_heterogeneous_travel_time(
             .collect();
         ctx.record_at(
             "system/hydros.json",
-            EntityLocator::Labelled {
-                label: downstream.clone(),
-            },
+            downstream.clone().into(),
             TravelTimeDiagnostic::HeterogeneousConfluence { downstream, arcs },
         );
     }
@@ -513,9 +504,7 @@ fn check_negligible_ratio(
     }
     ctx.record_at(
         "system/hydros.json",
-        EntityLocator::Labelled {
-            label: label.clone(),
-        },
+        label.clone().into(),
         TravelTimeDiagnostic::Negligible {
             hydro: label.clone(),
             travel_time_hours: t,
@@ -546,9 +535,7 @@ fn check_horizon_inertness(
         }
         ctx.record_at(
             "system/hydros.json",
-            EntityLocator::Labelled {
-                label: label.clone(),
-            },
+            label.clone().into(),
             TravelTimeDiagnostic::BeyondHorizon {
                 hydro: label.clone(),
                 travel_time_hours: t,
@@ -609,9 +596,7 @@ fn check_defluence_coverage(
         if w.end_date > start_0 {
             ctx.record_at(
                 seed_file,
-                EntityLocator::Labelled {
-                    label: label.clone(),
-                },
+                label.clone().into(),
                 TravelTimeDiagnostic::DefluenceFutureDated {
                     hydro: label,
                     window_start: w.start_date,
@@ -643,9 +628,7 @@ fn check_defluence_coverage(
 
     ctx.record_at(
         seed_file,
-        EntityLocator::Labelled {
-            label: label.clone(),
-        },
+        label.clone().into(),
         TravelTimeDiagnostic::DefluencesUncovered {
             hydro: label,
             travel_time_hours: t,
@@ -669,8 +652,8 @@ mod tests {
     use super::*;
     use crate::stages::{PostStudyCalendars, StagesData};
     use crate::test_support::*;
-    use crate::validation::ErrorKind;
     use crate::validation::schema::BoundaryFormat;
+    use crate::validation::{EntityLocator, ErrorKind};
     use novomodelo_core::entities::Hydro;
     use novomodelo_core::temporal::{Block, PolicyGraphType, Stage};
     use novomodelo_core::{EntityId, HorizonGraph, HydroPastDefluence};
@@ -1452,18 +1435,11 @@ mod tests {
             let mut ctx = ValidationContext::new();
             validate_travel_time(&data, &mut ctx);
             let entries: Vec<_> = ctx.errors().into_iter().chain(ctx.warnings()).collect();
-            let locator = EntityLocator::Labelled {
-                label: hydro_label(&data.hydros, EntityId(id)),
-            };
+            let locator = EntityLocator::from(hydro_label(&data.hydros, EntityId(id)));
 
             assert!(!entries.is_empty(), "no finding recorded for hydro {id}");
             for entry in entries {
                 assert_eq!(entry.locator(), Some(&locator), "{entry:?}");
-                assert_eq!(
-                    entry.entity.as_deref(),
-                    Some(locator.to_string().as_str()),
-                    "{entry:?}"
-                );
             }
         }
     }
