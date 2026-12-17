@@ -43,6 +43,7 @@ use crate::stochastic_summary::{
 use crate::training::session::interior_cut_nodes;
 use crate::training::training::CheckpointBasisStore;
 
+use novomodelo_core::scenario::{LoadModel, SamplingScheme};
 use novomodelo_core::{BlockMode, InflowModel, SeasonCycleType, System};
 
 // ── Policy checkpoint ─────────────────────────────────────────────────────────
@@ -585,7 +586,9 @@ impl PeriodicCheckpoint {
 /// training used.
 ///
 /// Every file is written unconditionally except `load_seasonal_stats.parquet`
-/// (only when one of those load models has `std_mw > 0`) and `fitting_report.json`
+/// (only when one of those load models [is a noise member](LoadModel::is_noise_member)
+/// under the load scheme: it has `std_mw > 0`, or the scheme is `external`) and
+/// `fitting_report.json`
 /// (only when `estimation_report` is `Some`).
 pub fn export_stochastic_artifacts(
     output_dir: &Path,
@@ -612,25 +615,15 @@ pub fn export_stochastic_artifacts(
         on_warning(&format!("correlation: {e}"));
     }
 
-    let has_stochastic_load = stochastic.load_models().iter().any(|m| m.std_mw > 0.0);
-    if has_stochastic_load {
-        let load_rows: Vec<LoadSeasonalStatsRow> = stochastic
-            .load_models()
-            .iter()
-            .map(|m| LoadSeasonalStatsRow {
-                bus_id: m.bus_id,
-                stage_id: m.stage_id,
-                mean_mw: m.mean_mw,
-                std_mw: m.std_mw,
-            })
-            .collect();
-        if let Err(e) = write_load_seasonal_stats(
-            &stochastic_dir.join("load_seasonal_stats.parquet"),
-            &load_rows,
-        ) {
-            on_warning(&format!("load_seasonal_stats: {e}"));
-        }
-    }
+    write_load_model_file(
+        &stochastic_dir,
+        stochastic.load_models(),
+        stochastic
+            .provenance()
+            .load_scheme
+            .unwrap_or(SamplingScheme::InSample),
+        on_warning,
+    );
 
     if let Some(report) = estimation_report {
         let fitting = estimation_report_to_fitting_report(report);
@@ -638,6 +631,31 @@ pub fn export_stochastic_artifacts(
         {
             on_warning(&format!("fitting_report: {e}"));
         }
+    }
+}
+
+fn write_load_model_file(
+    stochastic_dir: &Path,
+    load_models: &[LoadModel],
+    load_scheme: SamplingScheme,
+    on_warning: &mut dyn FnMut(&str),
+) {
+    if !load_models.iter().any(|m| m.is_noise_member(load_scheme)) {
+        return;
+    }
+    let rows: Vec<LoadSeasonalStatsRow> = load_models
+        .iter()
+        .map(|m| LoadSeasonalStatsRow {
+            bus_id: m.bus_id,
+            stage_id: m.stage_id,
+            mean_mw: m.mean_mw,
+            std_mw: m.std_mw,
+        })
+        .collect();
+    if let Err(e) =
+        write_load_seasonal_stats(&stochastic_dir.join("load_seasonal_stats.parquet"), &rows)
+    {
+        on_warning(&format!("load_seasonal_stats: {e}"));
     }
 }
 
@@ -1554,32 +1572,44 @@ mod tests {
     }
 
     #[test]
-    fn the_load_file_is_written_only_when_the_effective_load_model_is_stochastic() {
+    fn the_load_file_is_written_when_a_load_model_is_a_noise_member_and_not_otherwise() {
         let deterministic = vec![load_model(1, 0, 999.0, 0.0), load_model(1, 1, 999.0, 0.0)];
         let stochastic = vec![load_model(1, 0, 999.0, 5.0), load_model(1, 1, 999.0, 5.0)];
         let constant_samples = [(0, 1, [50.0, 50.0]), (1, 1, [60.0, 60.0])];
+        let constant_rows = Some(vec!["|1|0|50.0|0.0|", "|1|1|60.0|0.0|"]);
         let cases = [
             (
-                deterministic,
+                deterministic.clone(),
                 SCATTERED_LOAD_SAMPLES.to_vec(),
                 SamplingScheme::InSample,
+                None,
             ),
             (
                 stochastic,
                 constant_samples.to_vec(),
                 SamplingScheme::External,
+                constant_rows.clone(),
+            ),
+            (
+                deterministic,
+                constant_samples.to_vec(),
+                SamplingScheme::External,
+                constant_rows,
             ),
         ];
 
-        for (declared, samples, scheme) in cases {
+        for (declared, samples, scheme, rows) in cases {
             let system = external_load_system(declared, &samples);
 
             let output = exported_with_load_scheme(&system, scheme);
 
-            assert!(
-                !output.path().join("stochastic").join(LOAD_FILE).exists(),
-                "{scheme:?}"
-            );
+            match rows {
+                None => assert!(
+                    !output.path().join("stochastic").join(LOAD_FILE).exists(),
+                    "{scheme:?}"
+                ),
+                Some(rows) => assert_eq!(exported_rows(&output, LOAD_FILE), rows, "{scheme:?}"),
+            }
         }
     }
 }

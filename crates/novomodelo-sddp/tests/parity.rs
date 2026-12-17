@@ -3625,13 +3625,29 @@ mod exported_external_inflow_model {
 
     const EXTERNAL_SCENARIOS: usize = 3;
     const DECLARED_OPENINGS: usize = 5;
-    const INFLOW_FILES: [&str; 3] = [
-        "inflow_seasonal_stats.parquet",
-        "inflow_ar_coefficients.parquet",
-        "inflow_annual_component.parquet",
-    ];
 
-    const LOAD_FILES: [&str; 1] = ["load_seasonal_stats.parquet"];
+    struct ExportedClass {
+        scheme_key: &'static str,
+        files: &'static [&'static str],
+        openings: fn(&StudySetup) -> Vec<Vec<Vec<f64>>>,
+    }
+
+    impl ExportedClass {
+        const INFLOW: Self = Self {
+            scheme_key: "inflow",
+            files: &[
+                "inflow_seasonal_stats.parquet",
+                "inflow_ar_coefficients.parquet",
+                "inflow_annual_component.parquet",
+            ],
+            openings: opening_inflows,
+        };
+        const LOAD: Self = Self {
+            scheme_key: "load",
+            files: &["load_seasonal_stats.parquet"],
+            openings: opening_loads,
+        };
+    }
 
     /// `(hydro_id, stage_id, value per scenario)`; the last cell is constant, so its std is 0.
     const EXTERNAL_INFLOWS: [(i32, i32, [f64; EXTERNAL_SCENARIOS]); 4] = [
@@ -3645,6 +3661,12 @@ mod exported_external_inflow_model {
     const EXTERNAL_LOADS: [(i32, i32, [f64; EXTERNAL_SCENARIOS]); 2] = [
         (1, 0, [118.271_53, 126.904_8, 141.650_27]),
         (1, 1, [133.419_06, 128.337_2, 149.022_91]),
+    ];
+
+    /// Constant in every scenario, and exact in binary so that the mean is the value and the std 0.
+    const CONSTANT_EXTERNAL_LOADS: [(i32, i32, [f64; EXTERNAL_SCENARIOS]); 2] = [
+        (1, 0, [120.0; EXTERNAL_SCENARIOS]),
+        (1, 1, [135.5; EXTERNAL_SCENARIOS]),
     ];
 
     fn write_external_scenarios(
@@ -3790,13 +3812,33 @@ mod exported_external_inflow_model {
         case
     }
 
-    /// `external` as a study with `class` `in_sample`, reading the `files` exported from it.
+    /// `external_load_case` over a deterministic declared load model, with
+    /// `CONSTANT_EXTERNAL_LOADS` as the external samples.
+    fn constant_external_load_case() -> TempDir {
+        let case = external_load_case();
+        let scenarios = case.path().join("scenarios");
+        write_external_scenarios(
+            &scenarios.join("external_load_scenarios.parquet"),
+            "bus_id",
+            "value_mw",
+            &CONSTANT_EXTERNAL_LOADS,
+        );
+        write_seasonal_stats(
+            &scenarios.join("load_seasonal_stats.parquet"),
+            "bus_id",
+            "mean_mw",
+            "std_mw",
+            &[(1, 0, 999.0, 0.0), (1, 1, 999.0, 0.0)],
+        );
+        case
+    }
+
+    /// `external` as a study with `class` `in_sample`, reading the files exported from it.
     fn in_sample_case_from_export(
         external: &Path,
         system: &System,
         setup: &StudySetup,
-        class: &str,
-        files: &[&str],
+        class: &ExportedClass,
     ) -> TempDir {
         let output = TempDir::new().expect("tempdir");
         let mut warnings = Vec::new();
@@ -3812,16 +3854,16 @@ mod exported_external_inflow_model {
         let case = TempDir::new().expect("tempdir");
         copy_toy_case(external, case.path());
         let scenarios = case.path().join("scenarios");
-        fs::remove_file(scenarios.join(format!("external_{class}_scenarios.parquet")))
+        fs::remove_file(scenarios.join(format!("external_{}_scenarios.parquet", class.scheme_key)))
             .expect("the source case holds an external file for the class");
-        for file in files {
+        for file in class.files {
             fs::copy(
                 output.path().join("stochastic").join(file),
                 scenarios.join(file),
             )
             .expect("every file of the class is exported");
         }
-        set_scheme(case.path(), class, "in_sample");
+        set_scheme(case.path(), class.scheme_key, "in_sample");
         set_openings_per_stage(case.path(), DECLARED_OPENINGS.min(EXTERNAL_SCENARIOS));
         case
     }
@@ -3852,7 +3894,7 @@ mod exported_external_inflow_model {
             .collect()
     }
 
-    /// Realized load of each bus at every opening, by `[stage][opening][bus]`.
+    /// Each load bus's `[std * eta, mean, std, eta]` at every opening, by `[stage][opening]`.
     fn opening_loads(setup: &StudySetup) -> Vec<Vec<Vec<f64>>> {
         let stochastic = &setup.inputs.stochastic;
         let normal = stochastic.normal();
@@ -3865,8 +3907,9 @@ mod exported_external_inflow_model {
                         tree.opening(stage, opening)[buses.clone()]
                             .iter()
                             .enumerate()
-                            .map(|(bus, eta)| {
-                                (normal.mean(stage, bus) + normal.std(stage, bus) * eta).max(0.0)
+                            .flat_map(|(bus, &eta)| {
+                                let (mean, std) = (normal.mean(stage, bus), normal.std(stage, bus));
+                                [std * eta, mean, std, eta]
                             })
                             .collect()
                     })
@@ -3875,14 +3918,41 @@ mod exported_external_inflow_model {
             .collect()
     }
 
+    /// The load each bus and block of every stage LP is solved at, by `[stage][bus * n_blocks +
+    /// block]`: the template's deterministic load, and the mean of a load-noise member, whose std
+    /// must be 0.
+    fn constant_stage_loads(setup: &StudySetup) -> Vec<Vec<f64>> {
+        let templates = &setup.inputs.stage_data.stage_templates;
+        let normal = setup.inputs.stochastic.normal();
+        let mut loads = templates.deterministic_loads_per_stage.clone();
+        for (stage, stage_loads) in loads.iter_mut().enumerate() {
+            let n_blocks = templates.block_hours_per_stage[stage].len();
+            for (member, &bus) in templates.load_bus_indices.iter().enumerate() {
+                assert_eq!(
+                    normal.std(stage, member).to_bits(),
+                    0.0_f64.to_bits(),
+                    "stage {stage}: the load noise of a constant load has no spread"
+                );
+                for block in 0..n_blocks {
+                    let load = &mut stage_loads[bus * n_blocks + block];
+                    assert_eq!(
+                        load.to_bits(),
+                        0.0_f64.to_bits(),
+                        "a member's template load"
+                    );
+                    *load = normal.mean(stage, member) * normal.block_factor(stage, member, block);
+                }
+            }
+        }
+        loads
+    }
+
     fn assert_round_trip_reproduces_the_backward_openings(
         external: &TempDir,
-        class: &str,
-        files: &[&str],
-        openings_of: fn(&StudySetup) -> Vec<Vec<Vec<f64>>>,
+        class: &ExportedClass,
     ) {
         let (system, external_setup) = fresh_system_and_setup_with(external.path(), |_| {});
-        let expected = openings_of(&external_setup);
+        let expected = (class.openings)(&external_setup);
         for (stage, openings) in expected.iter().enumerate() {
             assert_eq!(openings.len(), EXTERNAL_SCENARIOS, "stage {stage}");
             assert!(
@@ -3892,9 +3962,9 @@ mod exported_external_inflow_model {
         }
 
         let in_sample =
-            in_sample_case_from_export(external.path(), &system, &external_setup, class, files);
+            in_sample_case_from_export(external.path(), &system, &external_setup, class);
         let (_, in_sample_setup) = fresh_system_and_setup_with(in_sample.path(), |_| {});
-        let actual = openings_of(&in_sample_setup);
+        let actual = (class.openings)(&in_sample_setup);
 
         let bits = |inflows: &[Vec<Vec<f64>>]| -> Vec<Vec<Vec<u64>>> {
             inflows
@@ -3917,9 +3987,7 @@ mod exported_external_inflow_model {
     fn external_export_reproduces_the_backward_openings_in_sample() {
         assert_round_trip_reproduces_the_backward_openings(
             &external_case(),
-            "inflow",
-            &INFLOW_FILES,
-            opening_inflows,
+            &ExportedClass::INFLOW,
         );
     }
 
@@ -3940,21 +4008,14 @@ mod exported_external_inflow_model {
                 (2, 1, 0.0, 1.0),
             ],
         );
-        assert_round_trip_reproduces_the_backward_openings(
-            &external,
-            "inflow",
-            &INFLOW_FILES,
-            opening_inflows,
-        );
+        assert_round_trip_reproduces_the_backward_openings(&external, &ExportedClass::INFLOW);
     }
 
     #[test]
     fn external_load_export_reproduces_the_backward_loads_in_sample() {
         assert_round_trip_reproduces_the_backward_openings(
             &external_load_case(),
-            "load",
-            &LOAD_FILES,
-            opening_loads,
+            &ExportedClass::LOAD,
         );
     }
 
@@ -3971,12 +4032,44 @@ mod exported_external_inflow_model {
             "std_mw",
             &[(1, 0, 999.0, 0.0), (1, 1, 999.0, 0.0)],
         );
-        assert_round_trip_reproduces_the_backward_openings(
-            &external,
-            "load",
-            &LOAD_FILES,
-            opening_loads,
+        assert_round_trip_reproduces_the_backward_openings(&external, &ExportedClass::LOAD);
+    }
+
+    #[test]
+    fn a_constant_external_load_export_gives_the_in_sample_study_the_same_stage_loads() {
+        let external = constant_external_load_case();
+        let (system, external_setup) = fresh_system_and_setup_with(external.path(), |_| {});
+        let in_sample = in_sample_case_from_export(
+            external.path(),
+            &system,
+            &external_setup,
+            &ExportedClass::LOAD,
         );
+        let (_, in_sample_setup) = fresh_system_and_setup_with(in_sample.path(), |_| {});
+
+        let load_bus_indices = |setup: &StudySetup| {
+            setup
+                .inputs
+                .stage_data
+                .stage_templates
+                .load_bus_indices
+                .clone()
+        };
+        assert_eq!(load_bus_indices(&external_setup), [0]);
+        assert!(load_bus_indices(&in_sample_setup).is_empty());
+
+        let bits = |loads: Vec<Vec<f64>>| -> Vec<Vec<u64>> {
+            loads
+                .iter()
+                .map(|stage| stage.iter().map(|v| v.to_bits()).collect())
+                .collect()
+        };
+        let derived: Vec<Vec<u64>> = CONSTANT_EXTERNAL_LOADS
+            .iter()
+            .map(|&(_, _, values)| vec![values[0].to_bits()])
+            .collect();
+        assert_eq!(bits(constant_stage_loads(&external_setup)), derived);
+        assert_eq!(bits(constant_stage_loads(&in_sample_setup)), derived);
     }
 }
 
