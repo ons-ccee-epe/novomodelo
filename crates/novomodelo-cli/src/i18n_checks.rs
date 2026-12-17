@@ -4355,3 +4355,29 @@ fn pt_br_text_is_precomposed() {
         );
     }
 }
+
+#[test]
+fn pt_br_sources_list_every_catalogue_file() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
+    let mut on_disk = BTreeSet::new();
+    let mut dirs = vec![root.join("pt_br")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the pt-BR catalogue directory is readable") {
+            let path = entry.expect("a directory entry is readable").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let rel = path.strip_prefix(&root).expect("a path under src/i18n");
+                on_disk.insert(rel.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let listed: BTreeSet<String> = PT_BR_SOURCES
+        .iter()
+        .map(|(file, _)| (*file).to_owned())
+        .collect();
+    assert_eq!(
+        listed, on_disk,
+        "PT_BR_SOURCES and the .rs files under src/i18n/pt_br differ"
+    );
+}
