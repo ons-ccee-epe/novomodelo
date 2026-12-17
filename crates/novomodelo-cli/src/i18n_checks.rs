@@ -830,38 +830,6 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-#[test]
-fn pt_br_differs_from_en() {
-    let covered = COVERED_TRAITS
-        .iter()
-        .flat_map(|name| cases_for(name).into_iter().map(move |case| (*name, case)));
-    for (trait_name, case) in covered {
-        if is_identical_allowed(&case.name) {
-            continue;
-        }
-        assert_ne!(
-            collapse_whitespace(&case.en),
-            collapse_whitespace(&case.pt),
-            "{} ({trait_name}): the Portuguese text equals the English text",
-            case.name
-        );
-    }
-}
-
-#[test]
-fn pt_br_diagnostics_differ_from_en() {
-    for (name, diagnostic) in Diagnostic::samples() {
-        if is_identical_allowed(&name) {
-            continue;
-        }
-        assert_ne!(
-            collapse_whitespace(&En.diagnostic(&diagnostic)),
-            collapse_whitespace(&PtBr.diagnostic(&diagnostic)),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
-}
-
 fn one_line(text: &str) -> String {
     text.replace('\n', "\\n")
 }
@@ -2728,6 +2696,219 @@ fn run_payload_samples_match_golden() {
     assert_area_golden("unit/run-payload-samples.txt", &run_payload_sample_blocks());
 }
 
+type AreaBlocks = Vec<(&'static str, Vec<(String, Vec<Case>)>)>;
+
+fn area_blocks() -> AreaBlocks {
+    vec![
+        ("catalogue-items", catalogue_item_blocks()),
+        ("diagnostic-samples", diagnostic_sample_blocks()),
+        (
+            "entity-and-warning-samples",
+            entity_and_warning_sample_blocks(),
+        ),
+        ("library-error-samples", library_error_sample_blocks()),
+        ("input-payload-samples", input_payload_sample_blocks()),
+        ("run-payload-samples", run_payload_sample_blocks()),
+    ]
+}
+
+fn assert_registry_special_cases() {
+    for (name, detail) in parse_detail_samples() {
+        let en = En.parse_detail(&detail);
+        assert_eq!(en, detail.to_string(), "{name}: English is not the Display");
+        if is_identical_allowed(name) {
+            assert_eq!(
+                PtBr.parse_detail(&detail),
+                en,
+                "{name}: external text must be kept verbatim"
+            );
+        }
+    }
+    for (name, reason) in SchemaReason::samples() {
+        assert_eq!(
+            En.schema_reason(&reason),
+            reason.to_string(),
+            "{name}: English is not the Display"
+        );
+    }
+    for (name, reason) in ValidationReason::samples() {
+        assert_eq!(
+            En.validation_reason(&reason),
+            reason.to_string(),
+            "{name}: English is not the Display"
+        );
+    }
+    for (name, warning) in PolicyLoadWarning::samples() {
+        assert_eq!(
+            En.policy_load_warning(&warning),
+            warning.to_string(),
+            "{name}: English is not the Display"
+        );
+        if let PolicyLoadWarning::UnusedStoredBases(unused) = &warning {
+            let pt = PtBr.policy_load_warning(&warning);
+            let prefix = format!("bases armazenadas não usadas: {} ", unused.count);
+            assert!(pt.starts_with(&prefix), "{name}: {pt}");
+        }
+    }
+    for (name, warning) in InflowResidualWarning::samples() {
+        assert_eq!(
+            En.inflow_residual_warning(&warning),
+            warning.to_string(),
+            "{name}: English is not the Display"
+        );
+    }
+    for (name, reason) in InvalidCorrelationReason::samples() {
+        assert_eq!(
+            En.invalid_correlation_reason(&reason),
+            reason.to_string(),
+            "{name}: English is not the Display"
+        );
+    }
+    for (name, reason) in InvalidParParametersReason::samples() {
+        assert_eq!(
+            En.invalid_par_parameters_reason(&reason),
+            reason.to_string(),
+            "{name}: English is not the Display"
+        );
+    }
+    for (name, reason) in InsufficientDataReason::samples() {
+        assert_eq!(
+            En.insufficient_data_reason(&reason),
+            reason.to_string(),
+            "{name}: English is not the Display"
+        );
+    }
+    for (name, reason) in UnsupportedNoiseMethodReason::samples() {
+        assert_eq!(
+            En.unsupported_noise_method_reason(&reason),
+            reason.to_string(),
+            "{name}: English is not the Display"
+        );
+    }
+    for (name, error) in core_validation_error_samples() {
+        assert_eq!(
+            En.core_validation_error(&error),
+            error.to_string(),
+            "{name}: English is not the Display"
+        );
+    }
+    for (name, reason) in ConstraintReason::samples() {
+        let en = En.constraint_reason(&reason);
+        assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
+        if is_identical_allowed(name) {
+            assert_eq!(
+                PtBr.constraint_reason(&reason),
+                en,
+                "{name}: untranslated text must equal the English"
+            );
+        }
+    }
+
+    let families = [
+        Some(StateFamily::HydroStorage),
+        Some(StateFamily::HydroInflowLag),
+        Some(StateFamily::HydroTransitBucket),
+        Some(StateFamily::AnticipatedThermalState),
+        None,
+    ];
+    let detail = DroppedSourceDetail {
+        summary: SupersetSummary {
+            total: 15,
+            per_family: families.iter().map(|family| (*family, 3)).collect(),
+        },
+        groups: families
+            .iter()
+            .map(|family| DroppedSourceGroup {
+                family: *family,
+                ids: vec![1, 2],
+                span: Some((date(2025, 1, 1), date(2025, 2, 1))),
+            })
+            .collect(),
+    };
+    let en = En.boundary_dropped_detail(&detail);
+    assert_eq!(en, detail.to_string(), "English is not the Display");
+    let pt = PtBr.boundary_dropped_detail(&detail);
+    assert_ne!(collapse_whitespace(&en), collapse_whitespace(&pt));
+    assert_eq!(pt.lines().count(), en.lines().count());
+    assert!(pt.contains("@ [2025-01-01, 2025-02-01)"), "{pt}");
+
+    for (scheme, spelling) in [
+        (Some(RawSamplingScheme::InSample), "in_sample"),
+        (Some(RawSamplingScheme::OutOfSample), "out_of_sample"),
+        (Some(RawSamplingScheme::External), "external"),
+        (Some(RawSamplingScheme::Historical), "historical"),
+        (None, "desconhecido"),
+    ] {
+        let detail = ParOrderDetail {
+            scheme,
+            ..par_order_detail_sample()
+        };
+        let en = En.par_order_detail(&detail);
+        assert_eq!(en, detail.lines(), "English is not lines()");
+        let pt = PtBr.par_order_detail(&detail);
+        assert_ne!(
+            collapse_whitespace(&en.join(" ")),
+            collapse_whitespace(&pt.join(" "))
+        );
+        assert_eq!(pt.len(), en.len());
+        assert!(pt[0].ends_with(&format!("{spelling})")), "{}", pt[0]);
+        assert!(pt[1].starts_with("  UHE 4 "), "{}", pt[1]);
+        assert_eq!(pt[2], "... e mais 2");
+    }
+}
+
+#[test]
+fn pt_br_differs_from_en() {
+    let kept_english = |name: &str| {
+        VALIDATION_SAMPLES_KEPT_ENGLISH
+            .iter()
+            .any(|(kept, _)| *kept == name)
+    };
+    let mut equal_names = BTreeSet::new();
+    for (area, blocks) in area_blocks() {
+        for (block, cases) in blocks {
+            for case in cases {
+                let label = format!("{area}:{block}:{}", case.name);
+                if case.name == "Internal" {
+                    assert_eq!(
+                        case.pt, case.en,
+                        "{label}: internal text must be kept verbatim"
+                    );
+                    continue;
+                }
+                let (en, pt) = (collapse_whitespace(&case.en), collapse_whitespace(&case.pt));
+                if en == pt {
+                    equal_names.insert(case.name.clone());
+                }
+                if !is_identical_allowed(&case.name) && !kept_english(&case.name) {
+                    assert_ne!(
+                        en, pt,
+                        "{label}: the Portuguese text equals the English text"
+                    );
+                }
+                if block.starts_with("schema-reason.") && case.name.starts_with("Deserializer") {
+                    assert!(
+                        case.pt.starts_with("dado inválido"),
+                        "{label}: not framed as invalid data: {}",
+                        case.pt
+                    );
+                }
+            }
+        }
+    }
+    let allowed = IDENTICAL_ALLOWED
+        .iter()
+        .chain(VALIDATION_SAMPLES_KEPT_ENGLISH)
+        .map(|(name, _)| *name);
+    for name in allowed {
+        assert!(
+            equal_names.contains(name),
+            "{name}: allowed to equal the English, but no case does"
+        );
+    }
+    assert_registry_special_cases();
+}
+
 #[test]
 fn pt_br_renders_no_english_type_label() {
     fn owned<E>(
@@ -2924,26 +3105,6 @@ fn output_error_samples() -> Vec<(&'static str, OutputError)> {
     ]
 }
 
-#[test]
-fn pt_br_io_errors_differ_from_en() {
-    let load = load_error_samples()
-        .into_iter()
-        .map(|(name, err)| (name, En.load_error(&err), PtBr.load_error(&err)));
-    let output = output_error_samples()
-        .into_iter()
-        .map(|(name, err)| (name, En.output_error(&err), PtBr.output_error(&err)));
-    for (name, en, pt) in load.chain(output) {
-        if is_identical_allowed(name) {
-            continue;
-        }
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
-}
-
 fn json_syntax_sample() -> JsonSyntaxError {
     let error = serde_json::from_str::<serde_json::Value>(r#"{"a": }"#).unwrap_err();
     JsonSyntaxError::from_serde_json(&error)
@@ -2964,44 +3125,6 @@ fn parse_detail_samples() -> Vec<(&'static str, ParseDetail)> {
     ]
 }
 
-#[test]
-fn pt_br_parse_details_differ_from_en() {
-    for (name, detail) in parse_detail_samples() {
-        let en = En.parse_detail(&detail);
-        assert_eq!(en, detail.to_string(), "{name}: English is not the Display");
-        let pt = PtBr.parse_detail(&detail);
-        if is_identical_allowed(name) {
-            assert_eq!(pt, en, "{name}: external text must be kept verbatim");
-            continue;
-        }
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
-}
-
-#[test]
-fn pt_br_schema_reasons_differ_from_en() {
-    for (name, reason) in SchemaReason::samples() {
-        let en = En.schema_reason(&reason);
-        assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
-        let pt = PtBr.schema_reason(&reason);
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-        if name.starts_with("Deserializer") {
-            assert!(
-                pt.starts_with("dado inválido"),
-                "{name}: not framed as invalid data: {pt}"
-            );
-        }
-    }
-}
-
 const VALIDATION_SAMPLES_KEPT_ENGLISH: &[(&str, &str)] = &[
     (
         "FphaFitting::InsufficientPoints",
@@ -3020,119 +3143,6 @@ const VALIDATION_SAMPLES_KEPT_ENGLISH: &[(&str, &str)] = &[
         "input validation rejects it before fitting, so user input cannot reach it",
     ),
 ];
-
-#[test]
-fn pt_br_validation_reasons_differ_from_en() {
-    for (name, reason) in ValidationReason::samples() {
-        let en = En.validation_reason(&reason);
-        assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
-        let pt = PtBr.validation_reason(&reason);
-        if matches!(reason, ValidationReason::Internal(_)) {
-            assert_eq!(pt, en, "{name}: internal text must be kept verbatim");
-            continue;
-        }
-        if VALIDATION_SAMPLES_KEPT_ENGLISH
-            .iter()
-            .any(|(kept, _)| *kept == name)
-        {
-            continue;
-        }
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
-}
-
-#[test]
-fn pt_br_policy_load_warnings_differ_from_en() {
-    for (name, warning) in PolicyLoadWarning::samples() {
-        let en = En.policy_load_warning(&warning);
-        assert_eq!(
-            en,
-            warning.to_string(),
-            "{name}: English is not the Display"
-        );
-        let pt = PtBr.policy_load_warning(&warning);
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-        if let PolicyLoadWarning::UnusedStoredBases(unused) = &warning {
-            let prefix = format!("bases armazenadas não usadas: {} ", unused.count);
-            assert!(pt.starts_with(&prefix), "{name}: {pt}");
-        }
-    }
-}
-
-#[test]
-fn pt_br_inflow_residual_warnings_differ_from_en() {
-    for (name, warning) in InflowResidualWarning::samples() {
-        let en = En.inflow_residual_warning(&warning);
-        assert_eq!(
-            en,
-            warning.to_string(),
-            "{name}: English is not the Display"
-        );
-        let pt = PtBr.inflow_residual_warning(&warning);
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
-}
-
-#[test]
-fn pt_br_stochastic_reasons_differ_from_en() {
-    let rendered: Vec<(&str, String, String)> = [
-        InvalidCorrelationReason::samples()
-            .into_iter()
-            .map(|(name, reason)| {
-                let en = En.invalid_correlation_reason(&reason);
-                assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
-                (name, en, PtBr.invalid_correlation_reason(&reason))
-            })
-            .collect::<Vec<_>>(),
-        InvalidParParametersReason::samples()
-            .into_iter()
-            .map(|(name, reason)| {
-                let en = En.invalid_par_parameters_reason(&reason);
-                assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
-                (name, en, PtBr.invalid_par_parameters_reason(&reason))
-            })
-            .collect(),
-        InsufficientDataReason::samples()
-            .into_iter()
-            .map(|(name, reason)| {
-                let en = En.insufficient_data_reason(&reason);
-                assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
-                (name, en, PtBr.insufficient_data_reason(&reason))
-            })
-            .collect(),
-        UnsupportedNoiseMethodReason::samples()
-            .into_iter()
-            .map(|(name, reason)| {
-                let en = En.unsupported_noise_method_reason(&reason);
-                assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
-                (name, en, PtBr.unsupported_noise_method_reason(&reason))
-            })
-            .collect(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|(name, ..)| *name != "Internal")
-    .collect();
-    for (name, en, pt) in rendered {
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
-}
 
 #[test]
 fn pt_br_stochastic_internal_reasons_stay_english() {
@@ -3210,61 +3220,6 @@ fn pt_br_stochastic_error_renders_the_typed_reasons() {
             reason,
         };
         check(name, &PtBr.stochastic_error(&err), &item, &plain);
-    }
-}
-
-#[test]
-fn pt_br_boundary_details_differ_from_en() {
-    let families = [
-        Some(StateFamily::HydroStorage),
-        Some(StateFamily::HydroInflowLag),
-        Some(StateFamily::HydroTransitBucket),
-        Some(StateFamily::AnticipatedThermalState),
-        None,
-    ];
-    let detail = DroppedSourceDetail {
-        summary: SupersetSummary {
-            total: 15,
-            per_family: families.iter().map(|family| (*family, 3)).collect(),
-        },
-        groups: families
-            .iter()
-            .map(|family| DroppedSourceGroup {
-                family: *family,
-                ids: vec![1, 2],
-                span: Some((date(2025, 1, 1), date(2025, 2, 1))),
-            })
-            .collect(),
-    };
-    let en = En.boundary_dropped_detail(&detail);
-    assert_eq!(en, detail.to_string(), "English is not the Display");
-    let pt = PtBr.boundary_dropped_detail(&detail);
-    assert_ne!(collapse_whitespace(&en), collapse_whitespace(&pt));
-    assert_eq!(pt.lines().count(), en.lines().count());
-    assert!(pt.contains("@ [2025-01-01, 2025-02-01)"), "{pt}");
-
-    for (scheme, spelling) in [
-        (Some(RawSamplingScheme::InSample), "in_sample"),
-        (Some(RawSamplingScheme::OutOfSample), "out_of_sample"),
-        (Some(RawSamplingScheme::External), "external"),
-        (Some(RawSamplingScheme::Historical), "historical"),
-        (None, "desconhecido"),
-    ] {
-        let detail = ParOrderDetail {
-            scheme,
-            ..par_order_detail_sample()
-        };
-        let en = En.par_order_detail(&detail);
-        assert_eq!(en, detail.lines(), "English is not lines()");
-        let pt = PtBr.par_order_detail(&detail);
-        assert_ne!(
-            collapse_whitespace(&en.join(" ")),
-            collapse_whitespace(&pt.join(" "))
-        );
-        assert_eq!(pt.len(), en.len());
-        assert!(pt[0].ends_with(&format!("{spelling})")), "{}", pt[0]);
-        assert!(pt[1].starts_with("  UHE 4 "), "{}", pt[1]);
-        assert_eq!(pt[2], "... e mais 2");
     }
 }
 
@@ -3553,20 +3508,6 @@ fn hand_written_registries_cover_every_variant() {
 }
 
 #[test]
-fn pt_br_core_validation_errors_differ_from_en() {
-    for (name, error) in core_validation_error_samples() {
-        let en = En.core_validation_error(&error);
-        assert_eq!(en, error.to_string(), "{name}: English is not the Display");
-        let pt = PtBr.core_validation_error(&error);
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
-}
-
-#[test]
 fn pt_br_core_validation_errors_keep_identifiers_verbatim() {
     let verbatim: [(&str, &[&str]); 6] = [
         (
@@ -3590,24 +3531,6 @@ fn pt_br_core_validation_errors_keep_identifiers_verbatim() {
         for fragment in fragments {
             assert!(pt.contains(fragment), "{name}: `{fragment}` not in {pt}");
         }
-    }
-}
-
-#[test]
-fn pt_br_constraint_reasons_differ_from_en() {
-    for (name, reason) in ConstraintReason::samples() {
-        let en = En.constraint_reason(&reason);
-        assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
-        let pt = PtBr.constraint_reason(&reason);
-        if is_identical_allowed(name) {
-            assert_eq!(pt, en, "{name}: untranslated text must equal the English");
-            continue;
-        }
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
     }
 }
 
@@ -3726,26 +3649,6 @@ fn backend_error_samples() -> Vec<(&'static str, BackendError)> {
             },
         ),
     ]
-}
-
-#[test]
-fn pt_br_comm_errors_differ_from_en() {
-    let comm = comm_error_samples()
-        .into_iter()
-        .map(|(name, err)| (name, En.comm_error(&err), PtBr.comm_error(&err)));
-    let backend = backend_error_samples()
-        .into_iter()
-        .map(|(name, err)| (name, En.backend_error(&err), PtBr.backend_error(&err)));
-    for (name, en, pt) in comm.chain(backend) {
-        if is_identical_allowed(name) {
-            continue;
-        }
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
 }
 
 #[test]
@@ -4029,40 +3932,6 @@ fn policy_load_error_samples() -> Vec<(&'static str, FullFcfLoadError)> {
             },
         ),
     ]
-}
-
-#[test]
-fn pt_br_policy_load_errors_differ_from_en() {
-    for (name, err) in policy_load_error_samples() {
-        assert_ne!(
-            collapse_whitespace(&En.policy_load_error(&err)),
-            collapse_whitespace(&PtBr.policy_load_error(&err)),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
-}
-
-#[test]
-fn pt_br_sddp_errors_differ_from_en() {
-    let sddp = sddp_error_samples()
-        .into_iter()
-        .map(|(name, err)| (name, En.sddp_error(&err), PtBr.sddp_error(&err)));
-    let simulation = simulation_error_samples()
-        .into_iter()
-        .map(|(name, err)| (name, En.simulation_error(&err), PtBr.simulation_error(&err)));
-    let stochastic = stochastic_error_samples()
-        .into_iter()
-        .map(|(name, err)| (name, En.stochastic_error(&err), PtBr.stochastic_error(&err)));
-    for (name, en, pt) in sddp.chain(simulation).chain(stochastic) {
-        if is_identical_allowed(name) {
-            continue;
-        }
-        assert_ne!(
-            collapse_whitespace(&en),
-            collapse_whitespace(&pt),
-            "{name}: the Portuguese text equals the English text"
-        );
-    }
 }
 
 #[test]
