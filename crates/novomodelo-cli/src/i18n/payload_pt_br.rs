@@ -51,7 +51,7 @@ use novomodelo_stochastic::{
     UnsupportedNoiseMethodReason,
 };
 
-use super::pt_br::{PtBr, plural};
+use super::pt_br::{PtBr, join_ids, plural};
 use super::{DiagnosticText, ErrorText, PayloadText};
 
 impl PayloadText for PtBr {
@@ -104,11 +104,7 @@ impl PayloadText for PtBr {
                 format!("id de {entity_type} duplicado: {id}")
             }
             ValidationError::CascadeCycle { cycle_ids } => {
-                let ids = cycle_ids
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let ids = join_ids(cycle_ids);
                 format!("a cascata de usinas hidrelétricas contém um ciclo: [{ids}]")
             }
             ValidationError::InvalidFillingConfig { hydro_id, reason } => {
@@ -149,11 +145,7 @@ impl PayloadText for PtBr {
                  vazio; não há estatísticas fornecidas pelo usuário para a estimação parcial"
                 .to_owned(),
             ConstraintReason::EstimationStatsUncovered { hydro_ids } => {
-                let ids = hydro_ids
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let ids = join_ids(hydro_ids);
                 let (hydros, pronoun) =
                     plural(hydro_ids.len(), ("a UHE", "ela"), ("as UHEs", "elas"));
                 format!(
@@ -186,12 +178,7 @@ impl PayloadText for PtBr {
                 .iter()
                 .map(|group| {
                     let name = state_family(group.family);
-                    let ids = group
-                        .ids
-                        .iter()
-                        .map(i32::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    let ids = join_ids(&group.ids);
                     match group.span {
                         Some((start, end)) => format!("{name} {ids} @ [{start}, {end})"),
                         None => format!("{name} {ids}"),

@@ -51,6 +51,20 @@ pub(super) fn plural<N: Copy + PartialEq + From<u8>, T>(n: N, one: T, many: T) -
     if n == N::from(1) { one } else { many }
 }
 
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+pub(super) fn join_ids(ids: impl IntoIterator<Item = impl Display>) -> String {
+    ids.into_iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl NumberText for PtBr {
     fn num_sci(&self, v: f64) -> String {
         En.num_sci(v)
@@ -1732,11 +1746,7 @@ impl PtBr {
             HydroDiagnostic::CascadeCycle { hydro_ids } => format!(
                 "a cascata de usinas hidrelétricas contém um ciclo envolvendo os ids de usina \
                  hidrelétrica: [{}]",
-                hydro_ids
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                join_ids(hydro_ids)
             ),
             HydroDiagnostic::StorageBoundsInverted {
                 hydro_id,
@@ -2274,10 +2284,7 @@ impl PtBr {
                     [only] => format!("o estágio {only} não atende a nenhuma das duas condições"),
                     many => format!(
                         "os estágios {} não atendem a nenhuma das duas condições",
-                        many.iter()
-                            .map(i32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        join_ids(many)
                     ),
                 };
                 let level_note = if *multi_resolution {
@@ -2916,11 +2923,7 @@ impl PtBr {
                 segment_indices,
                 segment_count,
             } => {
-                let listed = segment_indices
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let listed = join_ids(segment_indices);
                 let segment_word = plural(*segment_count, "segmento", "segmentos");
                 format!(
                     "{} lista segment_index [{listed}], mas o barramento {bus_id} tem \
@@ -3414,11 +3417,7 @@ impl PtBr {
                     "a usina hidrelétrica",
                     "as usinas hidrelétricas"
                 ),
-                hydro_ids
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                join_ids(hydro_ids),
                 Self::recent_inflows_key(*legacy_format)
             ),
         }
