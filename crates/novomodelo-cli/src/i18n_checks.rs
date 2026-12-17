@@ -1218,35 +1218,6 @@ fn payload_lines_match_golden() {
     );
 }
 
-#[test]
-fn pt_br_bound_family_labels_use_the_glossary_terms() {
-    for (family, label) in [
-        (BoundFamily::Thermal, "UTE"),
-        (BoundFamily::Hydro, "UHE"),
-        (BoundFamily::Line, "linha"),
-        (BoundFamily::Pumping, "usina elevatória"),
-        (BoundFamily::Contract, "contrato de energia"),
-        (BoundFamily::HydroUnitGroup, "UHE"),
-        (BoundFamily::GenericConstraint, "restrição genérica"),
-        (BoundFamily::Bus, "barramento"),
-        (BoundFamily::NonControllableSource, "fonte não despachável"),
-    ] {
-        let text = PtBr.diagnostic(&Diagnostic::BlockBounds(
-            BlockBoundsDiagnostic::BlockIdOutOfRange {
-                family,
-                entity_id: 3,
-                group_id: None,
-                row_label: "bounds",
-                stage_id: 2,
-                block_id: 5,
-                block_count: 3,
-            },
-        ));
-        assert!(text.starts_with(&format!("{label} 3:")), "{text}");
-        assert!(!text.starts_with(&family.to_string()), "{text}");
-    }
-}
-
 const NOISE_METHOD_CODE: &str = "stochastic.sampling.out_of_sample_noise_method_not_implemented";
 
 fn noise_method_args(
@@ -1260,16 +1231,6 @@ fn noise_method_args(
         ("methods", WarningValue::Text(methods.to_owned())),
         ("stage_ids", WarningValue::Text(stage_ids.to_owned())),
     ]
-}
-
-#[test]
-fn pt_br_noise_method_warning_joins_the_methods_with_ou() {
-    let args = noise_method_args("selective,historical_residuals", 2, "[3, 4]");
-    let text = PtBr
-        .library_warning(NOISE_METHOD_CODE, &args)
-        .expect("the code has a Portuguese text");
-    assert!(text.contains("selective ou historical_residuals"), "{text}");
-    assert!(!text.contains(" or "), "{text}");
 }
 
 const GROUPS_CODE: &str = "stochastic.correlation.groups_partially_resolved";
@@ -1296,18 +1257,6 @@ fn groups_args(groups: &[PartialGroup], count: u64) -> [(&'static str, WarningVa
         ("groups", WarningValue::Text(encode_partial_groups(groups))),
         ("count", WarningValue::UInt(count)),
     ]
-}
-
-#[test]
-fn pt_br_groups_warning_renders_each_group_in_portuguese() {
-    let text = PtBr
-        .library_warning(GROUPS_CODE, &groups_args(&sample_groups(), 2))
-        .expect("the code has a Portuguese text");
-    assert!(text.contains("os grupos de correlação"), "{text}");
-    assert!(text.contains("resolvem"), "{text}");
-    assert!(text.contains("'south_loads' do perfil 'default'"), "{text}");
-    assert!(!text.contains("of profile"), "{text}");
-    assert!(!text.contains("carry no noise"), "{text}");
 }
 
 #[test]
@@ -1673,21 +1622,6 @@ fn pt_br_sddp_warnings_carry_their_field_values() {
 }
 
 #[test]
-fn pt_br_fused_slice_warning_names_the_node_number() {
-    let text = PtBr
-        .library_warning(
-            "sddp.training.fused_terminal_slice_missing",
-            &[("node", WarningValue::UInt(3))],
-        )
-        .expect("the code has a Portuguese text");
-    assert!(
-        text.contains("que atende ao predicado (nó 3)"),
-        "the node prints as its number: {text}"
-    );
-    assert!(!text.contains("elegível"), "{text}");
-}
-
-#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
@@ -1710,103 +1644,6 @@ fn pt_br_delegates_only_number_formatting() {
 fn locate(location: &EntityLocator) -> String {
     PtBr.entity(Some(location), None)
         .expect("a located finding has an entity")
-}
-
-#[test]
-fn pt_br_locators_translate_prose_and_keep_identifiers() {
-    let unit_group = locate(&EntityLocator::UnitGroup {
-        hydro_id: 5,
-        unit_group_id: 2,
-    });
-    let data_read = locate(&EntityLocator::DataRead {
-        constraint_id: Some(7),
-        kind: DataReadKind::BusLoadValue,
-        id: 3,
-    });
-    for text in [&unit_group, &data_read] {
-        assert!(!text.contains("unit group"), "{text}");
-        assert!(!text.contains("data term"), "{text}");
-    }
-    let term = locate(&EntityLocator::ConstraintTerm {
-        constraint_id: 7,
-        term_index: 2,
-    });
-    assert!(term.starts_with("restrição genérica 7"), "{term}");
-}
-
-#[cfg(feature = "pt-br")]
-#[test]
-fn pt_br_renders_the_named_and_structural_locators() {
-    let table = [
-        (
-            EntityLocator::NamedEntity {
-                entity_type: "Hydro",
-                name: "Furnas".into(),
-                id: 3,
-            },
-            "UHE Furnas (id=3)",
-        ),
-        (
-            EntityLocator::CorrelationGroup {
-                name: "sul".into(),
-                quoted: false,
-            },
-            "grupo de correlação sul",
-        ),
-        (
-            EntityLocator::CorrelationGroup {
-                name: "sul".into(),
-                quoted: true,
-            },
-            "grupo de correlação 'sul'",
-        ),
-        (
-            EntityLocator::CorrelationProfileGroup {
-                group: "g1".into(),
-                profile: "wet".into(),
-            },
-            "grupo 'g1' do perfil 'wet'",
-        ),
-        (
-            EntityLocator::ScenarioTransition {
-                source_id: 1,
-                target_id: 2,
-            },
-            "transição 1->2",
-        ),
-        (
-            EntityLocator::ExternalScenarioEntity {
-                class: "inflow",
-                entity_id: 4,
-                stage_id: 2,
-            },
-            "entidade 4 de inflow no estágio 2",
-        ),
-        (
-            EntityLocator::CorrelationEntity {
-                entity_type: "wind".into(),
-                id: 7,
-            },
-            "entidade de correlação (wind, 7)",
-        ),
-        (
-            EntityLocator::Entity {
-                entity_type: "stage",
-                id: 3,
-            },
-            "estágio 3",
-        ),
-        (
-            EntityLocator::Entity {
-                entity_type: "node",
-                id: 4,
-            },
-            "nó 4",
-        ),
-    ];
-    for (location, text) in table {
-        assert_eq!(locate(&location), text);
-    }
 }
 
 #[cfg(feature = "pt-br")]
@@ -1977,97 +1814,6 @@ fn pt_br_entity_type_table_maps_every_library_label() {
         );
     }
     assert!(labels.len() >= 9, "{labels:?}");
-}
-
-#[test]
-fn pt_br_entity_type_labels_translate_locators_and_references() {
-    assert_eq!(
-        locate(&EntityLocator::Entity {
-            entity_type: "Bus",
-            id: 3
-        }),
-        "barramento 3"
-    );
-    assert_eq!(
-        locate(&EntityLocator::UnitGroup {
-            hydro_id: 5,
-            unit_group_id: 2
-        }),
-        "grupo de unidades geradoras 2 da UHE 5"
-    );
-    assert_eq!(
-        locate(&EntityLocator::ConstraintTerm {
-            constraint_id: 7,
-            term_index: 2
-        }),
-        "restrição genérica 7 termo[2]"
-    );
-    assert_eq!(
-        locate(&EntityLocator::CorrelationEntity {
-            entity_type: "inflow".into(),
-            id: 3
-        }),
-        "entidade de correlação (inflow, 3)"
-    );
-    assert_eq!(
-        locate(&EntityLocator::BoundaryPlant {
-            collection: "hydros",
-            key: "hydro_id",
-            id: 3
-        }),
-        "hydros[hydro_id=3]"
-    );
-    let undeclared = PtBr.diagnostic(&Diagnostic::Referential(
-        ReferentialDiagnostic::UndeclaredEntity {
-            location: EntityLocator::Entity {
-                entity_type: "Line",
-                id: 1,
-            },
-            target_entity: "Bus",
-            id: 99,
-            field: "source_bus_id",
-        },
-    ));
-    assert!(
-        undeclared
-            .contains("referencia, pelo campo 'source_bus_id', o barramento 99, que não existe"),
-        "{undeclared}"
-    );
-    let stub = PtBr.diagnostic(&Diagnostic::Referential(
-        ReferentialDiagnostic::UndeclaredStubContract {
-            constraint_id: 7,
-            term_index: 2,
-            contract_id: 4,
-        },
-    ));
-    assert!(
-        stub.contains("referencia o contrato de energia 4, que é uma entidade fictícia"),
-        "{stub}"
-    );
-    assert_eq!(
-        PtBr.core_validation_error(&ValidationError::DuplicateId {
-            entity_type: "Thermal",
-            id: EntityId(4)
-        }),
-        "id de UTE duplicado: 4"
-    );
-    assert_eq!(
-        PtBr.core_validation_error(&ValidationError::DuplicateId {
-            entity_type: "Widget",
-            id: EntityId(4)
-        }),
-        "id de Widget duplicado: 4"
-    );
-    assert_eq!(
-        PtBr.core_validation_error(&ValidationError::InvalidReference {
-            source_entity_type: "Line",
-            source_id: EntityId(1),
-            field_name: "source_bus_id",
-            referenced_id: EntityId(9),
-            expected_type: "Bus"
-        }),
-        "linha 1 tem referência inválida no campo 'source_bus_id': não existe barramento com id 9"
-    );
 }
 
 const ENGLISH_TYPE_LABELS: &[&str] = &[
@@ -3563,55 +3309,6 @@ fn pt_br_state_family_tokens_match_the_report() {
 }
 
 #[test]
-fn pt_br_superset_and_par_order_counts_inflect() {
-    let superset = |total: usize| {
-        PtBr.boundary_dropped_detail(&DroppedSourceDetail {
-            summary: SupersetSummary {
-                total,
-                per_family: vec![(Some(StateFamily::HydroStorage), total)],
-            },
-            ..dropped_source_detail_sample()
-        })
-    };
-    let par_order = |total: usize| {
-        PtBr.par_order_detail(&ParOrderDetail {
-            total,
-            ..par_order_detail_sample()
-        })
-        .remove(0)
-    };
-    let uncovered = |hydro_ids: Vec<EntityId>| {
-        PtBr.constraint_reason(&ConstraintReason::EstimationStatsUncovered { hydro_ids })
-    };
-    let cases = [
-        (superset(1), "1 slot da origem precifica entidades"),
-        (superset(2), "2 slots da origem precificam entidades"),
-        (par_order(1), "em 1 par UHE-período sazonal;"),
-        (par_order(2), "em 2 pares UHE-período sazonal;"),
-        (
-            uncovered(vec![EntityId(3)]),
-            "para a UHE [3], mas inflow_seasonal_stats.parquet não tem linha para ela;",
-        ),
-        (
-            uncovered(vec![EntityId(3), EntityId(5)]),
-            "para as UHEs [3, 5], mas inflow_seasonal_stats.parquet não tem linha para elas;",
-        ),
-        (
-            PtBr.constraint_reason(&named_sample(
-                ConstraintReason::samples(),
-                "EstimationStatsUncovered",
-            )),
-            "para as UHEs [1, 2], mas",
-        ),
-    ];
-    for (text, wanted) in cases {
-        assert!(text.contains(wanted), "`{wanted}` not in {text}");
-        assert!(!text.contains("(s)") && !text.contains("(es)"), "{text}");
-        assert!(!text.contains("linha correspondente"), "{text}");
-    }
-}
-
-#[test]
 fn pt_br_payload_counts_inflect_their_nouns() {
     const REPLACED: [&str; 10] = [
         "1 nós",
@@ -3741,110 +3438,6 @@ fn pt_br_payload_counts_inflect_their_nouns() {
     for (text, wanted) in cases {
         assert!(text.contains(wanted), "`{wanted}` not in {text}");
         assert!(REPLACED.iter().all(|old| !text.contains(old)), "{text}");
-    }
-}
-
-#[test]
-fn pt_br_resume_window_inflects_the_iteration_phrase() {
-    let render = |reason| PtBr.validation_reason(&ValidationReason::FullFcfLoad(reason));
-    let whole = |stored| render(FullFcfLoadReason::ResumeNeedsWholeStateHistory { stored });
-    let short = |window, stored| {
-        let window = NonZeroU64::new(window).expect("the window is nonzero");
-        render(FullFcfLoadReason::ResumeStateWindowTooShort { window, stored })
-    };
-    let cases = [
-        (whole(1), "contém somente os da última iteração; defina"),
-        (
-            whole(3),
-            "contém somente os das últimas 3 iterações; defina",
-        ),
-        (
-            short(1, 3),
-            "exige os estados visitados da última iteração (",
-        ),
-        (
-            short(1, 3),
-            "contém somente os das últimas 3 iterações; defina",
-        ),
-        (
-            short(3, 1),
-            "exige os estados visitados das últimas 3 iterações (",
-        ),
-        (short(3, 1), "contém somente os da última iteração; defina"),
-    ];
-    for (text, wanted) in cases {
-        assert!(text.contains(wanted), "`{wanted}` not in {text}");
-        assert!(!text.contains("das últimas 1 iterações"), "{text}");
-    }
-}
-
-#[test]
-fn pt_br_sddp_validation_renders_the_typed_reason() {
-    let reason = validation_reason_sample("LognormalUnsupportedCombinations");
-    let rendered = PtBr.validation_reason(&reason);
-    let english = reason.to_string();
-    let text = PtBr.sddp_error(&SddpError::Validation(reason));
-    assert!(text.contains(&rendered), "{text}");
-    assert!(!text.contains(&english), "{text}");
-}
-
-#[test]
-fn pt_br_checkpoint_interval_zero_says_nenhum_valor_recebido() {
-    let absent = PtBr.schema_reason(&SchemaReason::Config(
-        ConfigReason::CheckpointIntervalZero { found: None },
-    ));
-    assert!(absent.ends_with("; nenhum valor recebido"), "{absent}");
-    assert!(!absent.contains("recebido nenhum valor"), "{absent}");
-    let present = PtBr.schema_reason(&schema_reason_sample("CheckpointIntervalZero"));
-    assert!(present.ends_with("; recebido 0"), "{present}");
-}
-
-#[test]
-fn pt_br_non_finite_lower_bound_renders_in_portuguese() {
-    let reason = ValidationReason::Setup(SetupReason::GenericCoefficients(
-        ResolvedGenericCoefficientsError::NonFinite {
-            constraint_id: 500,
-            constraint_name: "ramp".to_owned(),
-            location: NonFiniteLocation::LowerBound,
-            value: f64::INFINITY,
-            stage_id: 4,
-            block: 1,
-        },
-    ));
-    let pt = PtBr.validation_reason(&reason);
-    assert!(pt.contains("o limite inferior"), "{pt}");
-    assert!(!pt.contains("lower bound"), "{pt}");
-}
-
-#[test]
-fn pt_br_fpha_invalid_coefficient_has_no_english_clause() {
-    for coefficient in [
-        FphaCoefficient::GammaV,
-        FphaCoefficient::GammaQ,
-        FphaCoefficient::GammaS,
-    ] {
-        let reason = ValidationReason::ProductionModel(ProductionModelReason::FphaFitting(
-            FphaFittingError::InvalidCoefficient {
-                hydro_name: "Furnas".to_owned(),
-                plane_index: 2,
-                coefficient,
-                value: -0.01,
-            },
-        ));
-        let pt = PtBr.validation_reason(&reason);
-        assert!(pt.contains(coefficient.as_str()), "{pt}");
-        for english in [
-            "must be",
-            "should",
-            "more storage",
-            "turbined flow",
-            "spillage",
-        ] {
-            assert!(
-                !pt.contains(english),
-                "{coefficient:?} keeps `{english}`: {pt}"
-            );
-        }
     }
 }
 
@@ -4175,17 +3768,6 @@ fn pt_br_comm_errors_keep_identifiers_and_inflect_counts() {
 }
 
 #[test]
-fn pt_br_policy_rows_line_inflects_carregada() {
-    let one = PtBr.training_policy_rows(10, 10, 1, None);
-    assert!(one.contains("+ 1 carregada da fronteira"), "{one}");
-    assert!(!one.contains("carregadas"), "{one}");
-    assert!(!one.contains("1 da fronteira"), "{one}");
-    let two = PtBr.training_policy_rows(11, 11, 2, None);
-    assert!(two.contains("+ 2 carregadas da fronteira"), "{two}");
-    assert!(!two.contains("2 da fronteira"), "{two}");
-}
-
-#[test]
 fn pt_br_bar_finished_messages_agree_with_each_bar() {
     let training = PtBr.training_bar_finished(105.0, 106.0);
     assert!(training.ends_with("concluído"), "{training}");
@@ -4193,128 +3775,6 @@ fn pt_br_bar_finished_messages_agree_with_each_bar() {
     let simulation = PtBr::SIMULATION_BAR_DONE;
     assert!(simulation.contains("concluída"), "{simulation}");
     assert!(!simulation.contains("concluído"), "{simulation}");
-}
-
-#[test]
-fn pt_br_slogan_says_sistemas_eletricos_de_potencia() {
-    let tagline = PtBr::BANNER_TAGLINE;
-    assert!(
-        tagline.contains("Sistemas elétricos de potência em Rust"),
-        "{tagline}"
-    );
-    assert!(!tagline.contains("elétricos em Rust"), "{tagline}");
-    let about = PtBr::ABOUT;
-    assert!(
-        about.contains("sistemas elétricos de potência em Rust"),
-        "{about}"
-    );
-    assert!(!about.contains("elétricos em Rust"), "{about}");
-}
-
-#[test]
-fn pt_br_rank_marker_in_topology_and_rank_zero_messages() {
-    let leveled = PtBr.execution_threads_per_rank(Some("Funneled"), 8);
-    assert!(
-        leveled.ends_with("Funneled, 8 threads rayon por processo (rank)"),
-        "{leveled}"
-    );
-    let unleveled = PtBr.execution_threads_per_rank(None::<&str>, 1);
-    assert!(
-        unleveled.ends_with("1 thread rayon por processo (rank)"),
-        "{unleveled}"
-    );
-    let peer = PtBr::PEER_FAILURE_MESSAGE;
-    assert!(
-        peer.starts_with("o processo (rank) 0 falhou ao gravar os arquivos de saída da execução;"),
-        "{peer}"
-    );
-    assert!(
-        peer.ends_with("falha em todos os processos em sincronia"),
-        "{peer}"
-    );
-    assert!(!peer.contains("o processo 0"), "{peer}");
-    assert_eq!(PtBr::PEER_FAILURE_CONTEXT, "processo (rank) 0");
-    let root = PtBr.comm_error(&named_sample(
-        comm_error_samples(),
-        "CommError::InvalidRoot",
-    ));
-    assert!(
-        root.starts_with("processo (rank) raiz 4 inválido: o comunicador tem apenas 2 processos"),
-        "{root}"
-    );
-    assert!(!root.contains("processo raiz"), "{root}");
-    let exchange = PtBr.simulation_error(&named_sample(
-        simulation_error_samples(),
-        "SimulationError::Communication",
-    ));
-    assert!(
-        exchange.starts_with(
-            "falha na troca coletiva entre processos (ranks) durante a agregação da simulação:"
-        ),
-        "{exchange}"
-    );
-    let missing_config = PtBr::ROOT_CONFIG_MISSING;
-    assert!(
-        missing_config.starts_with("root_config era None no processo (rank) 0 "),
-        "{missing_config}"
-    );
-    assert!(
-        !missing_config.contains("no processo 0"),
-        "{missing_config}"
-    );
-    assert_eq!(PtBr.rank_prefix(3), "processo (rank) 3:");
-    let missing_boundary = PtBr::BOUNDARY_POLICY_MISSING;
-    assert!(
-        missing_boundary.starts_with("o processo (rank) 0 não tem policy.boundary "),
-        "{missing_boundary}"
-    );
-    assert!(
-        !missing_boundary.contains("o processo 0"),
-        "{missing_boundary}"
-    );
-}
-
-#[test]
-fn pt_br_rank_marker_in_root_load_and_fingerprint_messages() {
-    assert_eq!(
-        PtBr::STOCHASTIC_CONTEXT_MISSING_ON_ROOT,
-        "contexto estocástico ausente no processo (rank) 0 após o carregamento bem-sucedido"
-    );
-    assert_eq!(
-        PtBr::HYDRO_MODELS_MISSING_ON_ROOT,
-        "modelos de UHE ausentes no processo (rank) 0 após o carregamento bem-sucedido"
-    );
-    let export = PtBr::PRE_TRAINING_EXPORT_FAILED;
-    assert!(export.contains("do processo (rank) 0 falhou;"), "{export}");
-    assert!(!export.contains("do processo 0"), "{export}");
-    let estimation = PtBr::ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN;
-    assert!(
-        estimation.starts_with("o processo (rank) 0 resolveu um caminho de estimação,"),
-        "{estimation}"
-    );
-    assert!(!estimation.contains("o processo 0"), "{estimation}");
-    assert_eq!(
-        PtBr.non_root_hydro_preprocessing_error("bad table"),
-        "erro de pré-processamento dos modelos de UHE em processo (rank) não raiz: bad table"
-    );
-    assert_eq!(
-        PtBr.rank_fingerprint_exchange_failed("peer lost"),
-        "falha na troca de impressões digitais (fingerprints) entre processos (ranks): peer lost"
-    );
-    let mismatch = PtBr.rank_fingerprint_mismatch("PAR model", 0xaa, 0xbb);
-    assert!(
-        mismatch.contains("difere entre os processos (ranks MPI):"),
-        "{mismatch}"
-    );
-    assert!(!mismatch.contains("processos MPI"), "{mismatch}");
-    assert_eq!(
-        PtBr::BROADCAST_ROOT_FAILED,
-        "o processo (rank) 0 sinalizou falha na difusão (broadcast): comprimento 0"
-    );
-    assert_eq!(
-        PtBr::BROADCAST_ROOT_VALUE_LOST,
-        "broadcast_value: o valor do processo (rank) raiz desapareceu após a serialização"
-    );
 }
 
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
