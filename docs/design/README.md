@@ -27,6 +27,7 @@ Each doc carries a **status** at its top; this index is the map. Status vocabula
 | [`lp-builder-contract.md`](lp-builder-contract.md) | Live spec (normative) | The four jobs the stage-LP builder exists for (build, update, address, keep the algorithm's invariants) and the questions every change to the LP code must answer. |
 | [`par-folding.md`](par-folding.md) | Decision record | Why the stage LP carries no PAR(p) inflow model (ẑ and the cut-row lag terms are RHS constants, lag coefficients come from the chain rule): the caches, kernels and dual reads it chose and rejected, where each invariant is pinned, the local comparison, and the pre-registered production comparison |
 | [`distributed-setup-contract.md`](distributed-setup-contract.md) | Live spec | How the ranks of a multi-rank `novomodelo run` come to hold the same study: what rank 0 broadcasts, what the other ranks rebuild or re-read from the case directory, the shared-filesystem and same-platform assumptions, the fingerprint checks that refuse disagreeing ranks, and the hydro-loader asymmetry |
+| [`load-and-uncertainty-common-form.md`](load-and-uncertainty-common-form.md) | Proposal | The common form for declaring the uncertain entities (load, NCS, inflow): one declaration per entity (a deterministic series or a stochastic model/external file), the block profile as entity data, a single in-memory effective center, and the rule for who enters the noise vector, applied first to the load |
 
 ## Maintenance convention
 
