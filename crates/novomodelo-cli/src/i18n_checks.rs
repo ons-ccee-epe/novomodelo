@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
-use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
+use novomodelo_core::entity_label::EntityKind;
+use novomodelo_core::{EntityId, EntityLabel, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::column::{ColumnReason, RetiredColumnInstruction};
 use novomodelo_io::schema_reason::common::{CommonReason, CycleKind};
@@ -15,10 +16,11 @@ use novomodelo_io::schema_reason::stages::StagesReason;
 #[cfg(feature = "pt-br")]
 use novomodelo_io::validation::ValidationContext;
 use novomodelo_io::validation::diagnostic::{
-    BlockBoundsDiagnostic, BoundFamily, ConstraintsDiagnostic, Diagnostic, HydroDiagnostic,
-    InflowSeedingDiagnostic, PostStudyCalendarDiagnostic, PostStudyFormatDiagnostic,
-    PumpingDiagnostic, ReferentialDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
-    StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic, TravelTimeDiagnostic,
+    BlockBoundsDiagnostic, BoundFamily, BoundSubject, ConstraintsDiagnostic, Diagnostic,
+    HydroDiagnostic, InflowSeedingDiagnostic, PostStudyCalendarDiagnostic,
+    PostStudyFormatDiagnostic, PumpingDiagnostic, ReferentialDiagnostic, ScenariosDiagnostic,
+    SeasonDiagnostic, StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
+    TravelTimeDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{
@@ -33,8 +35,9 @@ use novomodelo_sddp::validation_reason::{
     ProductionModelReason, SetupReason,
 };
 use novomodelo_sddp::{
-    DroppedSourceDetail, DroppedSourceGroup, ParOrderDetail, ParOrderDifference, SddpError,
-    SimulationError, StoredBasisMisfit, SupersetSummary, ValidationReason,
+    DroppedSourceDetail, DroppedSourceGroup, ForwardPassExportError, ParOrderDetail,
+    ParOrderDifference, SddpError, SimulationError, StoredBasisMisfit, SupersetSummary,
+    ValidationReason,
 };
 use novomodelo_solver::SolverError;
 use novomodelo_stochastic::correlation::partial_groups::{PartialGroup, encode_partial_groups};
@@ -317,7 +320,7 @@ fn boundary_cases() -> Vec<Case> {
         constant!(BOUNDARY_RECONCILIATION_LABEL),
         constant!(BOUNDARY_DROPPED_LABEL),
         constant!(BOUNDARY_DIMENSION_ONLY),
-        method!(boundary_cuts_loaded(10_000, "2031-12-01")),
+        method!(boundary_cuts_loaded(10_000, 405, "2031-12-01")),
         method!(boundary_source("/case/boundary")),
         method!(boundary_reconciliation("2184 copied")),
         method!(boundary_dropped("2 source slot(s)")),
@@ -432,6 +435,7 @@ fn error_cases() -> Vec<Case> {
             }
         )),
         method!(checkpoint_write_prefix(2)),
+        method!(forward_pass_export_write_prefix(2)),
         method!(lp_infeasible(12, 3, 47)),
         method!(load_error(&LoadError::json(
             "stages.json",
@@ -544,10 +548,10 @@ fn diagnostic_cases() -> Vec<Case> {
         file: "system/hydros.json",
     });
     let located = EntityLocator::UnitGroup {
-        hydro_id: 5,
+        hydro: EntityLabel::hydro("Furnas", EntityId(5)),
         unit_group_id: 2,
     };
-    let recorded = Some("Hydro 5 unit group 2");
+    let recorded = Some(r#"Hydro "Furnas" (id=5) unit group 2"#);
     let warning_code = "sddp.setup.max_active_below_forward_passes";
     let warning_args = [
         ("max_active", WarningValue::UInt(5)),
@@ -575,7 +579,7 @@ fn diagnostic_cases() -> Vec<Case> {
 fn command_cases() -> Vec<Case> {
     vec![
         method!(validate_valid_case(1, 2, 3, 4)),
-        method!(validate_boundary_priced("2031-12-01")),
+        method!(validate_boundary_priced("2031-12-01", 10_000, 405)),
         constant!(VALIDATE_BOUNDARY_DIMENSION_ONLY),
         method!(validate_boundary_reconciliation("2184 copied")),
         constant!(BANNER_TAGLINE),
@@ -738,12 +742,15 @@ fn par_order_detail_sample() -> ParOrderDetail {
     ParOrderDetail {
         total: 3,
         scheme: Some(RawSamplingScheme::OutOfSample),
-        shown: vec![ParOrderDifference {
-            hydro_id: 4,
-            season: 2,
-            source_order: 3,
-            destination_order: 5,
-        }],
+        shown: vec![(
+            EntityLabel::hydro("Furnas", EntityId(4)),
+            ParOrderDifference {
+                hydro_id: 4,
+                season: 2,
+                source_order: 3,
+                destination_order: 5,
+            },
+        )],
         more: 2,
     }
 }
@@ -860,38 +867,63 @@ fn pt_br_diagnostics_differ_from_en() {
 
 #[test]
 fn payload_lines_match_golden() {
-    let families = [
-        ("thermal", BoundFamily::Thermal, "thermal_bounds", None),
-        ("hydro", BoundFamily::Hydro, "hydro_bounds", None),
-        ("line", BoundFamily::Line, "line_bounds", None),
-        ("pumping", BoundFamily::Pumping, "pumping_bounds", None),
-        ("contract", BoundFamily::Contract, "contract_bounds", None),
+    let by_id = |family| BoundSubject::ById { family, id: 3 };
+    let subjects = [
+        (
+            "thermal",
+            BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
+            "thermal_bounds",
+            None,
+        ),
+        (
+            "hydro",
+            BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
+            "hydro_bounds",
+            None,
+        ),
+        ("line", by_id(BoundFamily::Line), "line_bounds", None),
+        (
+            "pumping",
+            by_id(BoundFamily::Pumping),
+            "pumping_bounds",
+            None,
+        ),
+        (
+            "contract",
+            by_id(BoundFamily::Contract),
+            "contract_bounds",
+            None,
+        ),
         (
             "hydro-unit-group",
-            BoundFamily::HydroUnitGroup,
+            BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
             "hydro_unit_group_bounds",
             Some(2),
         ),
         (
             "generic-constraint",
-            BoundFamily::GenericConstraint,
+            by_id(BoundFamily::GenericConstraint),
             "generic_constraint_bounds",
             None,
         ),
-        ("bus", BoundFamily::Bus, "penalty_overrides_bus", None),
+        (
+            "bus",
+            BoundSubject::Named(EntityLabel::bus("SE", EntityId(3))),
+            "penalty_overrides_bus",
+            None,
+        ),
         (
             "non-controllable-source",
-            BoundFamily::NonControllableSource,
+            by_id(BoundFamily::NonControllableSource),
             "penalty_overrides_ncs",
             None,
         ),
     ];
-    let cases: Vec<(&str, Vec<String>)> = families
+    let cases: Vec<(&str, Vec<String>)> = subjects
         .into_iter()
-        .map(|(name, family, row_label, group_id)| {
+        .map(|(name, subject, row_label, group_id)| {
             let diagnostic = Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
-                family,
-                entity_id: 3,
+                subject,
                 group_id,
                 row_label,
                 stage_id: 2,
@@ -924,22 +956,60 @@ fn payload_lines_match_golden() {
 }
 
 #[test]
-fn pt_br_bound_family_labels_use_the_glossary_terms() {
-    for (family, label) in [
-        (BoundFamily::Thermal, "UTE"),
-        (BoundFamily::Hydro, "UHE"),
-        (BoundFamily::Line, "linha"),
-        (BoundFamily::Pumping, "usina elevatória"),
-        (BoundFamily::Contract, "contrato de energia"),
-        (BoundFamily::HydroUnitGroup, "UHE"),
-        (BoundFamily::GenericConstraint, "restrição genérica"),
-        (BoundFamily::Bus, "barramento"),
-        (BoundFamily::NonControllableSource, "fonte não despachável"),
+fn pt_br_bound_subjects_open_with_the_glossary_term() {
+    for (subject, opening) in [
+        (
+            BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
+            r#"UTE "ANGRA 1" (id=3)"#,
+        ),
+        (
+            BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
+            r#"UHE "FURNAS" (id=3)"#,
+        ),
+        (
+            BoundSubject::Named(EntityLabel::bus("SE", EntityId(3))),
+            r#"barramento "SE" (id=3)"#,
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Line,
+                id: 3,
+            },
+            "linha 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Pumping,
+                id: 3,
+            },
+            "usina elevatória 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Contract,
+                id: 3,
+            },
+            "contrato de energia 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::GenericConstraint,
+                id: 3,
+            },
+            "restrição genérica 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::NonControllableSource,
+                id: 3,
+            },
+            "fonte não despachável 3",
+        ),
     ] {
+        let english = subject.to_string();
         let text = PtBr.diagnostic(&Diagnostic::BlockBounds(
             BlockBoundsDiagnostic::BlockIdOutOfRange {
-                family,
-                entity_id: 3,
+                subject,
                 group_id: None,
                 row_label: "bounds",
                 stage_id: 2,
@@ -947,9 +1017,123 @@ fn pt_br_bound_family_labels_use_the_glossary_terms() {
                 block_count: 3,
             },
         ));
-        assert!(text.starts_with(&format!("{label} 3:")), "{text}");
-        assert!(!text.starts_with(&family.to_string()), "{text}");
+        assert!(text.starts_with(&format!("{opening}:")), "{text}");
+        assert!(!text.starts_with(&english), "{text}");
     }
+}
+
+#[test]
+fn pt_br_entity_labels_render_the_glossary_term_of_their_kind() {
+    for (label, rendered) in [
+        (
+            EntityLabel::hydro("FURNAS", EntityId(3)),
+            r#"UHE "FURNAS" (id=3)"#,
+        ),
+        (
+            EntityLabel::thermal("ANGRA 1", EntityId(4)),
+            r#"UTE "ANGRA 1" (id=4)"#,
+        ),
+        (
+            EntityLabel::bus("SE", EntityId(5)),
+            r#"barramento "SE" (id=5)"#,
+        ),
+        (
+            EntityLabel::new(EntityKind::Hydro, None, EntityId(6)),
+            "UHE (id=6)",
+        ),
+        (
+            EntityLabel::new(EntityKind::Thermal, None, EntityId(7)),
+            "UTE (id=7)",
+        ),
+        (
+            EntityLabel::new(EntityKind::Bus, None, EntityId(8)),
+            "barramento (id=8)",
+        ),
+    ] {
+        let diagnostic = PtBr.diagnostic(&Diagnostic::BlockBounds(
+            BlockBoundsDiagnostic::BlockIdOutOfRange {
+                subject: BoundSubject::Named(label.clone()),
+                group_id: None,
+                row_label: "bounds",
+                stage_id: 2,
+                block_id: 5,
+                block_count: 3,
+            },
+        ));
+        let located = locate(&EntityLocator::Labelled { label });
+        assert!(diagnostic.contains(rendered), "{diagnostic}");
+        assert_eq!(located, rendered);
+        for kind in EntityKind::ALL {
+            for english in [
+                format!("{} \"", kind.word()),
+                format!("{} (id=", kind.word()),
+            ] {
+                assert!(!diagnostic.contains(&english), "{diagnostic}");
+                assert!(!located.contains(&english), "{located}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pt_br_entry_not_before_exit_opens_with_the_rendered_locator() {
+    for (entity, opening) in [
+        (
+            EntityLocator::Labelled {
+                label: EntityLabel::thermal("ANGRA 1", EntityId(7)),
+            },
+            r#"UTE "ANGRA 1" (id=7)"#,
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "Line",
+                id: 2,
+            },
+            "linha 2",
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "PumpingStation",
+                id: 2,
+            },
+            "usina elevatória 2",
+        ),
+    ] {
+        let text = PtBr.diagnostic(&Diagnostic::Hydro(HydroDiagnostic::EntryNotBeforeExit {
+            entity,
+            entry_stage_id: 5,
+            exit_stage_id: 2,
+        }));
+        assert!(
+            text.starts_with(&format!(
+                "{opening}: entry_stage_id (5) >= exit_stage_id (2)"
+            )),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn pt_br_std_ratio_warning_renders_the_hydro_label_with_its_glossary_term() {
+    let args = [
+        (
+            "hydro",
+            WarningValue::Text(EntityLabel::hydro("FURNAS", EntityId(3)).to_string()),
+        ),
+        ("season_a", WarningValue::UInt(1)),
+        ("season_b", WarningValue::UInt(2)),
+        ("divergence", WarningValue::Float(2.5)),
+        ("user_ratio", WarningValue::Float(0.5)),
+        ("estimated_ratio", WarningValue::Float(1.25)),
+    ];
+    let text = PtBr
+        .library_warning("io.estimation.std_ratio_diverges", &args)
+        .expect("the code has a Portuguese text");
+    assert!(
+        text.starts_with(r#"UHE "FURNAS" (id=3) período sazonal 1->2"#),
+        "{text}"
+    );
+    assert!(!text.contains("Hydro"), "{text}");
 }
 
 const NOISE_METHOD_CODE: &str = "stochastic.sampling.out_of_sample_noise_method_not_implemented";
@@ -1534,9 +1718,9 @@ fn pt_br_boundary_policy_load_reasons_print_the_decided_wording() {
         ),
         (
             reason("HydroMissingFromBoundarySeasons"),
-            "a UHE 7 tem, no estudo atual, um item de período sazonal/ordem do modelo PAR para a \
-             afluência modelada, mas nenhum na origem da fronteira (a fronteira foi ajustada com \
-             um conjunto diferente de processos de afluência)",
+            "UHE \"Furnas\" (id=7) tem, no estudo atual, um item de período sazonal/ordem do \
+             modelo PAR para a afluência modelada, mas nenhum na origem da fronteira (a \
+             fronteira foi ajustada com um conjunto diferente de processos de afluência)",
             "um item modelado de período",
         ),
         (
@@ -1546,20 +1730,20 @@ fn pt_br_boundary_policy_load_reasons_print_the_decided_wording() {
         ),
         (
             reason("BoundaryPlantsNotPriced"),
-            "a política de fronteira não precifica a UHE 3, a UHE 7; ela foi treinada com um \
-             conjunto diferente de usinas",
+            "a política de fronteira não precifica UHE \"Furnas\" (id=3), UHE \"Furnas\" \
+             (id=7); ela foi treinada com um conjunto diferente de usinas",
             "não precifica UHE 3, UHE 7; ela foi treinada para",
         ),
         (
             reason("StoragePlantNotPriced"),
-            "a política de fronteira não precifica a UHE 7; ela foi treinada com um conjunto \
-             diferente de usinas",
+            "a política de fronteira não precifica a UHE \"Furnas\" (id=7); ela foi treinada com \
+             um conjunto diferente de usinas",
             "treinada para um conjunto",
         ),
         (
             reason("BoundaryLagCoefficientsMissing"),
-            "de afluência para a UHE 3 na profundidade de defasagem 1, a UHE 7 na profundidade \
-             de defasagem 2:",
+            "de afluência para UHE \"Furnas\" (id=3) na profundidade de defasagem 1, UHE \
+             \"Furnas\" (id=7) na profundidade de defasagem 2:",
             "de afluência para UHE 3 na profundidade de defasagem 1, UHE 7 na",
         ),
         (
@@ -1637,7 +1821,7 @@ fn pt_br_stored_state_and_history_reasons_print_the_decided_wording() {
         (
             PtBr.diagnostic(&Diagnostic::Scenarios(named_sample(
                 ScenariosDiagnostic::samples(),
-                "SpillageCostNotPositive",
+                "DeficitNotAboveGenerationViolation",
             ))),
             "2 UHEs afetadas, pior caso",
             "2 UHE afetadas",
@@ -1919,27 +2103,27 @@ fn pt_br_production_model_reasons_print_the_decided_wording() {
     let cases = [
         (
             reason("NoPositiveTurbinedCoefficient"),
-            "UHE Furnas (id=3), estágio 5: nenhum hiperplano tem gamma_q > 0",
+            "UHE \"Furnas\" (id=3), estágio 5: nenhum hiperplano tem gamma_q > 0",
             "a UHE Furnas",
         ),
         (
             reason("TurbinedCoefficientNegative"),
-            "UHE Furnas (id=3), plano 2, estágio 5: gamma_q deve ser >= 0",
+            "UHE \"Furnas\" (id=3), plano 2, estágio 5: gamma_q deve ser >= 0",
             "a UHE Furnas",
         ),
         (
             reason("CorrectionFactorOutOfRange"),
-            "UHE Furnas (id=3), plano 2, estágio 5: kappa deve estar em (0, 1]",
+            "UHE \"Furnas\" (id=3), plano 2, estágio 5: kappa deve estar em (0, 1]",
             "a UHE Furnas",
         ),
         (
             reason("SlopeNotFinite"),
-            "UHE Furnas (id=3), estágio 5: o volume_slope_m3s_per_hm3 calculado",
+            "UHE \"Furnas\" (id=3), estágio 5: o volume_slope_m3s_per_hm3 calculado",
             "a UHE Furnas",
         ),
         (
             reason("InterceptNotFinite"),
-            "UHE Furnas (id=3), estágio 5: o intercept_m3s calculado",
+            "UHE \"Furnas\" (id=3), estágio 5: o intercept_m3s calculado",
             "a UHE Furnas",
         ),
         (
@@ -1956,7 +2140,7 @@ fn pt_br_production_model_reasons_print_the_decided_wording() {
         ),
         (
             reason("EnergyConversion::FphaMissingEquivalentProductivity"),
-            "não é possível derivar ρ_eq da UHE Furnas (id=5), com modelo FPHA, para o estágio 2:",
+            "não é possível derivar ρ_eq da UHE \"Furnas\" (id=5), com modelo FPHA, para o estágio 2:",
             "a UHE FPHA Furnas",
         ),
         (
@@ -2082,30 +2266,31 @@ fn pt_br_energy_conversion_reasons_print_the_decided_wording() {
     let cases = [
         (
             conversion("InvalidStorageRange"),
-            "a UHE 5 tem faixa de armazenamento inválida: max_storage_hm3=50 < \
+            "UHE \"Furnas\" (id=5) tem faixa de armazenamento inválida: max_storage_hm3=50 < \
              min_storage_hm3=100",
-            "(id=5)",
+            "a UHE 5",
         ),
         (
             conversion("NegativeMaxTurbined"),
-            "UHE 5: max_turbined_m3s deve ser >= 0; recebido -1.5",
-            "a UHE 5: max_turbined_m3s",
+            "UHE \"Furnas\" (id=5): max_turbined_m3s deve ser >= 0; recebido -1.5",
+            "UHE 5",
         ),
         (
             conversion("NonPositiveEquivalentHead"),
-            "a UHE 5 tem queda equivalente não positiva h_eq=-2.5",
-            "(id=5)",
+            "UHE \"Furnas\" (id=5) tem queda equivalente não positiva h_eq=-2.5",
+            "a UHE 5",
         ),
         (
             conversion("NonPositiveMeanEquivalentHead"),
-            "a UHE 5 tem queda equivalente média não positiva na faixa útil, h_mean=-2.5; corrija",
-            "(id=5)",
+            "UHE \"Furnas\" (id=5) tem queda equivalente média não positiva na faixa útil, \
+             h_mean=-2.5; corrija",
+            "a UHE 5",
         ),
         (
             conversion("ForebayTableInvalid"),
-            "UHE 5: falha ao construir a tabela de nível de montante: volumes must be strictly \
+            "falha ao construir a tabela de nível de montante: volumes must be strictly \
              increasing",
-            "a UHE 5: falha",
+            "UHE 5:",
         ),
         (
             conversion("DanglingDownstream"),
@@ -2190,7 +2375,7 @@ fn pt_br_expression_and_hydro_schema_reasons_print_the_decided_wording() {
         ),
         (
             reason("InfluenceListedTwice"),
-            "a UHE 3 está listada mais de uma vez em outflow_influences",
+            "UHE \"LAJES\" (id=3) está listada mais de uma vez em outflow_influences",
             "UHE 3 listada",
         ),
         (
@@ -2282,7 +2467,7 @@ fn locate(location: &EntityLocator) -> String {
 #[test]
 fn pt_br_locators_translate_prose_and_keep_identifiers() {
     let unit_group = locate(&EntityLocator::UnitGroup {
-        hydro_id: 5,
+        hydro: EntityLabel::hydro("Furnas", EntityId(5)),
         unit_group_id: 2,
     });
     let data_read = locate(&EntityLocator::DataRead {
@@ -2290,6 +2475,10 @@ fn pt_br_locators_translate_prose_and_keep_identifiers() {
         kind: DataReadKind::BusLoadValue,
         id: 3,
     });
+    assert_eq!(
+        unit_group,
+        r#"grupo de unidades geradoras 2 da UHE "Furnas" (id=5)"#
+    );
     for text in [&unit_group, &data_read] {
         assert!(!text.contains("unit group"), "{text}");
         assert!(!text.contains("data term"), "{text}");
@@ -2499,7 +2688,6 @@ fn pt_br_entity_type_table_maps_every_library_label() {
         "target_entity: \"",
         "entity: \"",
     ];
-    const PRECEDES_EXIT: &str = "check_entry_precedes_exit(";
     let mut labels = BTreeSet::new();
     for source in SOURCES {
         let production = source
@@ -2511,15 +2699,6 @@ fn pt_br_entity_type_table_maps_every_library_label() {
                 if let Some(end) = rest.find('"') {
                     labels.insert(&rest[..end]);
                 }
-            }
-        }
-        for (at, _) in production.match_indices(PRECEDES_EXIT) {
-            let mut arguments = production[at + PRECEDES_EXIT.len()..].split('"');
-            if arguments
-                .next()
-                .is_some_and(|before| before.trim().is_empty())
-            {
-                labels.extend(arguments.nth(2));
             }
         }
     }
@@ -2557,10 +2736,10 @@ fn pt_br_entity_type_labels_translate_locators_and_references() {
     );
     assert_eq!(
         locate(&EntityLocator::UnitGroup {
-            hydro_id: 5,
+            hydro: EntityLabel::hydro("Furnas", EntityId(5)),
             unit_group_id: 2
         }),
-        "grupo de unidades geradoras 2 da UHE 5"
+        r#"grupo de unidades geradoras 2 da UHE "Furnas" (id=5)"#
     );
     assert_eq!(
         locate(&EntityLocator::ConstraintTerm {
@@ -2629,6 +2808,7 @@ fn pt_br_entity_type_labels_translate_locators_and_references() {
         PtBr.core_validation_error(&ValidationError::InvalidReference {
             source_entity_type: "Line",
             source_id: EntityId(1),
+            source_name: None,
             field_name: "source_bus_id",
             referenced_id: EntityId(9),
             expected_type: "Bus"
@@ -2683,7 +2863,7 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
         (
             "UnitGroup",
             EntityLocator::UnitGroup {
-                hydro_id: 5,
+                hydro: EntityLabel::hydro("Furnas", EntityId(5)),
                 unit_group_id: 2,
             },
         ),
@@ -3321,7 +3501,7 @@ fn pt_br_boundary_details_differ_from_en() {
         );
         assert_eq!(pt.len(), en.len());
         assert!(pt[0].ends_with(&format!("{spelling})")), "{}", pt[0]);
-        assert!(pt[1].starts_with("  UHE 4 "), "{}", pt[1]);
+        assert!(pt[1].starts_with("  UHE \"Furnas\" (id=4) "), "{}", pt[1]);
         assert_eq!(pt[2], "... e mais 2");
     }
 }
@@ -3448,7 +3628,7 @@ fn pt_br_payload_counts_inflect_their_nouns() {
         let path = PathBuf::from("boundary");
         load(PolicyLoadReason::ParOrderCountMismatch {
             path,
-            hydro: 7,
+            hydro: EntityLabel::hydro("Furnas", EntityId(7)),
             study,
             source,
         })
@@ -3629,7 +3809,7 @@ fn pt_br_fpha_invalid_coefficient_has_no_english_clause() {
     ] {
         let reason = ValidationReason::ProductionModel(ProductionModelReason::FphaFitting(
             FphaFittingError::InvalidCoefficient {
-                hydro_name: "Furnas".to_owned(),
+                hydro: EntityLabel::hydro("Furnas", EntityId(3)),
                 plane_index: 2,
                 coefficient,
                 value: -0.01,
@@ -3659,6 +3839,7 @@ fn core_validation_error_samples() -> Vec<(&'static str, ValidationError)> {
             ValidationError::InvalidReference {
                 source_entity_type: "Hydro",
                 source_id: EntityId(3),
+                source_name: Some("LAJES".to_owned()),
                 field_name: "bus_id",
                 referenced_id: EntityId(99),
                 expected_type: "Bus",
@@ -3681,6 +3862,7 @@ fn core_validation_error_samples() -> Vec<(&'static str, ValidationError)> {
             "InvalidFillingConfig",
             ValidationError::InvalidFillingConfig {
                 hydro_id: EntityId(4),
+                hydro_name: "FURNAS".to_owned(),
                 reason: "entry_stage_id is required".to_owned(),
             },
         ),
@@ -3688,6 +3870,7 @@ fn core_validation_error_samples() -> Vec<(&'static str, ValidationError)> {
             "MissingUnitGroups",
             ValidationError::MissingUnitGroups {
                 hydro_id: EntityId(7),
+                hydro_name: "ITAIPU".to_owned(),
             },
         ),
         (
@@ -3755,15 +3938,15 @@ fn pt_br_core_validation_errors_keep_identifiers_verbatim() {
     let verbatim: [(&str, &[&str]); 6] = [
         (
             "InvalidReference",
-            &["UHE 3", "'bus_id'", "barramento com id 99"],
+            &[r#"UHE "LAJES" (id=3)"#, "'bus_id'", "barramento com id 99"],
         ),
         ("DuplicateId", &["UTE", ": 5"]),
         ("CascadeCycle", &["[1, 2, 3]"]),
         (
             "InvalidFillingConfig",
-            &["UHE 4", "entry_stage_id is required"],
+            &["UHE \"FURNAS\" (id=4)", "entry_stage_id is required"],
         ),
-        ("MissingUnitGroups", &["UHE 7"]),
+        ("MissingUnitGroups", &["UHE \"ITAIPU\" (id=7)"]),
         (
             "UnsortedModelTable",
             &["inflow_models", "(id, stage_id)", "2"],
@@ -4295,7 +4478,7 @@ fn pt_br_thermal_commitment_diagnostics_print_the_decided_wording() {
     assert!(!beyond.contains("dentro de 2"), "{beyond}");
     let beyond_single = PtBr.diagnostic(&Diagnostic::Thermal(
         ThermalDiagnostic::CommitmentsCoverStagesBeyondLead {
-            thermal_id: 7,
+            thermal: EntityLabel::thermal("ANGRA 1", EntityId(7)),
             legacy_format: false,
             leading_stage_count: 1,
             stage_ids: vec![1],
@@ -4353,7 +4536,7 @@ fn pt_br_anticipated_thermal_diagnostics_print_the_decided_wording() {
     let sample = |name: &str| render(named_sample(ThermalDiagnostic::samples(), name));
     for legacy_format in [true, false] {
         let missing = render(ThermalDiagnostic::CommitmentsMissing {
-            thermal_id: 7,
+            thermal: EntityLabel::thermal("ANGRA 1", EntityId(7)),
             legacy_format,
         });
         assert!(
@@ -4362,7 +4545,7 @@ fn pt_br_anticipated_thermal_diagnostics_print_the_decided_wording() {
         );
         assert!(!missing.contains("antecipação de despacho"), "{missing}");
         let unanticipated = render(ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
-            thermal_id: 7,
+            thermal: EntityLabel::thermal("ANGRA 1", EntityId(7)),
             legacy_format,
         });
         assert!(
@@ -4382,7 +4565,9 @@ fn pt_br_anticipated_thermal_diagnostics_print_the_decided_wording() {
     assert!(!decision.contains("antecipação de despacho"), "{decision}");
     let generation = sample("ThermalGenerationOnAnticipatedThermal");
     assert!(
-        generation.contains("referencia uma usina termelétrica com despacho antecipado."),
+        generation.contains(
+            r#"referencia a UTE "ANGRA 1" (id=7), uma usina termelétrica com despacho antecipado."#
+        ),
         "{generation}"
     );
     assert!(
@@ -4637,7 +4822,7 @@ fn pt_br_filling_diagnostics_print_the_decided_wording() {
     ] {
         let below = PtBr.diagnostic(&Diagnostic::Hydro(
             HydroDiagnostic::FillingSeedNotBelowDeadVolume {
-                hydro_id: 3,
+                hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                 legacy_format,
                 seed: 120.5,
                 min_storage_hm3: 100.0,
@@ -4928,6 +5113,20 @@ fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
                 iteration: 2,
                 source: OutputError::serialization("stage_cuts", "buffer too large"),
             },
+        ),
+        (
+            "SddpError::ForwardPassExport::ReceiverClosed",
+            SddpError::ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+                iteration: 2,
+                forward_pass: 5,
+            }),
+        ),
+        (
+            "SddpError::ForwardPassExport::WriteFailed",
+            SddpError::ForwardPassExport(ForwardPassExportError::WriteFailed {
+                iteration: 2,
+                source: OutputError::serialization("forward_pass_paths", "buffer too large"),
+            }),
         ),
     ]
 }

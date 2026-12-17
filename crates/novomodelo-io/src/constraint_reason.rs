@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use novomodelo_core::{EntityId, ValidationError};
+use novomodelo_core::{EntityId, EntityLabel, ValidationError};
 
 use crate::validation::ValidationEntry;
 
@@ -34,24 +34,24 @@ pub enum ConstraintReason {
 }
 
 /// Why the periodic-ACF closure could not derive `residual_std_ratio`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResidualDerivationReason {
     /// A model has AR order above zero or an annual component but its stage maps to no season.
     NoResolvableSeason {
         /// The hydro of the model.
-        hydro_id: EntityId,
+        hydro: EntityLabel,
         /// The stage with no season.
         stage_id: i32,
     },
     /// The closure system has no solution for the hydro.
     SingularClosure {
         /// The hydro whose closure is singular.
-        hydro_id: EntityId,
+        hydro: EntityLabel,
     },
     /// The derived ratio is non-finite: the coefficients imply a non-stationary process.
     NonFiniteResidualRatio {
         /// The hydro of the ratio.
-        hydro_id: EntityId,
+        hydro: EntityLabel,
         /// The dense season ordinal of the ratio.
         season: usize,
     },
@@ -94,21 +94,18 @@ impl fmt::Display for ConstraintReason {
 impl fmt::Display for ResidualDerivationReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoResolvableSeason { hydro_id, stage_id } => write!(
+            Self::NoResolvableSeason { hydro, stage_id } => write!(
                 f,
-                "hydro_id={hydro_id} stage_id={stage_id} has AR order > 0 or an \
+                "{hydro} stage_id={stage_id} has AR order > 0 or an \
                  annual component but no resolvable season; cannot \
                  derive residual_std_ratio"
             ),
-            Self::SingularClosure { hydro_id } => {
-                write!(
-                    f,
-                    "residual_std_ratio closure is singular for hydro_id={hydro_id}"
-                )
+            Self::SingularClosure { hydro } => {
+                write!(f, "residual_std_ratio closure is singular for {hydro}")
             }
-            Self::NonFiniteResidualRatio { hydro_id, season } => write!(
+            Self::NonFiniteResidualRatio { hydro, season } => write!(
                 f,
-                "derived residual_std_ratio is non-finite for hydro_id={hydro_id} \
+                "derived residual_std_ratio is non-finite for {hydro} \
                  season={season}: the coefficients imply a non-stationary process \
                  (implied residual variance 1 - sum(psi*rho) is negative)"
             ),
@@ -148,6 +145,7 @@ impl ConstraintReason {
                     },
                     ValidationError::MissingUnitGroups {
                         hydro_id: EntityId(7),
+                        hydro_name: "FURNAS".to_owned(),
                     },
                 ]),
             ),
@@ -177,20 +175,20 @@ impl ResidualDerivationReason {
             (
                 "ResidualDerivation.NoResolvableSeason",
                 Self::NoResolvableSeason {
-                    hydro_id: EntityId(7),
+                    hydro: EntityLabel::hydro("LAJES", EntityId(7)),
                     stage_id: 3,
                 },
             ),
             (
                 "ResidualDerivation.SingularClosure",
                 Self::SingularClosure {
-                    hydro_id: EntityId(7),
+                    hydro: EntityLabel::hydro("LAJES", EntityId(7)),
                 },
             ),
             (
                 "ResidualDerivation.NonFiniteResidualRatio",
                 Self::NonFiniteResidualRatio {
-                    hydro_id: EntityId(9),
+                    hydro: EntityLabel::hydro("LAJES", EntityId(9)),
                     season: 2,
                 },
             ),
@@ -209,7 +207,7 @@ mod tests {
     };
     use crate::validation::ValidationContext;
     use crate::validation::diagnostic::StructuralDiagnostic;
-    use novomodelo_core::{EntityId, ValidationError};
+    use novomodelo_core::{EntityId, EntityLabel, ValidationError};
 
     #[test]
     fn display_matches_the_pre_migration_text() {
@@ -239,10 +237,12 @@ mod tests {
                     },
                     ValidationError::MissingUnitGroups {
                         hydro_id: EntityId(7),
+                        hydro_name: "FURNAS".to_owned(),
                     },
                 ]),
                 "duplicate Bus id: 1\n\
-                 hydro 7 declares no unit groups: at least one unit group is required",
+                 Hydro \"FURNAS\" (id=7) declares no unit groups: at least one unit group is \
+                 required",
             ),
             (
                 EstimationStatsMissing,
@@ -260,24 +260,24 @@ mod tests {
             ),
             (
                 ResidualDerivation(NoResolvableSeason {
-                    hydro_id: EntityId(7),
+                    hydro: EntityLabel::hydro("LAJES", EntityId(7)),
                     stage_id: 3,
                 }),
-                "hydro_id=7 stage_id=3 has AR order > 0 or an annual component \
+                "Hydro \"LAJES\" (id=7) stage_id=3 has AR order > 0 or an annual component \
                  but no resolvable season; cannot derive residual_std_ratio",
             ),
             (
                 ResidualDerivation(SingularClosure {
-                    hydro_id: EntityId(7),
+                    hydro: EntityLabel::hydro("LAJES", EntityId(7)),
                 }),
-                "residual_std_ratio closure is singular for hydro_id=7",
+                "residual_std_ratio closure is singular for Hydro \"LAJES\" (id=7)",
             ),
             (
                 ResidualDerivation(NonFiniteResidualRatio {
-                    hydro_id: EntityId(9),
+                    hydro: EntityLabel::hydro("LAJES", EntityId(9)),
                     season: 2,
                 }),
-                "derived residual_std_ratio is non-finite for hydro_id=9 season=2: \
+                "derived residual_std_ratio is non-finite for Hydro \"LAJES\" (id=9) season=2: \
                  the coefficients imply a non-stationary process \
                  (implied residual variance 1 - sum(psi*rho) is negative)",
             ),

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use chrono::Datelike;
 use novomodelo_core::scenario::SamplingScheme;
-use novomodelo_core::{EntityId, Hydro, HydroGenerationModel, Stage};
+use novomodelo_core::{EntityId, EntityLabel, Hydro, HydroGenerationModel, Stage, hydro_label};
 use novomodelo_stochastic::par::{
     AnnualParams, ClosureRejection, check_stationarity, check_stationarity_annual,
 };
@@ -41,8 +41,8 @@ pub enum ScenariosDiagnostic {
         generation_violation_cost: f64,
         /// Number of hydros affected.
         hydro_count: usize,
-        /// Id of the worst hydro.
-        worst_hydro_id: i32,
+        /// The worst hydro.
+        worst_hydro: EntityLabel,
     },
     /// Hydros whose smallest flow-violation cost is not above the largest resource cost.
     FlowViolationNotAboveResource {
@@ -52,17 +52,8 @@ pub enum ScenariosDiagnostic {
         max_resource_cost: f64,
         /// Number of hydros affected.
         hydro_count: usize,
-        /// Id of the worst hydro.
-        worst_hydro_id: i32,
-    },
-    /// Hydros whose spillage cost is not positive.
-    SpillageCostNotPositive {
-        /// Spillage cost of the worst hydro.
-        spillage_cost: f64,
-        /// Number of hydros affected.
-        hydro_count: usize,
-        /// Id of the worst hydro.
-        worst_hydro_id: i32,
+        /// The worst hydro.
+        worst_hydro: EntityLabel,
     },
     /// `(hydro, stage)` pairs at FPHA stages whose violation cost is not above the largest
     /// deficit cost plus the generation-violation cost.
@@ -77,15 +68,15 @@ pub enum ScenariosDiagnostic {
         pair_count: usize,
         /// Number of hydros affected.
         hydro_count: usize,
-        /// Hydro id of the smallest-margin pair.
-        hydro_id: i32,
+        /// Hydro of the smallest-margin pair.
+        hydro: EntityLabel,
         /// Stage id of the smallest-margin pair.
         stage_id: i32,
     },
     /// Precomputed FPHA planes read below zero at zero turbined flow.
     FphaPlaneNegativeAtZeroTurbining {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
         /// Number of `(stage, plane)` pairs below zero.
         pair_count: usize,
         /// Ids of the stages with a plane below zero, ascending.
@@ -101,27 +92,27 @@ pub enum ScenariosDiagnostic {
     },
     /// A seasonal inflow standard deviation is zero.
     InflowStdZero {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
         /// Stage id.
         stage_id: i32,
     },
     /// A season cannot be resolved for the stages carrying a hydro's AR coefficients.
     ArCoefficientSeasonUnresolved {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
         /// Ids of the stages with no resolvable season, ascending.
         stage_ids: Vec<i32>,
     },
     /// The periodic autocorrelation closure of a hydro's AR coefficients is singular.
     ArCoefficientClosureSingular {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
     },
     /// An implied autocorrelation of a hydro's AR coefficients is outside `[-1, 1]`.
     ArCoefficientAutocorrelationOutOfRange {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
         /// Season index, 0-based.
         season: usize,
         /// Lag of the autocorrelation.
@@ -131,8 +122,8 @@ pub enum ScenariosDiagnostic {
     },
     /// An implied residual variance of a hydro's AR coefficients is not above the floor.
     ArCoefficientResidualVarianceNotPositive {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
         /// Season index, 0-based.
         season: usize,
         /// The implied residual variance.
@@ -140,8 +131,8 @@ pub enum ScenariosDiagnostic {
     },
     /// The periodic monodromy spectral radius of a hydro's AR coefficients reaches 1.
     ArCoefficientMonodromyNotStable {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
         /// The spectral radius estimate.
         spectral_radius: f64,
     },
@@ -230,13 +221,13 @@ pub enum ScenariosDiagnostic {
     EstimationWithoutSeasonDefinitions,
     /// History-based estimation is required and a hydro has no history.
     EstimationHydroWithoutHistory {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
     },
     /// A `(hydro, season)` group has fewer observations than the recommended minimum.
     EstimationFewObservations {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
         /// Season id.
         season_id: usize,
         /// Number of observations.
@@ -257,8 +248,8 @@ pub enum ScenariosDiagnostic {
     },
     /// A filling hydro's minimum accumulation schedule cannot reach its dead volume.
     FillingScheduleShortOfDeadVolume {
-        /// Hydro id.
-        hydro_id: i32,
+        /// Hydro.
+        hydro: EntityLabel,
         /// Stage id the hydro enters operation at.
         entry_stage_id: i32,
         /// First stage id of the filling window.
@@ -284,9 +275,6 @@ impl ScenariosDiagnostic {
             }
             Self::FlowViolationNotAboveResource { .. } => {
                 &rules::SEMANTIC_PENALTY_FLOW_VIOLATION_NOT_ABOVE_RESOURCE
-            }
-            Self::SpillageCostNotPositive { .. } => {
-                &rules::SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE
             }
             Self::FphaPriceNotAboveDeficitPlusGeneration { .. } => {
                 &rules::SEMANTIC_FPHA_PRICE_NOT_ABOVE_DEFICIT_PLUS_GENERATION
@@ -336,6 +324,7 @@ impl ScenariosDiagnostic {
     // RATIONALE: one sample per diagnostic variant; the list grows with the enum by design.
     #[allow(clippy::too_many_lines)]
     pub fn samples() -> Vec<(&'static str, Self)> {
+        let hydro = EntityLabel::hydro("FURNAS", EntityId(3));
         vec![
             (
                 "DeficitNotAboveGenerationViolation",
@@ -343,7 +332,7 @@ impl ScenariosDiagnostic {
                     max_deficit_cost: 100.5,
                     generation_violation_cost: 150.25,
                     hydro_count: 2,
-                    worst_hydro_id: 3,
+                    worst_hydro: hydro.clone(),
                 },
             ),
             (
@@ -352,15 +341,7 @@ impl ScenariosDiagnostic {
                     min_flow_violation_cost: 0.5,
                     max_resource_cost: 1.0,
                     hydro_count: 2,
-                    worst_hydro_id: 3,
-                },
-            ),
-            (
-                "SpillageCostNotPositive",
-                Self::SpillageCostNotPositive {
-                    spillage_cost: 0.0,
-                    hydro_count: 2,
-                    worst_hydro_id: 3,
+                    worst_hydro: hydro.clone(),
                 },
             ),
             (
@@ -371,14 +352,14 @@ impl ScenariosDiagnostic {
                     generation_violation_cost: 2000.0,
                     pair_count: 6,
                     hydro_count: 2,
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     stage_id: 1,
                 },
             ),
             (
                 "FphaPlaneNegativeAtZeroTurbining",
                 Self::FphaPlaneNegativeAtZeroTurbining {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     pair_count: 4,
                     stage_ids: vec![0, 1, 2, 5],
                     power_mw: -12.5,
@@ -390,25 +371,27 @@ impl ScenariosDiagnostic {
             (
                 "InflowStdZero",
                 Self::InflowStdZero {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     stage_id: 1,
                 },
             ),
             (
                 "ArCoefficientSeasonUnresolved",
                 Self::ArCoefficientSeasonUnresolved {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     stage_ids: vec![1, 2],
                 },
             ),
             (
                 "ArCoefficientClosureSingular",
-                Self::ArCoefficientClosureSingular { hydro_id: 3 },
+                Self::ArCoefficientClosureSingular {
+                    hydro: hydro.clone(),
+                },
             ),
             (
                 "ArCoefficientAutocorrelationOutOfRange",
                 Self::ArCoefficientAutocorrelationOutOfRange {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     season: 2,
                     lag: 1,
                     rho: 1.5,
@@ -417,7 +400,7 @@ impl ScenariosDiagnostic {
             (
                 "ArCoefficientResidualVarianceNotPositive",
                 Self::ArCoefficientResidualVarianceNotPositive {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     season: 2,
                     r_squared: -0.25,
                 },
@@ -425,7 +408,7 @@ impl ScenariosDiagnostic {
             (
                 "ArCoefficientMonodromyNotStable",
                 Self::ArCoefficientMonodromyNotStable {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     spectral_radius: 1.25,
                 },
             ),
@@ -503,12 +486,14 @@ impl ScenariosDiagnostic {
             ),
             (
                 "EstimationHydroWithoutHistory",
-                Self::EstimationHydroWithoutHistory { hydro_id: 3 },
+                Self::EstimationHydroWithoutHistory {
+                    hydro: hydro.clone(),
+                },
             ),
             (
                 "EstimationFewObservations",
                 Self::EstimationFewObservations {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     season_id: 5,
                     observation_count: 2,
                     min_observations: 5,
@@ -526,7 +511,7 @@ impl ScenariosDiagnostic {
             (
                 "FillingScheduleShortOfDeadVolume",
                 Self::FillingScheduleShortOfDeadVolume {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     entry_stage_id: 4,
                     start_stage_id: 1,
                     capacity_hm3: 20.5,
@@ -548,35 +533,25 @@ impl fmt::Display for ScenariosDiagnostic {
                 max_deficit_cost,
                 generation_violation_cost,
                 hydro_count,
-                worst_hydro_id,
+                worst_hydro,
             } => write!(
                 f,
                 "Penalty ordering violation: max(deficit_segment_costs) \
                  ({max_deficit_cost}) should be > generation_violation_below_cost \
                  ({generation_violation_cost}) (both $/MWh) -- {hydro_count} hydro(s) \
-                 affected, worst case: Hydro {worst_hydro_id}"
+                 affected, worst case: {worst_hydro}"
             ),
             Self::FlowViolationNotAboveResource {
                 min_flow_violation_cost,
                 max_resource_cost,
                 hydro_count,
-                worst_hydro_id,
+                worst_hydro,
             } => write!(
                 f,
                 "Penalty ordering violation: min(flow_violation_costs) \
                  ({min_flow_violation_cost}) should be > max(resource_costs) \
                  ({max_resource_cost}) (both $/(m³/s·h)) -- {hydro_count} hydro(s) \
-                 affected, worst case: Hydro {worst_hydro_id}"
-            ),
-            Self::SpillageCostNotPositive {
-                spillage_cost,
-                hydro_count,
-                worst_hydro_id,
-            } => write!(
-                f,
-                "Penalty ordering violation: spillage_cost ({spillage_cost}) should be > 0 \
-                 (a free spill leaves the LP degenerate) -- {hydro_count} hydro(s) affected, \
-                 worst case: Hydro {worst_hydro_id}"
+                 affected, worst case: {worst_hydro}"
             ),
             Self::FphaPriceNotAboveDeficitPlusGeneration {
                 fpha_violation_cost,
@@ -584,7 +559,7 @@ impl fmt::Display for ScenariosDiagnostic {
                 generation_violation_cost,
                 pair_count,
                 hydro_count,
-                hydro_id,
+                hydro,
                 stage_id,
             } => write!(
                 f,
@@ -592,11 +567,11 @@ impl fmt::Display for ScenariosDiagnostic {
                  should be > max(deficit_segment_costs) ({max_deficit_cost}) + \
                  generation_violation_below_cost ({generation_violation_cost}) \
                  (all $/MWh) -- {pair_count} (hydro, stage) pair(s) at FPHA stages, \
-                 {hydro_count} hydro(s) affected, smallest margin: Hydro {hydro_id} at \
+                 {hydro_count} hydro(s) affected, smallest margin: {hydro} at \
                  stage {stage_id}"
             ),
             Self::FphaPlaneNegativeAtZeroTurbining {
-                hydro_id,
+                hydro,
                 pair_count,
                 stage_ids,
                 power_mw,
@@ -605,61 +580,58 @@ impl fmt::Display for ScenariosDiagnostic {
                 storage_hm3,
             } => write!(
                 f,
-                "FPHA plane below zero at zero turbining: Hydro {hydro_id} -- {pair_count} \
+                "FPHA plane below zero at zero turbining: {hydro} -- {pair_count} \
                  (stage, plane) pair(s) at stages {} fall below 0 MW with no turbined flow \
                  and no spillage; the lowest reads {power_mw} MW (stage {stage_id}, plane \
                  {plane_id}, storage {storage_hm3} hm³), so the hydro turbines water at 0 MW, \
                  or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW",
                 compress_stage_ids(stage_ids)
             ),
-            Self::InflowStdZero { hydro_id, stage_id } => write!(
+            Self::InflowStdZero { hydro, stage_id } => write!(
                 f,
-                "Hydro {hydro_id} stage {stage_id}: std_m3s is 0.0, indicating deterministic \
+                "{hydro} stage {stage_id}: std_m3s is 0.0, indicating deterministic \
                  inflow (no stochastic component); verify this is intentional"
             ),
-            Self::ArCoefficientSeasonUnresolved {
-                hydro_id,
-                stage_ids,
-            } => write!(
+            Self::ArCoefficientSeasonUnresolved { hydro, stage_ids } => write!(
                 f,
-                "Hydro {hydro_id}: PAR stationarity gate cannot resolve a season \
+                "{hydro}: PAR stationarity gate cannot resolve a season \
                  for stage(s) {stage_ids:?} with order-bearing AR coefficients \
                  (no season_definitions and no per-stage season_id); add \
                  season_definitions to stages.json or a season_id on the \
                  affected stage(s)"
             ),
-            Self::ArCoefficientClosureSingular { hydro_id } => write!(
+            Self::ArCoefficientClosureSingular { hydro } => write!(
                 f,
-                "Hydro {hydro_id}: PAR stationarity gate found the periodic-ACF closure \
+                "{hydro}: PAR stationarity gate found the periodic-ACF closure \
                  singular for the AR coefficients in inflow_ar_coefficients.parquet"
             ),
             Self::ArCoefficientAutocorrelationOutOfRange {
-                hydro_id,
+                hydro,
                 season,
                 lag,
                 rho,
             } => write!(
                 f,
-                "Hydro {hydro_id} season {season}: PAR stationarity gate rejected \
+                "{hydro} season {season}: PAR stationarity gate rejected \
                  inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag {lag}) \
                  = {rho} is outside [-1, 1]"
             ),
             Self::ArCoefficientResidualVarianceNotPositive {
-                hydro_id,
+                hydro,
                 season,
                 r_squared,
             } => write!(
                 f,
-                "Hydro {hydro_id} season {season}: PAR stationarity gate rejected \
+                "{hydro} season {season}: PAR stationarity gate rejected \
                  inflow_ar_coefficients.parquet -- implied residual variance r² \
                  = {r_squared} is at or below the numerical floor"
             ),
             Self::ArCoefficientMonodromyNotStable {
-                hydro_id,
+                hydro,
                 spectral_radius,
             } => write!(
                 f,
-                "Hydro {hydro_id}: PAR stationarity gate rejected \
+                "{hydro}: PAR stationarity gate rejected \
                  inflow_ar_coefficients.parquet -- periodic monodromy spectral radius \
                  = {spectral_radius} is at or above 1"
             ),
@@ -738,19 +710,19 @@ impl fmt::Display for ScenariosDiagnostic {
                 "season_definitions is required in stages.json when estimating from \
                  inflow_history.parquet; add a season_definitions section to stages.json",
             ),
-            Self::EstimationHydroWithoutHistory { hydro_id } => write!(
+            Self::EstimationHydroWithoutHistory { hydro } => write!(
                 f,
-                "hydro {hydro_id} has no observations in inflow_history.parquet but estimation \
+                "{hydro} has no observations in inflow_history.parquet but estimation \
                  is required; add historical inflow data for this hydro"
             ),
             Self::EstimationFewObservations {
-                hydro_id,
+                hydro,
                 season_id,
                 observation_count,
                 min_observations,
             } => write!(
                 f,
-                "hydro {hydro_id} season {season_id} has {observation_count} observations \
+                "{hydro} season {season_id} has {observation_count} observations \
                  (minimum recommended: {min_observations}); estimation accuracy may be \
                  insufficient with so few observations"
             ),
@@ -766,7 +738,7 @@ impl fmt::Display for ScenariosDiagnostic {
                  those years"
             ),
             Self::FillingScheduleShortOfDeadVolume {
-                hydro_id,
+                hydro,
                 entry_stage_id,
                 start_stage_id,
                 capacity_hm3,
@@ -775,7 +747,7 @@ impl fmt::Display for ScenariosDiagnostic {
                 seed_hm3,
             } => write!(
                 f,
-                "Hydro {hydro_id}: filling schedule is insufficient to reach the dead volume \
+                "{hydro}: filling schedule is insufficient to reach the dead volume \
                  before stage {entry_stage_id}; cumulative minimum-rate capacity over stages \
                  [{start_stage_id}, {entry_stage_id}) is {capacity_hm3} hm3 but {required_hm3} hm3 \
                  (min_storage {min_storage_hm3} - seed {seed_hm3}) is required"
@@ -821,7 +793,7 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
                     max_deficit_cost,
                     generation_violation_cost: worst.1,
                     hydro_count: violations.len(),
-                    worst_hydro_id: worst.0,
+                    worst_hydro: hydro_label(&data.hydros, EntityId(worst.0)),
                 },
             );
         }
@@ -864,31 +836,7 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
                     min_flow_violation_cost: worst.1,
                     max_resource_cost,
                     hydro_count: violations.len(),
-                    worst_hydro_id: worst.0,
-                },
-            );
-        }
-    }
-
-    {
-        let mut violations: Vec<(i32, f64)> = Vec::new();
-        for hydro in &data.hydros {
-            let spillage_cost = hydro.penalties.spillage_cost;
-            if spillage_cost <= 0.0 {
-                violations.push((hydro.id.0, spillage_cost));
-            }
-        }
-        if let Some(worst) = violations
-            .iter()
-            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-        {
-            ctx.record(
-                "system/hydros.json",
-                None::<&str>,
-                ScenariosDiagnostic::SpillageCostNotPositive {
-                    spillage_cost: worst.1,
-                    hydro_count: violations.len(),
-                    worst_hydro_id: worst.0,
+                    worst_hydro: hydro_label(&data.hydros, EntityId(worst.0)),
                 },
             );
         }
@@ -1008,7 +956,7 @@ pub(super) fn check_fpha_price_dominance(data: &ParsedData, ctx: &mut Validation
             generation_violation_cost: g,
             pair_count: n_pairs,
             hydro_count: n_hydros,
-            hydro_id: id,
+            hydro: hydro_label(&data.hydros, EntityId(id)),
             stage_id,
         },
     );
@@ -1105,14 +1053,14 @@ pub(super) fn check_fpha_precomputed_plane_at_zero_turbining(
             plane_id,
             v_min,
         } = *lowest;
+        let label = hydro.label();
         ctx.record_at(
             "system/fpha_hyperplanes.parquet",
-            EntityLocator::Entity {
-                entity_type: "Hydro",
-                id: hydro.id.0,
+            EntityLocator::Labelled {
+                label: label.clone(),
             },
             ScenariosDiagnostic::FphaPlaneNegativeAtZeroTurbining {
-                hydro_id: hydro.id.0,
+                hydro: label,
                 pair_count: n_pairs,
                 stage_ids: stage_ids.into_iter().collect(),
                 power_mw,
@@ -1157,14 +1105,14 @@ pub(super) fn check_scenario_models(data: &ParsedData, ctx: &mut ValidationConte
     }
     for row in &data.inflow_seasonal_stats {
         if row.std_m3s == 0.0 {
+            let label = hydro_label(&data.hydros, row.hydro_id);
             ctx.record_at(
                 "scenarios/inflow_seasonal_stats.parquet",
-                EntityLocator::Entity {
-                    entity_type: "Hydro",
-                    id: row.hydro_id.0,
+                EntityLocator::Labelled {
+                    label: label.clone(),
                 },
                 ScenariosDiagnostic::InflowStdZero {
-                    hydro_id: row.hydro_id.0,
+                    hydro: label,
                     stage_id: row.stage_id,
                 },
             );
@@ -1271,6 +1219,7 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
     }
 
     for (hydro_id, stage_psi) in psi_by_hydro_stage {
+        let label = hydro_label(&data.hydros, EntityId(hydro_id));
         let unresolved: Vec<i32> = stage_psi
             .keys()
             .filter(|stage_id| !stage_to_season.contains_key(stage_id))
@@ -1279,12 +1228,11 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
         if !unresolved.is_empty() {
             ctx.record_at(
                 "scenarios/inflow_ar_coefficients.parquet",
-                EntityLocator::Entity {
-                    entity_type: "Hydro",
-                    id: hydro_id,
+                EntityLocator::Labelled {
+                    label: label.clone(),
                 },
                 ScenariosDiagnostic::ArCoefficientSeasonUnresolved {
-                    hydro_id,
+                    hydro: label,
                     stage_ids: unresolved,
                 },
             );
@@ -1324,11 +1272,10 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
         if let Err(rejection) = result {
             ctx.record_at(
                 "scenarios/inflow_ar_coefficients.parquet",
-                EntityLocator::Entity {
-                    entity_type: "Hydro",
-                    id: hydro_id,
+                EntityLocator::Labelled {
+                    label: label.clone(),
                 },
-                par_rejection_diagnostic(hydro_id, &rejection),
+                par_rejection_diagnostic(label, &rejection),
             );
         }
     }
@@ -1336,14 +1283,17 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
 
 /// Maps a [`ClosureRejection`] to the finding naming the offending
 /// season/lag and the failing quantity, for [`check_par_stationarity`].
-fn par_rejection_diagnostic(hydro_id: i32, rejection: &ClosureRejection) -> ScenariosDiagnostic {
+fn par_rejection_diagnostic(
+    hydro: EntityLabel,
+    rejection: &ClosureRejection,
+) -> ScenariosDiagnostic {
     match *rejection {
         ClosureRejection::SingularClosure => {
-            ScenariosDiagnostic::ArCoefficientClosureSingular { hydro_id }
+            ScenariosDiagnostic::ArCoefficientClosureSingular { hydro }
         }
         ClosureRejection::AutocorrelationOutOfRange { season, lag, rho } => {
             ScenariosDiagnostic::ArCoefficientAutocorrelationOutOfRange {
-                hydro_id,
+                hydro,
                 season,
                 lag,
                 rho,
@@ -1351,14 +1301,14 @@ fn par_rejection_diagnostic(hydro_id: i32, rejection: &ClosureRejection) -> Scen
         }
         ClosureRejection::NonPositiveResidualVariance { season, r_squared } => {
             ScenariosDiagnostic::ArCoefficientResidualVarianceNotPositive {
-                hydro_id,
+                hydro,
                 season,
                 r_squared,
             }
         }
         ClosureRejection::NonStationaryMonodromy { spectral_radius } => {
             ScenariosDiagnostic::ArCoefficientMonodromyNotStable {
-                hydro_id,
+                hydro,
                 spectral_radius,
             }
         }
@@ -1873,13 +1823,13 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         .collect();
     missing_hydros.sort_unstable();
     for id in missing_hydros {
+        let label = hydro_label(&data.hydros, EntityId(id));
         ctx.record_at(
             "scenarios/inflow_history.parquet",
-            EntityLocator::Entity {
-                entity_type: "Hydro",
-                id,
+            EntityLocator::Labelled {
+                label: label.clone(),
             },
-            ScenariosDiagnostic::EstimationHydroWithoutHistory { hydro_id: id },
+            ScenariosDiagnostic::EstimationHydroWithoutHistory { hydro: label },
         );
     }
 
@@ -1915,14 +1865,14 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         // Sort for deterministic output order.
         violations.sort_unstable_by_key(|&(hid, sid, _)| (hid, sid));
         for (hid, sid, n) in violations {
+            let label = hydro_label(&data.hydros, EntityId(hid));
             ctx.record_at(
                 "scenarios/inflow_history.parquet",
-                EntityLocator::Entity {
-                    entity_type: "Hydro",
-                    id: hid,
+                EntityLocator::Labelled {
+                    label: label.clone(),
                 },
                 ScenariosDiagnostic::EstimationFewObservations {
-                    hydro_id: hid,
+                    hydro: label,
                     season_id: sid,
                     observation_count: n,
                     min_observations: min_obs,
@@ -2062,14 +2012,14 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
         let tolerance = envelope_tolerance(required);
 
         if capacity < required - tolerance {
+            let label = hydro.label();
             ctx.record_at(
                 "system/hydros.json",
-                EntityLocator::Entity {
-                    entity_type: "Hydro",
-                    id: hydro.id.0,
+                EntityLocator::Labelled {
+                    label: label.clone(),
                 },
                 ScenariosDiagnostic::FillingScheduleShortOfDeadVolume {
-                    hydro_id: hydro.id.0,
+                    hydro: label,
                     entry_stage_id: entry,
                     start_stage_id: filling.start_stage_id,
                     capacity_hm3: capacity,
@@ -2112,7 +2062,7 @@ mod tests {
         validation::{ErrorKind, ValidationContext, ValidationEntry, schema::ParsedData},
     };
     use novomodelo_core::{
-        EntityId, HorizonGraph, Hydro,
+        EntityId, EntityLabel, HorizonGraph, Hydro,
         entities::HydroGenerationModel,
         scenario::{ExternalLoadRow, ExternalNcsRow, ExternalScenarioRow, NcsModel},
         temporal::{
@@ -2213,6 +2163,7 @@ mod tests {
         let mut hydro_a = make_hydro_ordered_penalties(3);
         hydro_a.penalties.generation_violation_below_cost = 2000.0;
         let mut hydro_b = make_hydro_ordered_penalties(9);
+        hydro_b.name = "FURNAS".to_string();
         hydro_b.penalties.generation_violation_below_cost = 3000.0;
         let data = make_data_5b(
             vec![hydro_a, hydro_b],
@@ -2235,7 +2186,7 @@ mod tests {
             "generation_violation_below_cost (3000)",
             "(both $/MWh)",
             "2 hydro(s) affected",
-            "worst case: Hydro 9",
+            "worst case: Hydro \"FURNAS\" (id=9)",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -2275,6 +2226,7 @@ mod tests {
         );
 
         let mut hydro = make_hydro_ordered_penalties(4);
+        hydro.name = "FURNAS".to_string();
         hydro.penalties.turbined_violation_below_cost = 0.5;
         let data = make_data_5b(
             vec![hydro],
@@ -2298,14 +2250,14 @@ mod tests {
             "max(resource_costs) (1)",
             "(both $/(m³/s·h))",
             "1 hydro(s) affected",
-            "worst case: Hydro 4",
+            "worst case: Hydro \"FURNAS\" (id=4)",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
     }
 
     #[test]
-    fn test_5b_penalty_ordering_warns_on_non_positive_spillage_cost() {
+    fn test_5b_penalty_ordering_accepts_a_zero_spillage_cost() {
         let mut hydro = make_hydro_ordered_penalties(7);
         hydro.penalties.spillage_cost = 0.0;
         let data = make_data_5b(
@@ -2318,26 +2270,7 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let warnings: Vec<_> = ctx
-            .warnings()
-            .into_iter()
-            .filter(|w| {
-                w.message()
-                    .starts_with("Penalty ordering violation: spillage_cost")
-            })
-            .collect();
-        assert_eq!(
-            warnings.len(),
-            1,
-            "exactly one SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE warning: {warnings:?}"
-        );
-        assert!(
-            warnings[0]
-                .message()
-                .contains("spillage_cost (0) should be > 0"),
-            "got: {}",
-            warnings[0].message()
-        );
+        assert!(ctx.warnings().is_empty(), "got: {:?}", ctx.warnings());
     }
 
     #[test]
@@ -2370,7 +2303,7 @@ mod tests {
                 .collect()
         };
 
-        let hydros: Vec<Hydro> = (1..=4)
+        let mut hydros: Vec<Hydro> = (1..=4)
             .map(|id| {
                 let mut h = make_hydro_ordered_penalties(id);
                 h.penalties.evaporation_violation_cost = 5000.0;
@@ -2384,6 +2317,7 @@ mod tests {
                 h
             })
             .collect();
+        hydros[0].name = "FURNAS".to_string();
         let data = make_data_5b(
             hydros,
             make_stages_5b(vec![0]),
@@ -2401,7 +2335,7 @@ mod tests {
             "min(flow_violation_costs) (0.5)",
             "max(resource_costs) (1)",
             "4 hydro(s) affected",
-            "worst case: Hydro 1",
+            "worst case: Hydro \"FURNAS\" (id=1)",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -2516,7 +2450,9 @@ mod tests {
 
     #[test]
     fn fpha_price_at_sum_warns() {
-        let data = fpha_price_data(vec![priced_fpha_hydro(7, DEFICIT_PLUS_GENERATION)], vec![0]);
+        let mut data =
+            fpha_price_data(vec![priced_fpha_hydro(7, DEFICIT_PLUS_GENERATION)], vec![0]);
+        data.hydros[0].name = "FURNAS".to_string();
         let warnings = fpha_price_warnings(&data);
         assert_eq!(warnings.len(), 1, "exactly one warning: {warnings:?}");
         let msg = &warnings[0];
@@ -2526,7 +2462,7 @@ mod tests {
             "generation_violation_below_cost (1000)",
             "1 (hydro, stage) pair(s) at FPHA stages",
             "1 hydro(s) affected",
-            "smallest margin: Hydro 7 at stage 0",
+            "smallest margin: Hydro \"FURNAS\" (id=7) at stage 0",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -2595,6 +2531,7 @@ mod tests {
             vec![priced_fpha_hydro(7, DEFICIT_PLUS_GENERATION + 1.0)],
             vec![0, 1],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.penalty_overrides_hydro = vec![fpha_price_override(7, 1, 1200.0)];
         let warnings = fpha_price_warnings(&data);
         assert_eq!(warnings.len(), 1, "exactly one warning: {warnings:?}");
@@ -2602,7 +2539,7 @@ mod tests {
         for expected in [
             "fpha_violation_cost (1200)",
             "1 (hydro, stage) pair(s)",
-            "smallest margin: Hydro 7 at stage 1",
+            "smallest margin: Hydro \"FURNAS\" (id=7) at stage 1",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -2610,11 +2547,12 @@ mod tests {
 
     #[test]
     fn fpha_price_rule_aggregates_into_one_warning() {
-        let hydros = vec![
+        let mut hydros = vec![
             priced_fpha_hydro(3, DEFICIT_PLUS_GENERATION - 100.0),
             priced_fpha_hydro(1, DEFICIT_PLUS_GENERATION - 500.0),
             priced_fpha_hydro(2, DEFICIT_PLUS_GENERATION - 500.0),
         ];
+        hydros[1].name = "FURNAS".to_string();
         let message_for = |hydros: Vec<Hydro>| -> String {
             let mut data = fpha_price_data(hydros, vec![0, 1]);
             data.penalty_overrides_hydro = vec![fpha_price_override(3, 1, 1300.0)];
@@ -2629,7 +2567,7 @@ mod tests {
         for expected in [
             "6 (hydro, stage) pair(s)",
             "3 hydro(s) affected",
-            "smallest margin: Hydro 1 at stage 0",
+            "smallest margin: Hydro \"FURNAS\" (id=1) at stage 0",
         ] {
             assert!(given.contains(expected), "missing {expected:?} in: {given}");
         }
@@ -2761,8 +2699,11 @@ mod tests {
             ..intercept_row(2, None, 0, -5.0)
         });
         let data_for = |rows: Vec<FphaHyperplaneRow>| {
+            let mut hydros = vec![make_hydro(1, None), make_hydro(2, None)];
+            hydros[0].name = "FURNAS".to_string();
+            hydros[1].name = "ITAIPU".to_string();
             zero_turbining_data(
-                vec![make_hydro(1, None), make_hydro(2, None)],
+                hydros,
                 (0..=5).collect(),
                 vec![fpha_everywhere(1), fpha_everywhere(2)],
                 rows,
@@ -2776,17 +2717,17 @@ mod tests {
         for (entry, entity, expected) in [
             (
                 &warnings[0],
-                "Hydro 1",
+                "Hydro \"FURNAS\" (id=1)",
                 [
-                    "Hydro 1 -- 5 (stage, plane) pair(s) at stages 0-3, 5",
+                    "Hydro \"FURNAS\" (id=1) -- 5 (stage, plane) pair(s) at stages 0-3, 5",
                     "the lowest reads -40 MW (stage 5, plane 1, storage 0 hm³)",
                 ],
             ),
             (
                 &warnings[1],
-                "Hydro 2",
+                "Hydro \"ITAIPU\" (id=2)",
                 [
-                    "Hydro 2 -- 6 (stage, plane) pair(s) at stages 0-5",
+                    "Hydro \"ITAIPU\" (id=2) -- 6 (stage, plane) pair(s) at stages 0-5",
                     "the lowest reads -10 MW (stage 0, plane 0,",
                 ],
             ),
@@ -2996,7 +2937,7 @@ mod tests {
             "std_m3s=0.0 should produce at least 1 ModelQuality warning"
         );
         assert!(
-            warnings.iter().any(|w| w.kind == ErrorKind::ModelQuality),
+            warnings.iter().any(|w| w.kind() == ErrorKind::ModelQuality),
             "should have ModelQuality warning"
         );
     }
@@ -3057,7 +2998,7 @@ mod tests {
             lag: 1,
             coefficient: 1.2,
         }];
-        let data = make_data_5b(
+        let mut data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             stages_one_stage_per_season(1),
             vec![make_bus_with_deficit(1, 10.0)],
@@ -3065,12 +3006,17 @@ mod tests {
             ar_rows,
             None,
         );
+        data.hydros[0].name = "FURNAS".to_string();
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1) season 0: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag 1) = 1.2 is outside [-1, 1]"#,
+        );
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
+            .filter(|e| e.kind() == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -3079,7 +3025,7 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            rejections[0].message().contains("Hydro 1")
+            rejections[0].message().contains(r#"Hydro "FURNAS" (id=1)"#)
                 && rejections[0].message().contains("season 0"),
             "message should name the hydro and season, got: {}",
             rejections[0].message()
@@ -3174,7 +3120,7 @@ mod tests {
             lag: 1,
             coefficient: 0.5,
         }];
-        let data = make_data_5b(
+        let mut data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             make_stages_5b(vec![0]), // stage.season_id: None, no season_map
             vec![make_bus_with_deficit(1, 10.0)],
@@ -3182,13 +3128,18 @@ mod tests {
             ar_rows,
             None,
         );
+        data.hydros[0].name = "FURNAS".to_string();
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1): PAR stationarity gate cannot resolve a season for stage(s) [0] with order-bearing AR coefficients (no season_definitions and no per-stage season_id); add season_definitions to stages.json or a season_id on the affected stage(s)"#,
+        );
         let matching: Vec<_> = ctx
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("stationarity")
                     && e.message().contains("season_definitions")
             })
@@ -3231,7 +3182,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("stationarity")
+                e.kind() == ErrorKind::BusinessRuleViolation && e.message().contains("stationarity")
             })
             .collect();
         assert!(
@@ -3243,7 +3194,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
+            .filter(|e| e.kind() == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -3281,6 +3232,7 @@ mod tests {
             ar_rows,
             None,
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.inflow_annual_components = vec![InflowAnnualComponentRow {
             hydro_id: EntityId::from(1),
             stage_id: 0,
@@ -3291,10 +3243,14 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1): PAR stationarity gate rejected inflow_ar_coefficients.parquet -- periodic monodromy spectral radius = 9.768995963765732 is at or above 1"#,
+        );
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
+            .filter(|e| e.kind() == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -3339,7 +3295,7 @@ mod tests {
         let errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert_eq!(
             errors.len(),
@@ -3394,7 +3350,7 @@ mod tests {
         let warnings = ctx.warnings();
         let relevant: Vec<_> = warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality)
+            .filter(|w| w.kind() == ErrorKind::ModelQuality)
             .filter(|w| {
                 let msg = w.message().to_lowercase();
                 msg.contains("deterministic") || msg.contains("no effect")
@@ -3456,7 +3412,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("season_definitions is required")
             })
             .collect();
@@ -3499,7 +3455,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality && w.message().contains("has 3 observations")
+                w.kind() == ErrorKind::ModelQuality && w.message().contains("has 3 observations")
             })
             .collect();
         assert!(
@@ -3516,7 +3472,8 @@ mod tests {
     fn test_estimation_error_missing_hydro() {
         let history = make_history_rows(1, 36); // only hydro 1
         let stages = make_stages_with_seasons(36, true);
-        let hydros = vec![make_hydro(1, None), make_hydro(2, None)];
+        let mut hydros = vec![make_hydro(1, None), make_hydro(2, None)];
+        hydros[1].name = "ITAIPU".to_string();
         let data = make_data_estimation(hydros, stages, history);
 
         let mut ctx = ValidationContext::new();
@@ -3526,14 +3483,19 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message().contains("hydro 2 has no observations")
+                e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message()
+                        .contains("Hydro \"ITAIPU\" (id=2) has no observations")
             })
             .collect();
         assert!(
             !matching.is_empty(),
             "expected a BusinessRuleViolation for hydro 2, got errors: {:?}",
             ctx.errors()
+        );
+        assert_eq!(
+            matching[0].entity.as_deref(),
+            Some(r#"Hydro "ITAIPU" (id=2)"#)
         );
     }
 
@@ -3651,13 +3613,13 @@ mod tests {
     fn assert_season_0_count(data: &ParsedData, n: usize) {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(data, &mut ctx);
-        let expected = format!("hydro 1 season 0 has {n} observations");
-        assert!(
-            ctx.warnings()
-                .iter()
-                .any(|w| w.message().contains(&expected)),
-            "{:?}",
-            ctx.warnings()
+        let expected = format!("Hydro \"FURNAS\" (id=1) season 0 has {n} observations");
+        let warnings = ctx.warnings();
+        let warning = warnings.iter().find(|w| w.message().contains(&expected));
+        assert_eq!(
+            warning.and_then(|w| w.entity.as_deref()),
+            Some(r#"Hydro "FURNAS" (id=1)"#),
+            "{warnings:?}"
         );
     }
 
@@ -3668,6 +3630,7 @@ mod tests {
             make_stages_with_seasons(36, true),
             january_rows(2000),
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.config.estimation.history_years = Some(HistoricalYearRange {
             from: 2000,
             to: 2001,
@@ -3678,11 +3641,12 @@ mod tests {
 
     #[test]
     fn estimation_observation_count_includes_history_before_the_study() {
-        let data = make_data_estimation(
+        let mut data = make_data_estimation(
             vec![make_hydro(1, None)],
             make_stages_with_seasons(12, true),
             january_rows(1990),
         );
+        data.hydros[0].name = "FURNAS".to_string();
 
         assert_season_0_count(&data, 3);
     }
@@ -3691,11 +3655,12 @@ mod tests {
     fn estimation_observation_count_skips_a_partially_covered_occurrence() {
         let mut history = january_rows(1990);
         history[0].end_date = chrono::NaiveDate::from_ymd_opt(1990, 1, 20).unwrap();
-        let data = make_data_estimation(
+        let mut data = make_data_estimation(
             vec![make_hydro(1, None)],
             make_stages_with_seasons(12, true),
             history,
         );
+        data.hydros[0].name = "FURNAS".to_string();
 
         assert_season_0_count(&data, 2);
     }
@@ -3763,7 +3728,7 @@ mod tests {
         let matching: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("config.json")
                     && e.entity
                         .as_deref()
@@ -3801,7 +3766,7 @@ mod tests {
         let matching: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("config.json")
                     && e.entity
                         .as_deref()
@@ -3844,7 +3809,7 @@ mod tests {
         let external_errors: Vec<_> = errors
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("config.json")
             })
             .collect();
@@ -3912,7 +3877,8 @@ mod tests {
     /// rate 1.0 give capacity 5.184 < 60.0 → one `BusinessRuleViolation`.
     #[test]
     fn test_filling_sufficiency_underprovisioned_errors() {
-        let hydro = make_filling_hydro(7, 60.0, 2, 4, 1.0);
+        let mut hydro = make_filling_hydro(7, 60.0, 2, 4, 1.0);
+        hydro.name = "FURNAS".to_string();
         let data = make_data_5b(
             vec![hydro],
             make_stages_with_block_duration(&[2, 3, 4], 720.0),
@@ -3928,7 +3894,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("system/hydros.json")
                     && e.message().contains("filling schedule is insufficient")
             })
@@ -3941,8 +3907,8 @@ mod tests {
         );
         let msg = &relevant[0].message();
         assert!(
-            msg.contains("Hydro 7"),
-            "message should name Hydro 7, got: {msg}"
+            msg.contains(r#"Hydro "FURNAS" (id=7)"#),
+            "message should name hydro 7, got: {msg}"
         );
         assert!(
             msg.contains("5.184"),
@@ -4143,7 +4109,8 @@ mod tests {
         let capacity = zeta * rate + zeta * rate;
         // A relative gap an order of magnitude above the tolerance.
         let min_storage_hm3 = capacity + capacity.abs().max(1.0) * 1e-8;
-        let hydro = make_filling_hydro(7, min_storage_hm3, 2, 4, rate);
+        let mut hydro = make_filling_hydro(7, min_storage_hm3, 2, 4, rate);
+        hydro.name = "FURNAS".to_string();
         let data = make_data_5b(
             vec![hydro],
             make_stages_with_block_duration(&[2, 3, 4], 720.0),
@@ -4154,6 +4121,10 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=7): filling schedule is insufficient to reach the dead volume before stage 4; cumulative minimum-rate capacity over stages [2, 4) is 155.52 hm3 but 155.5200015552 hm3 (min_storage 155.5200015552 - seed 0) is required"#,
+        );
 
         let relevant: Vec<_> = ctx
             .errors()
@@ -5130,7 +5101,7 @@ mod tests {
     /// scheme still emits the `SEMANTIC_INFLOW_STD_ZERO` warning.
     #[test]
     fn inflow_std_zero_warning_fires_for_generated_inflow_scheme() {
-        let data = make_data_5b(
+        let mut data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             make_stages_5b(vec![0]),
             vec![make_bus_with_deficit(1, 10.0)],
@@ -5143,14 +5114,19 @@ mod tests {
             vec![],
             None,
         );
+        data.hydros[0].name = "FURNAS".to_string();
         let ctx = run(&data);
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality
+                .any(|w| w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("deterministic inflow")),
             "SEMANTIC_INFLOW_STD_ZERO must still fire for a generated class: {:?}",
             ctx.warnings()
+        );
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1) stage 0: std_m3s is 0.0, indicating deterministic inflow (no stochastic component); verify this is intentional"#,
         );
     }
 
@@ -5198,35 +5174,27 @@ mod tests {
     fn scenarios_display_matches_the_pre_migration_text() {
         use super::ScenariosDiagnostic as D;
 
+        let hydro = EntityLabel::hydro("FURNAS", EntityId(3));
         let table: Vec<(D, &str, &str)> = vec![
             (
                 D::DeficitNotAboveGenerationViolation {
                     max_deficit_cost: 100.5,
                     generation_violation_cost: 150.25,
                     hydro_count: 2,
-                    worst_hydro_id: 3,
+                    worst_hydro: hydro.clone(),
                 },
                 "semantic.5b.8",
-                "Penalty ordering violation: max(deficit_segment_costs) (100.5) should be > generation_violation_below_cost (150.25) (both $/MWh) -- 2 hydro(s) affected, worst case: Hydro 3",
+                "Penalty ordering violation: max(deficit_segment_costs) (100.5) should be > generation_violation_below_cost (150.25) (both $/MWh) -- 2 hydro(s) affected, worst case: Hydro \"FURNAS\" (id=3)",
             ),
             (
                 D::FlowViolationNotAboveResource {
                     min_flow_violation_cost: 0.5,
                     max_resource_cost: 1.0,
                     hydro_count: 2,
-                    worst_hydro_id: 3,
+                    worst_hydro: hydro.clone(),
                 },
                 "semantic.5b.9",
-                "Penalty ordering violation: min(flow_violation_costs) (0.5) should be > max(resource_costs) (1) (both $/(m³/s·h)) -- 2 hydro(s) affected, worst case: Hydro 3",
-            ),
-            (
-                D::SpillageCostNotPositive {
-                    spillage_cost: 0.0,
-                    hydro_count: 2,
-                    worst_hydro_id: 3,
-                },
-                "semantic.5b.10",
-                "Penalty ordering violation: spillage_cost (0) should be > 0 (a free spill leaves the LP degenerate) -- 2 hydro(s) affected, worst case: Hydro 3",
+                "Penalty ordering violation: min(flow_violation_costs) (0.5) should be > max(resource_costs) (1) (both $/(m³/s·h)) -- 2 hydro(s) affected, worst case: Hydro \"FURNAS\" (id=3)",
             ),
             (
                 D::FphaPriceNotAboveDeficitPlusGeneration {
@@ -5235,15 +5203,15 @@ mod tests {
                     generation_violation_cost: 2000.0,
                     pair_count: 6,
                     hydro_count: 2,
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     stage_id: 1,
                 },
                 "semantic.5b.54",
-                "FPHA price ordering violation: fpha_violation_cost (5000) should be > max(deficit_segment_costs) (4000) + generation_violation_below_cost (2000) (all $/MWh) -- 6 (hydro, stage) pair(s) at FPHA stages, 2 hydro(s) affected, smallest margin: Hydro 3 at stage 1",
+                "FPHA price ordering violation: fpha_violation_cost (5000) should be > max(deficit_segment_costs) (4000) + generation_violation_below_cost (2000) (all $/MWh) -- 6 (hydro, stage) pair(s) at FPHA stages, 2 hydro(s) affected, smallest margin: Hydro \"FURNAS\" (id=3) at stage 1",
             ),
             (
                 D::FphaPlaneNegativeAtZeroTurbining {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     pair_count: 4,
                     stage_ids: vec![0, 1, 2, 5],
                     power_mw: -12.5,
@@ -5252,11 +5220,11 @@ mod tests {
                     storage_hm3: 100.0,
                 },
                 "semantic.5b.55",
-                "FPHA plane below zero at zero turbining: Hydro 3 -- 4 (stage, plane) pair(s) at stages 0-2, 5 fall below 0 MW with no turbined flow and no spillage; the lowest reads -12.5 MW (stage 1, plane 2, storage 100 hm³), so the hydro turbines water at 0 MW, or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW",
+                "FPHA plane below zero at zero turbining: Hydro \"FURNAS\" (id=3) -- 4 (stage, plane) pair(s) at stages 0-2, 5 fall below 0 MW with no turbined flow and no spillage; the lowest reads -12.5 MW (stage 1, plane 2, storage 100 hm³), so the hydro turbines water at 0 MW, or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW",
             ),
             (
                 D::FphaPlaneNegativeAtZeroTurbining {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     pair_count: 1,
                     stage_ids: vec![7],
                     power_mw: -0.5,
@@ -5265,55 +5233,57 @@ mod tests {
                     storage_hm3: 12.25,
                 },
                 "semantic.5b.55",
-                "FPHA plane below zero at zero turbining: Hydro 3 -- 1 (stage, plane) pair(s) at stages 7 fall below 0 MW with no turbined flow and no spillage; the lowest reads -0.5 MW (stage 7, plane 0, storage 12.25 hm³), so the hydro turbines water at 0 MW, or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW",
+                "FPHA plane below zero at zero turbining: Hydro \"FURNAS\" (id=3) -- 1 (stage, plane) pair(s) at stages 7 fall below 0 MW with no turbined flow and no spillage; the lowest reads -0.5 MW (stage 7, plane 0, storage 12.25 hm³), so the hydro turbines water at 0 MW, or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW",
             ),
             (
                 D::InflowStdZero {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     stage_id: 1,
                 },
                 "semantic.5b.12",
-                "Hydro 3 stage 1: std_m3s is 0.0, indicating deterministic inflow (no stochastic component); verify this is intentional",
+                "Hydro \"FURNAS\" (id=3) stage 1: std_m3s is 0.0, indicating deterministic inflow (no stochastic component); verify this is intentional",
             ),
             (
                 D::ArCoefficientSeasonUnresolved {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     stage_ids: vec![1, 2],
                 },
                 "semantic.5b.35.1",
-                "Hydro 3: PAR stationarity gate cannot resolve a season for stage(s) [1, 2] with order-bearing AR coefficients (no season_definitions and no per-stage season_id); add season_definitions to stages.json or a season_id on the affected stage(s)",
+                "Hydro \"FURNAS\" (id=3): PAR stationarity gate cannot resolve a season for stage(s) [1, 2] with order-bearing AR coefficients (no season_definitions and no per-stage season_id); add season_definitions to stages.json or a season_id on the affected stage(s)",
             ),
             (
-                D::ArCoefficientClosureSingular { hydro_id: 3 },
+                D::ArCoefficientClosureSingular {
+                    hydro: hydro.clone(),
+                },
                 "semantic.5b.35.2",
-                "Hydro 3: PAR stationarity gate found the periodic-ACF closure singular for the AR coefficients in inflow_ar_coefficients.parquet",
+                "Hydro \"FURNAS\" (id=3): PAR stationarity gate found the periodic-ACF closure singular for the AR coefficients in inflow_ar_coefficients.parquet",
             ),
             (
                 D::ArCoefficientAutocorrelationOutOfRange {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     season: 2,
                     lag: 1,
                     rho: 1.5,
                 },
                 "semantic.5b.35.2",
-                "Hydro 3 season 2: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag 1) = 1.5 is outside [-1, 1]",
+                "Hydro \"FURNAS\" (id=3) season 2: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag 1) = 1.5 is outside [-1, 1]",
             ),
             (
                 D::ArCoefficientResidualVarianceNotPositive {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     season: 2,
                     r_squared: -0.25,
                 },
                 "semantic.5b.35.2",
-                "Hydro 3 season 2: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied residual variance r² = -0.25 is at or below the numerical floor",
+                "Hydro \"FURNAS\" (id=3) season 2: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied residual variance r² = -0.25 is at or below the numerical floor",
             ),
             (
                 D::ArCoefficientMonodromyNotStable {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     spectral_radius: 1.25,
                 },
                 "semantic.5b.35.2",
-                "Hydro 3: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- periodic monodromy spectral radius = 1.25 is at or above 1",
+                "Hydro \"FURNAS\" (id=3): PAR stationarity gate rejected inflow_ar_coefficients.parquet -- periodic monodromy spectral radius = 1.25 is at or above 1",
             ),
             (
                 D::ExternalSchemeWithoutData {
@@ -5396,19 +5366,21 @@ mod tests {
                 "season_definitions is required in stages.json when estimating from inflow_history.parquet; add a season_definitions section to stages.json",
             ),
             (
-                D::EstimationHydroWithoutHistory { hydro_id: 3 },
+                D::EstimationHydroWithoutHistory {
+                    hydro: hydro.clone(),
+                },
                 "semantic.5b.21",
-                "hydro 3 has no observations in inflow_history.parquet but estimation is required; add historical inflow data for this hydro",
+                "Hydro \"FURNAS\" (id=3) has no observations in inflow_history.parquet but estimation is required; add historical inflow data for this hydro",
             ),
             (
                 D::EstimationFewObservations {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     season_id: 5,
                     observation_count: 2,
                     min_observations: 5,
                 },
                 "semantic.5b.20",
-                "hydro 3 season 5 has 2 observations (minimum recommended: 5); estimation accuracy may be insufficient with so few observations",
+                "Hydro \"FURNAS\" (id=3) season 5 has 2 observations (minimum recommended: 5); estimation accuracy may be insufficient with so few observations",
             ),
             (
                 D::EstimationHistoryYearsOutsideHistory {
@@ -5422,7 +5394,7 @@ mod tests {
             ),
             (
                 D::FillingScheduleShortOfDeadVolume {
-                    hydro_id: 3,
+                    hydro: hydro.clone(),
                     entry_stage_id: 4,
                     start_stage_id: 1,
                     capacity_hm3: 20.5,
@@ -5431,7 +5403,7 @@ mod tests {
                     seed_hm3: 20.0,
                 },
                 "semantic.5b.33",
-                "Hydro 3: filling schedule is insufficient to reach the dead volume before stage 4; cumulative minimum-rate capacity over stages [1, 4) is 20.5 hm3 but 80 hm3 (min_storage 100 - seed 20) is required",
+                "Hydro \"FURNAS\" (id=3): filling schedule is insufficient to reach the dead volume before stage 4; cumulative minimum-rate capacity over stages [1, 4) is 20.5 hm3 but 80 hm3 (min_storage 100 - seed 20) is required",
             ),
         ];
 
@@ -5443,6 +5415,52 @@ mod tests {
             assert!(
                 table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
                 "sample {name} has no row in the oracle table"
+            );
+        }
+    }
+
+    #[test]
+    fn par_rejection_cites_the_plant_by_name_and_id() {
+        use novomodelo_stochastic::par::ClosureRejection;
+
+        let label = EntityLabel::hydro("D'OESTE", EntityId(6));
+        for (rejection, expected) in [
+            (
+                ClosureRejection::SingularClosure,
+                "Hydro \"D'OESTE\" (id=6): PAR stationarity gate found the periodic-ACF closure \
+                 singular for the AR coefficients in inflow_ar_coefficients.parquet",
+            ),
+            (
+                ClosureRejection::AutocorrelationOutOfRange {
+                    season: 3,
+                    lag: 2,
+                    rho: 1.5,
+                },
+                "Hydro \"D'OESTE\" (id=6) season 3: PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag 2) = 1.5 is \
+                 outside [-1, 1]",
+            ),
+            (
+                ClosureRejection::NonPositiveResidualVariance {
+                    season: 3,
+                    r_squared: -0.25,
+                },
+                "Hydro \"D'OESTE\" (id=6) season 3: PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- implied residual variance r² = -0.25 is at or \
+                 below the numerical floor",
+            ),
+            (
+                ClosureRejection::NonStationaryMonodromy {
+                    spectral_radius: 1.25,
+                },
+                "Hydro \"D'OESTE\" (id=6): PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- periodic monodromy spectral radius = 1.25 is at \
+                 or above 1",
+            ),
+        ] {
+            assert_eq!(
+                super::par_rejection_diagnostic(label.clone(), &rejection).to_string(),
+                expected
             );
         }
     }

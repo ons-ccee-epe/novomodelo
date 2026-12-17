@@ -48,6 +48,11 @@ pub enum ScenariosReason {
         /// The array the entry sits in.
         array: &'static str,
     },
+    /// A block factor that is NaN, infinite, negative or `-0.0`.
+    BlockFactorInvalid {
+        /// The declared factor.
+        value: f64,
+    },
     /// A second annual-component row for the same hydro and stage.
     DuplicateAnnualRow {
         /// The hydro id.
@@ -141,6 +146,9 @@ impl fmt::Display for ScenariosReason {
                 f,
                 "duplicate ({entity_key}={entity_id}, stage_id={stage_id}) in {array}"
             ),
+            Self::BlockFactorInvalid { value } => {
+                write!(f, "factor must be finite, >= 0.0 and not -0.0, got {value}")
+            }
             Self::DuplicateAnnualRow { hydro_id, stage_id } => {
                 write!(
                     f,
@@ -218,6 +226,10 @@ impl ScenariosReason {
                 },
             ),
             (
+                "BlockFactorInvalid",
+                Self::BlockFactorInvalid { value: -0.0 },
+            ),
+            (
                 "DuplicateAnnualRow",
                 Self::DuplicateAnnualRow {
                     hydro_id: 1,
@@ -285,10 +297,10 @@ impl ScenariosReason {
 #[cfg(test)]
 mod tests {
     use super::ScenariosReason::{
-        AnnualStdNotPositive, DuplicateAnnualRow, DuplicateFactorEntry, EntityCountMismatch,
-        InvalidDate32, LagBelowOne, MeanOutOfUnitRange, MissingOpeningIndices, NullInNonNullColumn,
-        OpeningCountMismatch, OpeningCountOverflow, OrphanedRows, StageCountMismatch,
-        ValueNotFiniteStrict, WindowedColumnsRequired,
+        AnnualStdNotPositive, BlockFactorInvalid, DuplicateAnnualRow, DuplicateFactorEntry,
+        EntityCountMismatch, InvalidDate32, LagBelowOne, MeanOutOfUnitRange, MissingOpeningIndices,
+        NullInNonNullColumn, OpeningCountMismatch, OpeningCountOverflow, OrphanedRows,
+        StageCountMismatch, ValueNotFiniteStrict, WindowedColumnsRequired,
     };
     use super::{OrphanKind, ScenariosReason};
 
@@ -311,7 +323,7 @@ mod tests {
 
     #[test]
     fn series_display_matches_the_pre_migration_text() {
-        let table: [(ScenariosReason, &str); 4] = [
+        let table: [(ScenariosReason, &str); 5] = [
             (
                 WindowedColumnsRequired,
                 "scenarios/inflow_history.parquet must carry windowed \"start_date\"/\"end_date\" \
@@ -338,6 +350,10 @@ mod tests {
                     array: "non_controllable_factors",
                 },
                 "duplicate (ncs_id=0, stage_id=0) in non_controllable_factors",
+            ),
+            (
+                BlockFactorInvalid { value: -0.0 },
+                "factor must be finite, >= 0.0 and not -0.0, got -0",
             ),
         ];
         for (reason, expected) in table {

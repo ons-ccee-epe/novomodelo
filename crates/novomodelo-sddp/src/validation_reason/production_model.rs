@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use novomodelo_core::EntityLabel;
 use novomodelo_io::LoadError;
 
 use crate::fpha_fitting::FphaFittingError;
@@ -12,53 +13,41 @@ pub enum ProductionModelReason {
     /// A `source: "computed"` hydro whose stage range or season leaves a study stage without an FPHA
     /// configuration.
     ComputedStageUncovered {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The uncovered study stage.
         stage: i32,
     },
     /// A `source: "computed"` hydro that lacks an input the fitting needs.
     ComputedPrerequisiteMissing {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The first missing input.
         missing: ComputedPrerequisite,
     },
     /// A hydro with `generation_model: "fpha"` that has no `hydro_production_models.json` entry.
     FphaWithoutConfigEntry {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
     },
     /// A precomputed-FPHA hydro with no hyperplane rows for a stage and no all-stage rows.
     NoHyperplaneRowsForStage {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The stage without rows.
         stage: i32,
     },
     /// A hydro and stage whose hyperplanes all have `gamma_q <= 0`.
     NoPositiveTurbinedCoefficient {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The stage whose planes are all flat in turbined flow.
         stage: i32,
     },
     /// A hyperplane row with `gamma_q < 0`.
     TurbinedCoefficientNegative {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The offending plane.
         plane: i32,
         /// The stage the row serves.
@@ -68,10 +57,8 @@ pub enum ProductionModelReason {
     },
     /// A hyperplane row whose `kappa` is outside `(0, 1]`.
     CorrectionFactorOutOfRange {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The offending plane.
         plane: i32,
         /// The stage the row serves.
@@ -86,10 +73,8 @@ pub enum ProductionModelReason {
     /// A hydro whose downstream plant's forebay table failed to build, so its downstream level
     /// cannot be read.
     DownstreamForebayUnreadable {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The error the downstream plant's forebay table raised.
         source: FphaFittingError,
     },
@@ -98,86 +83,57 @@ pub enum ProductionModelReason {
 impl fmt::Display for ProductionModelReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ComputedStageUncovered {
-                hydro_name,
-                hydro_id,
-                stage,
-            } => write!(
+            Self::ComputedStageUncovered { hydro, stage } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) has source: \"computed\" but no \
-                 FphaColumnLayout covers stage {stage} in hydro_production_models.json"
+                "{hydro} has source: \"computed\" but no FphaColumnLayout covers stage {stage} \
+                 in hydro_production_models.json"
             ),
-            Self::ComputedPrerequisiteMissing {
-                hydro_name,
-                hydro_id,
-                missing,
-            } => write!(
+            Self::ComputedPrerequisiteMissing { hydro, missing } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) has source: \"computed\" but is missing \
-                 {missing}. Computed FPHA fitting requires tailrace, hydraulic_losses, \
-                 efficiency, and geometry data."
+                "{hydro} has source: \"computed\" but is missing {missing}. Computed FPHA \
+                 fitting requires tailrace, hydraulic_losses, efficiency, and geometry data."
             ),
-            Self::FphaWithoutConfigEntry {
-                hydro_name,
-                hydro_id,
-            } => write!(
+            Self::FphaWithoutConfigEntry { hydro } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) has generation_model: \"fpha\" in \
-                 hydros.json but no entry in hydro_production_models.json. Add an entry with \
-                 source: \"precomputed\" to specify the hyperplane source."
+                "{hydro} has generation_model: \"fpha\" in hydros.json but no entry in \
+                 hydro_production_models.json. Add an entry with source: \"precomputed\" to \
+                 specify the hyperplane source."
             ),
-            Self::NoHyperplaneRowsForStage {
-                hydro_name,
-                hydro_id,
-                stage,
-            } => write!(
+            Self::NoHyperplaneRowsForStage { hydro, stage } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) is configured as FPHA but has no hyperplane \
-                 rows in fpha_hyperplanes.parquet for stage {stage} (and no global all-stage \
-                 rows)."
+                "{hydro} is configured as FPHA but has no hyperplane rows in \
+                 fpha_hyperplanes.parquet for stage {stage} (and no global all-stage rows)."
             ),
-            Self::NoPositiveTurbinedCoefficient {
-                hydro_name,
-                hydro_id,
-                stage,
-            } => write!(
+            Self::NoPositiveTurbinedCoefficient { hydro, stage } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) stage {stage}: no hyperplane has gamma_q > \
-                 0, so generation would not depend on turbined flow"
+                "{hydro} stage {stage}: no hyperplane has gamma_q > 0, so generation would not \
+                 depend on turbined flow"
             ),
             Self::TurbinedCoefficientNegative {
-                hydro_name,
-                hydro_id,
+                hydro,
                 plane,
                 stage,
                 gamma_q,
             } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) plane {plane} stage {stage}: gamma_q must \
-                 be >= 0 (more turbined flow must not decrease generation), got gamma_q = \
-                 {gamma_q}"
+                "{hydro} plane {plane} stage {stage}: gamma_q must be >= 0 (more turbined flow \
+                 must not decrease generation), got gamma_q = {gamma_q}"
             ),
             Self::CorrectionFactorOutOfRange {
-                hydro_name,
-                hydro_id,
+                hydro,
                 plane,
                 stage,
                 kappa,
             } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) plane {plane} stage {stage}: kappa must be \
-                 in (0, 1] (correction factor range), got kappa = {kappa}"
+                "{hydro} plane {plane} stage {stage}: kappa must be in (0, 1] (correction \
+                 factor range), got kappa = {kappa}"
             ),
             Self::ProductivityOverride(source) => fmt::Display::fmt(source, f),
             Self::FphaFitting(source) => fmt::Display::fmt(source, f),
-            Self::DownstreamForebayUnreadable {
-                hydro_name,
-                hydro_id,
-                source,
-            } => write!(
-                f,
-                "hydro {hydro_name} (id={hydro_id}) cannot read its downstream forebay: {source}"
-            ),
+            Self::DownstreamForebayUnreadable { hydro, source } => {
+                write!(f, "{hydro} cannot read its downstream forebay: {source}")
+            }
         }
     }
 }
@@ -222,55 +178,48 @@ impl ProductionModelReason {
     pub fn samples() -> Vec<(&'static str, Self)> {
         use std::path::PathBuf;
 
+        use novomodelo_core::EntityId;
         use novomodelo_io::SchemaReason;
         use novomodelo_io::schema_reason::production::ProductionReason;
 
-        let hydro_name = || "Furnas".to_owned();
+        let hydro = || EntityLabel::hydro("Furnas", EntityId(3));
         vec![
             (
                 "ComputedStageUncovered",
                 Self::ComputedStageUncovered {
-                    hydro_name: hydro_name(),
-                    hydro_id: 3,
+                    hydro: hydro(),
                     stage: 5,
                 },
             ),
             (
                 "ComputedPrerequisiteMissing",
                 Self::ComputedPrerequisiteMissing {
-                    hydro_name: hydro_name(),
-                    hydro_id: 3,
+                    hydro: hydro(),
                     missing: ComputedPrerequisite::GeometryData,
                 },
             ),
             (
                 "FphaWithoutConfigEntry",
-                Self::FphaWithoutConfigEntry {
-                    hydro_name: hydro_name(),
-                    hydro_id: 3,
-                },
+                Self::FphaWithoutConfigEntry { hydro: hydro() },
             ),
             (
                 "NoHyperplaneRowsForStage",
                 Self::NoHyperplaneRowsForStage {
-                    hydro_name: hydro_name(),
-                    hydro_id: 3,
+                    hydro: hydro(),
                     stage: 5,
                 },
             ),
             (
                 "NoPositiveTurbinedCoefficient",
                 Self::NoPositiveTurbinedCoefficient {
-                    hydro_name: hydro_name(),
-                    hydro_id: 3,
+                    hydro: hydro(),
                     stage: 5,
                 },
             ),
             (
                 "TurbinedCoefficientNegative",
                 Self::TurbinedCoefficientNegative {
-                    hydro_name: hydro_name(),
-                    hydro_id: 3,
+                    hydro: hydro(),
                     plane: 2,
                     stage: 5,
                     gamma_q: -0.25,
@@ -279,8 +228,7 @@ impl ProductionModelReason {
             (
                 "CorrectionFactorOutOfRange",
                 Self::CorrectionFactorOutOfRange {
-                    hydro_name: hydro_name(),
-                    hydro_id: 3,
+                    hydro: hydro(),
                     plane: 2,
                     stage: 5,
                     kappa: 1.5,
@@ -362,8 +310,7 @@ impl ProductionModelReason {
                         (
                             forebay_name,
                             Self::DownstreamForebayUnreadable {
-                                hydro_name: hydro_name(),
-                                hydro_id: 3,
+                                hydro: hydro(),
                                 source,
                             },
                         ),
@@ -385,39 +332,39 @@ mod tests {
         let expected: [(&str, &str); 34] = [
             (
                 "ComputedStageUncovered",
-                "hydro Furnas (id=3) has source: \"computed\" but no FphaColumnLayout \
+                "Hydro \"Furnas\" (id=3) has source: \"computed\" but no FphaColumnLayout \
                  covers stage 5 in hydro_production_models.json",
             ),
             (
                 "ComputedPrerequisiteMissing",
-                "hydro Furnas (id=3) has source: \"computed\" but is missing geometry data. \
+                "Hydro \"Furnas\" (id=3) has source: \"computed\" but is missing geometry data. \
                  Computed FPHA fitting requires tailrace, hydraulic_losses, \
                  efficiency, and geometry data.",
             ),
             (
                 "FphaWithoutConfigEntry",
-                "hydro Furnas (id=3) has generation_model: \"fpha\" in hydros.json \
+                "Hydro \"Furnas\" (id=3) has generation_model: \"fpha\" in hydros.json \
                  but no entry in hydro_production_models.json. \
                  Add an entry with source: \"precomputed\" to specify the hyperplane source.",
             ),
             (
                 "NoHyperplaneRowsForStage",
-                "hydro Furnas (id=3) is configured as FPHA but has no hyperplane rows \
+                "Hydro \"Furnas\" (id=3) is configured as FPHA but has no hyperplane rows \
                  in fpha_hyperplanes.parquet for stage 5 (and no global all-stage rows).",
             ),
             (
                 "NoPositiveTurbinedCoefficient",
-                "hydro Furnas (id=3) stage 5: no hyperplane has gamma_q > 0, so generation \
+                "Hydro \"Furnas\" (id=3) stage 5: no hyperplane has gamma_q > 0, so generation \
                  would not depend on turbined flow",
             ),
             (
                 "TurbinedCoefficientNegative",
-                "hydro Furnas (id=3) plane 2 stage 5: gamma_q must be >= 0 (more turbined flow \
+                "Hydro \"Furnas\" (id=3) plane 2 stage 5: gamma_q must be >= 0 (more turbined flow \
                  must not decrease generation), got gamma_q = -0.25",
             ),
             (
                 "CorrectionFactorOutOfRange",
-                "hydro Furnas (id=3) plane 2 stage 5: kappa must be in (0, 1] (correction \
+                "Hydro \"Furnas\" (id=3) plane 2 stage 5: kappa must be in (0, 1] (correction \
                  factor range), got kappa = 1.5",
             ),
             (
@@ -428,140 +375,140 @@ mod tests {
             ),
             (
                 "FphaFitting::InsufficientPoints",
-                "hydro 'Furnas': VHA curve has 0 point(s); at least 1 is required (a single \
+                "Hydro \"Furnas\" (id=6): VHA curve has 0 point(s); at least 1 is required (a single \
                  point defines a constant forebay)",
             ),
             (
                 "DownstreamForebayUnreadable::InsufficientPoints",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': VHA \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): VHA \
                  curve has 0 point(s); at least 1 is required (a single point defines a constant \
                  forebay)",
             ),
             (
                 "FphaFitting::NonMonotonicVolume",
-                "hydro 'Furnas': volume is not strictly increasing at index 2: v[2]=90 is not \
+                "Hydro \"Furnas\" (id=6): volume is not strictly increasing at index 2: v[2]=90 is not \
                  greater than v[1]=100",
             ),
             (
                 "DownstreamForebayUnreadable::NonMonotonicVolume",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': volume \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): volume \
                  is not strictly increasing at index 2: v[2]=90 is not greater than v[1]=100",
             ),
             (
                 "FphaFitting::NonMonotonicHeight",
-                "hydro 'Furnas': height decreases at index 2: h[2]=399 < h[1]=400",
+                "Hydro \"Furnas\" (id=6): height decreases at index 2: h[2]=399 < h[1]=400",
             ),
             (
                 "DownstreamForebayUnreadable::NonMonotonicHeight",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': height \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): height \
                  decreases at index 2: h[2]=399 < h[1]=400",
             ),
             (
                 "FphaFitting::EmptyFittingWindow",
-                "hydro 'Furnas': fitting window is empty after resolution: v_min=100 >= \
+                "Hydro \"Furnas\" (id=6): fitting window is empty after resolution: v_min=100 >= \
                  v_max=50",
             ),
             (
                 "DownstreamForebayUnreadable::EmptyFittingWindow",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': fitting \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): fitting \
                  window is empty after resolution: v_min=100 >= v_max=50",
             ),
             (
                 "FphaFitting::UncoveredFittingWindow",
-                "hydro 'Furnas': the fitting window [0, 200] hm³ is not covered by the \
+                "Hydro \"Furnas\" (id=6): the fitting window [0, 200] hm³ is not covered by the \
                  hydro_geometry.parquet volume range [10, 150] hm³; extend the geometry to \
                  cover it",
             ),
             (
                 "DownstreamForebayUnreadable::UncoveredFittingWindow",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': the \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): the \
                  fitting window [0, 200] hm³ is not covered by the hydro_geometry.parquet volume \
                  range [10, 150] hm³; extend the geometry to cover it",
             ),
             (
                 "FphaFitting::InsufficientDiscretization",
-                "hydro 'Furnas': discretization count for 'volume' is 1, which is below the \
+                "Hydro \"Furnas\" (id=6): discretization count for 'volume' is 1, which is below the \
                  minimum required",
             ),
             (
                 "DownstreamForebayUnreadable::InsufficientDiscretization",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
                  discretization count for 'volume' is 1, which is below the minimum required",
             ),
             (
                 "FphaFitting::NonPositiveAlpha",
-                "hydro 'Furnas': least-squares alpha_FPHA -0.5 is not strictly positive; \
+                "Hydro \"Furnas\" (id=6): least-squares alpha_FPHA -0.5 is not strictly positive; \
                  alpha_FPHA must be > 0",
             ),
             (
                 "DownstreamForebayUnreadable::NonPositiveAlpha",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
                  least-squares alpha_FPHA -0.5 is not strictly positive; alpha_FPHA must be > 0",
             ),
             (
                 "FphaFitting::NoHyperplanesProduced",
-                "hydro 'Furnas': fitting pipeline produced zero valid hyperplanes; check that \
+                "Hydro \"Furnas\" (id=6): fitting pipeline produced zero valid hyperplanes; check that \
                  net head is positive over the fitting grid",
             ),
             (
                 "DownstreamForebayUnreadable::NoHyperplanesProduced",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': fitting \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): fitting \
                  pipeline produced zero valid hyperplanes; check that net head is positive over \
                  the fitting grid",
             ),
             (
                 "FphaFitting::DegenerateProductionCloud",
-                "hydro 'Furnas': production cloud is degenerate (collinear or coplanar); a 3-D \
+                "Hydro \"Furnas\" (id=6): production cloud is degenerate (collinear or coplanar); a 3-D \
                  convex hull needs at least 4 affinely-independent points",
             ),
             (
                 "DownstreamForebayUnreadable::DegenerateProductionCloud",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
                  production cloud is degenerate (collinear or coplanar); a 3-D convex hull needs \
                  at least 4 affinely-independent points",
             ),
             (
                 "FphaFitting::InvalidCoefficient",
-                "hydro 'Furnas': hyperplane 2 has an invalid coefficient: \
+                "Hydro \"Furnas\" (id=6): hyperplane 2 has an invalid coefficient: \
                  gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)",
             ),
             (
                 "DownstreamForebayUnreadable::InvalidCoefficient",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
                  hyperplane 2 has an invalid coefficient: gamma_v=-1.000000e-2 must be >= 0 \
                  (more storage should increase production)",
             ),
             (
                 "FphaFitting::TailraceGap",
-                "hydro 'Furnas': tailrace segments leave a gap or overlap at the boundary: \
+                "Hydro \"Furnas\" (id=6): tailrace segments leave a gap or overlap at the boundary: \
                  previous outflow_max=1000 does not meet next outflow_min=1200",
             ),
             (
                 "DownstreamForebayUnreadable::TailraceGap",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
                  tailrace segments leave a gap or overlap at the boundary: previous \
                  outflow_max=1000 does not meet next outflow_min=1200",
             ),
             (
                 "FphaFitting::TailraceDiscontinuity",
-                "hydro 'Furnas': tailrace segments are discontinuous at q=800: left \
+                "Hydro \"Furnas\" (id=6): tailrace segments are discontinuous at q=800: left \
                  tailrace_level=100 != right tailrace_level=101.5",
             ),
             (
                 "DownstreamForebayUnreadable::TailraceDiscontinuity",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
                  tailrace segments are discontinuous at q=800: left tailrace_level=100 != right \
                  tailrace_level=101.5",
             ),
             (
                 "FphaFitting::TailraceFamilyKeyMissing",
-                "hydro 'Furnas': tailrace table has 2 families but at least one carries no \
+                "Hydro \"Furnas\" (id=6): tailrace table has 2 families but at least one carries no \
                  downstream reference level (downstream_reference_level_m); a keyless family is \
                  only valid for a single-family plant",
             ),
             (
                 "DownstreamForebayUnreadable::TailraceFamilyKeyMissing",
-                "hydro Furnas (id=3) cannot read its downstream forebay: hydro 'Furnas': \
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
                  tailrace table has 2 families but at least one carries no downstream reference \
                  level (downstream_reference_level_m); a keyless family is only valid for a \
                  single-family plant",

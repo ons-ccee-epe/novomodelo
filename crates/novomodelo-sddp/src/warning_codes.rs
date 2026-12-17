@@ -49,6 +49,7 @@ pub const WARNING_CODES: &[(&str, &[&str])] = &[
         "sddp.production.fpha_fit_deviation",
         &[
             "hydro_name",
+            "hydro_id",
             "stage_id",
             "deviation_percent",
             "mean_abs_mw",

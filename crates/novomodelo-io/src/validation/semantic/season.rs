@@ -12,7 +12,7 @@ use super::super::{
 use crate::scenarios::estimation::estimation_samples;
 
 use novomodelo_core::temporal::{SUB_PERIOD_TOLERANCE_DAYS, SeasonCycles};
-use novomodelo_core::{SeasonDefinition, SeasonMap, Stage};
+use novomodelo_core::{EntityId, EntityLabel, SeasonDefinition, SeasonMap, Stage, hydro_label};
 use novomodelo_stochastic::season_cast::{observation_occurrence_year, season_period_window};
 
 // ── SeasonDiagnostic ──────────────────────────────────────────────────────────
@@ -45,8 +45,8 @@ pub enum SeasonDiagnostic {
     },
     /// A hydro has several observations in one season of one year.
     HistoryFinerThanSeason {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Number of observations.
         observation_count: usize,
         /// Season id.
@@ -56,8 +56,8 @@ pub enum SeasonDiagnostic {
     },
     /// A hydro has no observation in one season of an interior year.
     HistoryCoarserThanSeason {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Season id.
         season_id: usize,
         /// Occurrence year.
@@ -117,7 +117,7 @@ impl SeasonDiagnostic {
             (
                 "HistoryFinerThanSeason",
                 Self::HistoryFinerThanSeason {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                     observation_count: 2,
                     season_id: 5,
                     year: 2015,
@@ -126,7 +126,7 @@ impl SeasonDiagnostic {
             (
                 "HistoryCoarserThanSeason",
                 Self::HistoryCoarserThanSeason {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                     season_id: 5,
                     year: 2015,
                 },
@@ -196,23 +196,23 @@ impl fmt::Display for SeasonDiagnostic {
                 )
             }
             Self::HistoryFinerThanSeason {
-                hydro_id,
+                hydro,
                 observation_count,
                 season_id,
                 year,
             } => write!(
                 f,
-                "hydro {hydro_id} has {observation_count} observations for season {season_id} year {year} \
+                "{hydro} has {observation_count} observations for season {season_id} year {year} \
                  in inflow_history.parquet; these will be aggregated to season \
                  resolution during PAR estimation"
             ),
             Self::HistoryCoarserThanSeason {
-                hydro_id,
+                hydro,
                 season_id,
                 year,
             } => write!(
                 f,
-                "hydro {hydro_id} has no observations for season {season_id} year {year} \
+                "{hydro} has no observations for season {season_id} year {year} \
                  in inflow_history.parquet, suggesting coarser-than-season \
                  observation resolution; coarser-than-season observations \
                  cannot be disaggregated and are not supported"
@@ -443,14 +443,14 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
         .collect();
     finer_violations.sort_unstable();
     for (hid, sid, yr, count) in finer_violations {
+        let label = hydro_label(&data.hydros, EntityId(hid));
         ctx.record_at(
             "scenarios/inflow_history.parquet",
-            EntityLocator::Entity {
-                entity_type: "Hydro",
-                id: hid,
+            EntityLocator::Labelled {
+                label: label.clone(),
             },
             SeasonDiagnostic::HistoryFinerThanSeason {
-                hydro_id: hid,
+                hydro: label,
                 observation_count: count,
                 season_id: sid,
                 year: yr,
@@ -486,14 +486,14 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
     }
     coarser_violations.sort_unstable();
     for (hid, sid, yr) in coarser_violations {
+        let label = hydro_label(&data.hydros, EntityId(hid));
         ctx.record_at(
             "scenarios/inflow_history.parquet",
-            EntityLocator::Entity {
-                entity_type: "Hydro",
-                id: hid,
+            EntityLocator::Labelled {
+                label: label.clone(),
             },
             SeasonDiagnostic::HistoryCoarserThanSeason {
-                hydro_id: hid,
+                hydro: label,
                 season_id: sid,
                 year: yr,
             },
@@ -790,7 +790,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("stages.json")
                     && e.message().contains("season_definitions")
             })
@@ -825,7 +825,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("stage 5")
                     && e.message().contains("season_id 15")
             })
@@ -898,7 +898,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("season_definitions")
             })
             .collect();
@@ -1278,7 +1278,7 @@ mod tests {
         ctx.errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("incompatible durations")
             })
             .map(|e| e.message().clone())
@@ -1460,7 +1460,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("has no inflow observations")
             })
             .collect();
@@ -1563,7 +1563,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("has no inflow observations")
             })
             .collect();
@@ -1596,7 +1596,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("has no inflow observations")
             })
             .collect();
@@ -1630,7 +1630,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("not referenced by any stage")
             })
             .collect();
@@ -1703,7 +1703,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
+                w.kind() == ErrorKind::ModelQuality
                     && w.message().contains("not referenced by any stage")
             })
             .collect();
@@ -1737,7 +1737,7 @@ mod tests {
         let alignment_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
+            .filter(|e| e.kind() == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(
             alignment_errors.is_empty(),
@@ -1748,7 +1748,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::BusinessRuleViolation && w.message().contains("aggregated")
+                w.kind() == ErrorKind::BusinessRuleViolation && w.message().contains("aggregated")
             })
             .collect();
         assert!(
@@ -1797,7 +1797,8 @@ mod tests {
             };
             stage.end_date = chrono::NaiveDate::from_ymd_opt(end_year, end_month, 1).unwrap();
         }
-        let data = make_data_estimation(vec![make_hydro(1, None)], stages_2020, history);
+        let mut data = make_data_estimation(vec![make_hydro(1, None)], stages_2020, history);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let mut ctx = ValidationContext::new();
         check_observation_season_alignment(&data, &mut ctx);
@@ -1814,7 +1815,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::BusinessRuleViolation
+                w.kind() == ErrorKind::BusinessRuleViolation
                     && w.message().contains("will be aggregated")
             })
             .collect();
@@ -1825,7 +1826,7 @@ mod tests {
         );
         let msg = &finer_history_warnings[0].message();
         assert!(
-            msg.contains("hydro 1"),
+            msg.contains("Hydro \"FURNAS\" (id=1)"),
             "warning must mention hydro 1; got: {msg}"
         );
         assert!(
@@ -1842,7 +1843,7 @@ mod tests {
         );
         assert_eq!(
             finer_history_warnings[0].entity,
-            Some("Hydro 1".to_string()),
+            Some("Hydro \"FURNAS\" (id=1)".to_string()),
             "entity context must be 'Hydro 1'; got: {:?}",
             finer_history_warnings[0].entity
         );
@@ -1918,7 +1919,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("coarser-than-season")
             })
             .collect();
@@ -2075,7 +2076,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("coarser-than-season")
             })
             .collect();
@@ -2110,7 +2111,8 @@ mod tests {
             }
         }
 
-        let data = make_data_estimation(vec![make_hydro(1, None)], stages, history);
+        let mut data = make_data_estimation(vec![make_hydro(1, None)], stages, history);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let mut ctx = ValidationContext::new();
         check_observation_season_alignment(&data, &mut ctx);
@@ -2119,7 +2121,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.message().contains("coarser-than-season")
             })
             .collect();
@@ -2129,12 +2131,13 @@ mod tests {
         );
         // The error must specifically reference hydro 1, season 6, year 2005.
         let target = coarser_errors.iter().find(|e| {
-            e.message().contains("hydro 1")
+            e.message().contains("Hydro \"FURNAS\" (id=1)")
                 && e.message().contains("season 6")
                 && e.message().contains("year 2005")
         });
-        assert!(
-            target.is_some(),
+        assert_eq!(
+            target.and_then(|e| e.entity.as_deref()),
+            Some(r#"Hydro "FURNAS" (id=1)"#),
             "expected an error for hydro 1 season 6 year 2005; got: {coarser_errors:?}"
         );
     }
@@ -2220,22 +2223,22 @@ mod tests {
             ),
             (
                 D::HistoryFinerThanSeason {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                     observation_count: 2,
                     season_id: 5,
                     year: 2015,
                 },
                 "semantic.5b.31.1",
-                "hydro 3 has 2 observations for season 5 year 2015 in inflow_history.parquet; these will be aggregated to season resolution during PAR estimation",
+                "Hydro \"LAJES\" (id=3) has 2 observations for season 5 year 2015 in inflow_history.parquet; these will be aggregated to season resolution during PAR estimation",
             ),
             (
                 D::HistoryCoarserThanSeason {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("LAJES", EntityId(3)),
                     season_id: 5,
                     year: 2015,
                 },
                 "semantic.5b.31.2",
-                "hydro 3 has no observations for season 5 year 2015 in inflow_history.parquet, suggesting coarser-than-season observation resolution; coarser-than-season observations cannot be disaggregated and are not supported",
+                "Hydro \"LAJES\" (id=3) has no observations for season 5 year 2015 in inflow_history.parquet, suggesting coarser-than-season observation resolution; coarser-than-season observations cannot be disaggregated and are not supported",
             ),
             (
                 D::SeasonWithoutObservations {

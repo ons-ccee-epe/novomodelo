@@ -23,22 +23,24 @@ use novomodelo_solver::SolverInterface;
 use crate::{
     SddpError,
     context::{StageContext, TrainingContext},
+    cut::duals_extraction::{
+        ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
+    },
     cut_sync::OutcomeExchangeScratch,
     forward::EnumeratedForwardScratch,
     risk_measure::{BackwardOutcome, RiskMeasure},
-    solve::{StageOpeningSolver, partition},
-    stage_solve::{StageInputs, run_stage_solve},
-    training::stage_solve_prep::{
-        BracketSource, LoadedCutRows, NoiseTermSource, StageSolvePrep, StateSource,
+    solve::{
+        StageOpeningSolver, partition,
+        stage_solve_prep::{
+            BracketSource, LoadedCutRows, NoiseTermSource, StageSolvePrep, StateSource,
+        },
     },
+    stage_solve::{StageInputs, run_stage_solve},
     workspace::SolverWorkspace,
 };
 
 use super::{
     SuccessorChild, SuccessorOutcomes, SuccessorSpec,
-    duals_extraction::{
-        ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
-    },
     lp_setup::{
         OpeningNoise, child_cut_rows, load_backward_lp, pin_child_lp, resolve_opening_noise,
     },

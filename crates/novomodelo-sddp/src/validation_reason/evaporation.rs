@@ -2,15 +2,15 @@
 
 use std::fmt;
 
+use novomodelo_core::EntityLabel;
+
 /// An evaporation-model failure; `Display` is the English text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EvaporationReason {
     /// A linearized evaporation whose volume slope is not finite.
     SlopeNotFinite {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The stage whose coefficient is not finite.
         stage: i32,
         /// The computed volume slope.
@@ -18,10 +18,8 @@ pub enum EvaporationReason {
     },
     /// A linearized evaporation whose intercept is not finite.
     InterceptNotFinite {
-        /// The hydro's name.
-        hydro_name: String,
-        /// The hydro's id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The stage whose coefficient is not finite.
         stage: i32,
         /// The computed intercept.
@@ -33,26 +31,23 @@ impl fmt::Display for EvaporationReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SlopeNotFinite {
-                hydro_name,
-                hydro_id,
+                hydro,
                 stage,
                 volume_slope_m3s_per_hm3,
             } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) stage {stage}: computed \
-                 volume_slope_m3s_per_hm3 = {volume_slope_m3s_per_hm3} is not finite. Check \
-                 geometry data for degenerate area-volume curve points."
+                "{hydro} stage {stage}: computed volume_slope_m3s_per_hm3 = \
+                 {volume_slope_m3s_per_hm3} is not finite. Check geometry data for degenerate \
+                 area-volume curve points."
             ),
             Self::InterceptNotFinite {
-                hydro_name,
-                hydro_id,
+                hydro,
                 stage,
                 intercept_m3s,
             } => write!(
                 f,
-                "hydro {hydro_name} (id={hydro_id}) stage {stage}: computed intercept_m3s = \
-                 {intercept_m3s} is not finite. Check geometry data for degenerate area-volume \
-                 curve points."
+                "{hydro} stage {stage}: computed intercept_m3s = {intercept_m3s} is not finite. \
+                 Check geometry data for degenerate area-volume curve points."
             ),
         }
     }
@@ -63,12 +58,13 @@ impl EvaporationReason {
     /// One reason per variant, named by the variant.
     #[must_use]
     pub fn samples() -> Vec<(&'static str, Self)> {
+        use novomodelo_core::EntityId;
+
         vec![
             (
                 "SlopeNotFinite",
                 Self::SlopeNotFinite {
-                    hydro_name: "Furnas".to_owned(),
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("Furnas", EntityId(3)),
                     stage: 5,
                     volume_slope_m3s_per_hm3: f64::INFINITY,
                 },
@@ -76,8 +72,7 @@ impl EvaporationReason {
             (
                 "InterceptNotFinite",
                 Self::InterceptNotFinite {
-                    hydro_name: "Furnas".to_owned(),
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("Furnas", EntityId(3)),
                     stage: 5,
                     intercept_m3s: f64::NAN,
                 },
@@ -95,13 +90,13 @@ mod tests {
         let expected: [(&str, &str); 2] = [
             (
                 "SlopeNotFinite",
-                "hydro Furnas (id=3) stage 5: computed volume_slope_m3s_per_hm3 = \
+                "Hydro \"Furnas\" (id=3) stage 5: computed volume_slope_m3s_per_hm3 = \
                  inf is not finite. Check geometry data for \
                  degenerate area-volume curve points.",
             ),
             (
                 "InterceptNotFinite",
-                "hydro Furnas (id=3) stage 5: computed intercept_m3s = NaN is not \
+                "Hydro \"Furnas\" (id=3) stage 5: computed intercept_m3s = NaN is not \
                  finite. Check geometry data for degenerate area-volume curve points.",
             ),
         ];

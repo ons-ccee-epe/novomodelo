@@ -1,6 +1,6 @@
 # case: negative-storage
 Validation: 1 errors, 0 warnings in <CASE>
-error: [SchemaViolation] system/hydros.json: field hydros[0].reservoir.max_storage_hm3: max_storage_hm3 must be >= 0, got -5
+error: [SchemaViolation] system/hydros.json: field hydros[0].reservoir.max_storage_hm3: Hydro "UHE1" (id=0): max_storage_hm3 must be >= 0, got -5
 
 # case: unknown-enum-value
 Validation: 1 errors, 0 warnings in <CASE>

@@ -82,7 +82,7 @@ def changed_paths(ref: str) -> set[str]:
         return result.stdout.splitlines()
 
     scope = GOLDENS.relative_to(REPO).as_posix()
-    names = git("diff", "--name-only", ref, "--", scope)
+    names = git("diff", "--merge-base", "--name-only", ref, "--", scope)
     names += git("ls-files", "--others", "--exclude-standard", "--", scope)
     rels = set()
     for name in names:
@@ -126,7 +126,9 @@ def render_text(rel: str, rows: list[tuple[str, str]], width: int) -> str:
 def render_md(rel: str, rows: list[tuple[str, str]]) -> str:
     def cell(text: str) -> str:
         escaped = text.replace("|", "\\|")
-        return f"`{escaped}`" if text.strip() else ""
+        runs = re.findall(r"`+", text)
+        fence = "`" * (max(map(len, runs), default=0) + 1)
+        return f"{fence} {escaped} {fence}" if text.strip() else ""
 
     lines = [f"### `{rel}`", "", "| en | pt-BR |", "| --- | --- |"]
     lines += [f"| {cell(en)} | {cell(pt)} |" for en, pt in rows]
@@ -157,13 +159,9 @@ def main() -> int:
     misaligned = []
     blocks = []
     for rel in sorted(rels):
-        en, pt = read_lines("en", rel), read_lines("pt-br", rel)
-        if (
-            en == []
-            and pt == []
-            and not any((GOLDENS / locale / rel).exists() for locale in LOCALES)
-        ):
+        if not any((GOLDENS / locale / rel).is_file() for locale in LOCALES):
             continue
+        en, pt = read_lines("en", rel), read_lines("pt-br", rel)
         if en is None or pt is None:
             misaligned.append(f"{rel}: only in {'pt-br' if en is None else 'en'}")
             continue

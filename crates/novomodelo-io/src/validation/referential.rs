@@ -10,7 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use novomodelo_core::{EntityId, GenericConstraint, ScalarExpr};
+use novomodelo_core::{
+    EntityId, EntityLabel, GenericConstraint, ScalarExpr, bus_label, hydro_label,
+};
 
 use super::{
     ValidationContext,
@@ -49,8 +51,8 @@ pub enum ReferentialDiagnostic {
         row: usize,
         /// The unit group id that does not resolve.
         unit_group_id: i32,
-        /// Hydro id the row names.
-        hydro_id: i32,
+        /// The hydro the row names.
+        hydro: EntityLabel,
     },
     /// A generic-constraint bounds row has neither endpoint.
     GenericBoundsWithoutEndpoint {
@@ -104,10 +106,10 @@ pub enum ReferentialDiagnostic {
         constraint_id: i32,
         /// Zero-based term index.
         term_index: usize,
-        /// The selected bus id.
-        bus_id: i32,
-        /// Hydro id the term names.
-        hydro_id: i32,
+        /// The selected bus.
+        bus: EntityLabel,
+        /// The hydro the term names.
+        hydro: EntityLabel,
     },
     /// A generic-constraint term references an undeclared contract, which is a stub.
     UndeclaredStubContract {
@@ -137,6 +139,11 @@ pub enum EntityLocator {
         /// Entity id.
         id: i32,
     },
+    /// A plant or bus named by its name and id.
+    Labelled {
+        /// The plant or bus.
+        label: EntityLabel,
+    },
     /// A season of the season map.
     Season {
         /// Season id.
@@ -144,8 +151,8 @@ pub enum EntityLocator {
     },
     /// A unit group of a hydro.
     UnitGroup {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Unit group id, unique within the hydro.
         unit_group_id: i32,
     },
@@ -286,7 +293,7 @@ impl ReferentialDiagnostic {
                 Self::UndeclaredUnitGroup {
                     row: 2,
                     unit_group_id: 7,
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                 },
             ),
             (
@@ -339,8 +346,8 @@ impl ReferentialDiagnostic {
                 Self::BusWithoutUnitGroup {
                     constraint_id: 7,
                     term_index: 3,
-                    bus_id: 5,
-                    hydro_id: 14,
+                    bus: EntityLabel::bus("SUDESTE", EntityId(5)),
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(14)),
                 },
             ),
             (
@@ -374,10 +381,10 @@ impl fmt::Display for ReferentialDiagnostic {
             Self::UndeclaredUnitGroup {
                 row,
                 unit_group_id,
-                hydro_id,
+                hydro,
             } => write!(
                 f,
-                "HydroUnitGroupBoundsRow[{row}] references non-existent unit group {unit_group_id} of Hydro {hydro_id} via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally"
+                "HydroUnitGroupBoundsRow[{row}] references non-existent unit group {unit_group_id} of {hydro} via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally"
             ),
             Self::GenericBoundsWithoutEndpoint { row, constraint_id } => write!(
                 f,
@@ -412,11 +419,11 @@ impl fmt::Display for ReferentialDiagnostic {
             Self::BusWithoutUnitGroup {
                 constraint_id,
                 term_index,
-                bus_id,
-                hydro_id,
+                bus,
+                hydro,
             } => write!(
                 f,
-                "GenericConstraint {constraint_id} term[{term_index}] references bus {bus_id}, on which Hydro {hydro_id} has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system"
+                "GenericConstraint {constraint_id} term[{term_index}] references {bus}, on which {hydro} has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system"
             ),
             Self::UndeclaredStubContract {
                 constraint_id,
@@ -435,11 +442,12 @@ impl fmt::Display for EntityLocator {
         match self {
             Self::Row { row_type, index } => write!(f, "{row_type}[{index}]"),
             Self::Entity { entity_type, id } => write!(f, "{entity_type} {id}"),
+            Self::Labelled { label } => write!(f, "{label}"),
             Self::Season { id } => write!(f, "Season {id}"),
             Self::UnitGroup {
-                hydro_id,
+                hydro,
                 unit_group_id,
-            } => write!(f, "Hydro {hydro_id} unit group {unit_group_id}"),
+            } => write!(f, "{hydro} unit group {unit_group_id}"),
             Self::CorrelationEntity { entity_type, id } => {
                 write!(f, "CorrelationEntity({entity_type}, {id})")
             }
@@ -605,14 +613,14 @@ fn emit_dangling_ref(
         row_type: row_label,
         index: row_index,
     };
-    emit_dangling_ref_at(descriptor, location, id, ctx);
+    emit_dangling_ref_at(descriptor, &location, id, ctx);
 }
 
 /// Emits one `InvalidReference` finding at a caller-supplied `location`
 /// (an indexed row, or an entity-named locator such as `Line 5`).
 fn emit_dangling_ref_at(
     descriptor: &DanglingRefDescriptor,
-    location: EntityLocator,
+    location: &EntityLocator,
     id: i32,
     ctx: &mut ValidationContext,
 ) {
@@ -620,7 +628,7 @@ fn emit_dangling_ref_at(
         descriptor.file,
         location.clone(),
         ReferentialDiagnostic::UndeclaredEntity {
-            location,
+            location: location.clone(),
             target_entity: descriptor.target_entity,
             id,
             field: descriptor.field,
@@ -856,16 +864,11 @@ fn check_line_references(data: &ParsedData, ctx: &mut ValidationContext, bus_ids
         };
 
         if !bus_ids.contains(&line.source_bus_id.0) {
-            emit_dangling_ref_at(
-                &LINE_SOURCE_BUS,
-                location.clone(),
-                line.source_bus_id.0,
-                ctx,
-            );
+            emit_dangling_ref_at(&LINE_SOURCE_BUS, &location, line.source_bus_id.0, ctx);
         }
 
         if !bus_ids.contains(&line.target_bus_id.0) {
-            emit_dangling_ref_at(&LINE_TARGET_BUS, location, line.target_bus_id.0, ctx);
+            emit_dangling_ref_at(&LINE_TARGET_BUS, &location, line.target_bus_id.0, ctx);
         }
     }
 }
@@ -878,20 +881,14 @@ fn check_hydro_references(
     hydro_ids: &HashSet<i32>,
 ) {
     for hydro in &data.hydros {
-        let location = EntityLocator::Entity {
-            entity_type: "Hydro",
-            id: hydro.id.0,
+        let location = EntityLocator::Labelled {
+            label: hydro.label(),
         };
 
         if let Some(downstream_id) = hydro.downstream_id
             && !hydro_ids.contains(&downstream_id.0)
         {
-            emit_dangling_ref_at(
-                &HYDRO_DOWNSTREAM_HYDRO,
-                location.clone(),
-                downstream_id.0,
-                ctx,
-            );
+            emit_dangling_ref_at(&HYDRO_DOWNSTREAM_HYDRO, &location, downstream_id.0, ctx);
         }
 
         if let Some(ref diversion) = hydro.diversion
@@ -899,7 +896,7 @@ fn check_hydro_references(
         {
             emit_dangling_ref_at(
                 &HYDRO_DIVERSION_DOWNSTREAM_HYDRO,
-                location.clone(),
+                &location,
                 diversion.downstream_id.0,
                 ctx,
             );
@@ -909,7 +906,7 @@ fn check_hydro_references(
             if !hydro_ids.contains(&influence.hydro_id.0) {
                 emit_dangling_ref_at(
                     &HYDRO_TAILRACE_OUTFLOW_INFLUENCE,
-                    location.clone(),
+                    &location,
                     influence.hydro_id.0,
                     ctx,
                 );
@@ -920,7 +917,7 @@ fn check_hydro_references(
             if !hydro_ids.contains(&influence.hydro_id.0) {
                 emit_dangling_ref_at(
                     &HYDRO_TAILRACE_INCREMENTAL_INFLOW_INFLUENCE,
-                    location.clone(),
+                    &location,
                     influence.hydro_id.0,
                     ctx,
                 );
@@ -930,10 +927,10 @@ fn check_hydro_references(
         for group in &hydro.unit_groups {
             if !bus_ids.contains(&group.bus_id.0) {
                 let group_location = EntityLocator::UnitGroup {
-                    hydro_id: hydro.id.0,
+                    hydro: hydro.label(),
                     unit_group_id: group.id.0,
                 };
-                emit_dangling_ref_at(&HYDRO_UNIT_GROUP_BUS, group_location, group.bus_id.0, ctx);
+                emit_dangling_ref_at(&HYDRO_UNIT_GROUP_BUS, &group_location, group.bus_id.0, ctx);
             }
         }
     }
@@ -946,13 +943,12 @@ fn check_thermal_references(
     bus_ids: &HashSet<i32>,
 ) {
     for thermal in &data.thermals {
-        let location = EntityLocator::Entity {
-            entity_type: "Thermal",
-            id: thermal.id.0,
+        let location = EntityLocator::Labelled {
+            label: thermal.label(),
         };
 
         if !bus_ids.contains(&thermal.bus_id.0) {
-            emit_dangling_ref_at(&THERMAL_BUS, location, thermal.bus_id.0, ctx);
+            emit_dangling_ref_at(&THERMAL_BUS, &location, thermal.bus_id.0, ctx);
         }
     }
 }
@@ -971,7 +967,7 @@ fn check_ncs_references(
         };
 
         if !bus_ids.contains(&ncs.bus_id.0) {
-            emit_dangling_ref_at(&NCS_BUS, location, ncs.bus_id.0, ctx);
+            emit_dangling_ref_at(&NCS_BUS, &location, ncs.bus_id.0, ctx);
         }
     }
 
@@ -996,13 +992,13 @@ fn check_pumping_references(
         };
 
         if !bus_ids.contains(&station.bus_id.0) {
-            emit_dangling_ref_at(&PUMPING_BUS, location.clone(), station.bus_id.0, ctx);
+            emit_dangling_ref_at(&PUMPING_BUS, &location, station.bus_id.0, ctx);
         }
 
         if !hydro_ids.contains(&station.source_hydro_id.0) {
             emit_dangling_ref_at(
                 &PUMPING_SOURCE_HYDRO,
-                location.clone(),
+                &location,
                 station.source_hydro_id.0,
                 ctx,
             );
@@ -1011,7 +1007,7 @@ fn check_pumping_references(
         if !hydro_ids.contains(&station.destination_hydro_id.0) {
             emit_dangling_ref_at(
                 &PUMPING_DESTINATION_HYDRO,
-                location,
+                &location,
                 station.destination_hydro_id.0,
                 ctx,
             );
@@ -1032,7 +1028,7 @@ fn check_contract_references(
         };
 
         if !bus_ids.contains(&contract.bus_id.0) {
-            emit_dangling_ref_at(&CONTRACT_BUS, location, contract.bus_id.0, ctx);
+            emit_dangling_ref_at(&CONTRACT_BUS, &location, contract.bus_id.0, ctx);
         }
     }
 }
@@ -1188,7 +1184,7 @@ fn check_scenario_references(
                             target_entity: registry_label,
                             field: "id",
                         };
-                        emit_dangling_ref_at(&descriptor, location, entity.id.0, ctx);
+                        emit_dangling_ref_at(&descriptor, &location, entity.id.0, ctx);
                     }
                 }
             }
@@ -1280,7 +1276,7 @@ fn check_bounds_references(data: &ParsedData, ctx: &mut ValidationContext, ids: 
                 ReferentialDiagnostic::UndeclaredUnitGroup {
                     row: i,
                     unit_group_id: row.hydro_unit_group_id.0,
-                    hydro_id: row.hydro_id.0,
+                    hydro: hydro_label(&data.hydros, row.hydro_id),
                 },
             );
         }
@@ -1358,7 +1354,7 @@ fn check_boundary_plant_references(
     for id in undeclared_hydros {
         emit_dangling_ref_at(
             &BOUNDARY_PLANT_HYDRO,
-            EntityLocator::BoundaryPlant {
+            &EntityLocator::BoundaryPlant {
                 collection: "hydros",
                 key: "hydro_id",
                 id,
@@ -1384,7 +1380,7 @@ fn check_boundary_plant_references(
     for id in undeclared_thermals {
         emit_dangling_ref_at(
             &BOUNDARY_PLANT_THERMAL,
-            EntityLocator::BoundaryPlant {
+            &EntityLocator::BoundaryPlant {
                 collection: "thermals",
                 key: "thermal_id",
                 id,
@@ -1545,8 +1541,8 @@ fn check_generic_constraint_expression_references(
                     ReferentialDiagnostic::BusWithoutUnitGroup {
                         constraint_id: constraint.id.0,
                         term_index: term_idx,
-                        bus_id,
-                        hydro_id,
+                        bus: bus_label(&data.buses, EntityId(bus_id)),
+                        hydro: hydro_label(&data.hydros, EntityId(hydro_id)),
                     },
                 ),
                 TermFault::UndeclaredContract(contract_id) => ctx.record_at(
@@ -2022,7 +2018,7 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv_ref.len(),
@@ -2049,6 +2045,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(3, None);
+        hydro.name = "FURNAS".to_string();
         hydro.downstream_id = Some(EntityId::from(100)); // hydro 100 does not exist
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
@@ -2060,7 +2057,7 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert!(
             !inv_ref.is_empty(),
@@ -2068,8 +2065,8 @@ mod tests {
         );
         let msg = &inv_ref[0].message();
         assert!(
-            msg.contains("Hydro 3"),
-            "message should contain 'Hydro 3', got: {msg}"
+            msg.contains(r#"Hydro "FURNAS" (id=3)"#),
+            "message should name hydro 3, got: {msg}"
         );
         assert!(
             msg.contains("downstream_id"),
@@ -2086,6 +2083,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(3, None);
+        hydro.name = "FURNAS".to_string();
         hydro.tailrace_flow = TailraceFlow {
             outflow_influences: vec![TailraceFlowInfluence {
                 hydro_id: EntityId::from(100),
@@ -2103,12 +2101,12 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv_ref.len(), 2, "got: {inv_ref:?}");
         let outflow = &inv_ref[0].message();
         assert!(
-            outflow.contains("Hydro 3")
+            outflow.contains(r#"Hydro "FURNAS" (id=3)"#)
                 && outflow.contains("100")
                 && outflow.contains("tailrace_flow.outflow_influences.hydro_id"),
             "got: {outflow}"
@@ -2150,7 +2148,9 @@ mod tests {
         validate_referential_integrity(&data, &mut ctx);
         let errors = ctx.errors();
         assert!(
-            errors.iter().all(|e| e.kind != ErrorKind::InvalidReference),
+            errors
+                .iter()
+                .all(|e| e.kind() != ErrorKind::InvalidReference),
             "got: {errors:?}"
         );
     }
@@ -2198,6 +2198,10 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "T20" (id=20) references non-existent Bus 777 via field 'bus_id'"#,
+        );
         assert!(
             ctx.has_errors(),
             "expected errors for multiple invalid refs"
@@ -2205,7 +2209,7 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv_ref.len(),
@@ -2253,6 +2257,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(10, None);
+        hydro.name = "FURNAS".to_string();
         hydro.unit_groups = vec![make_unit_group(0, 999, 0.0, 100.0, 0.0, 100.0)]; // group bus also 999
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
@@ -2260,11 +2265,15 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message().contains("Hydro 10 unit group 0"));
-        assert!(!inv[0].message().contains("Hydro 10 references"));
+        assert!(
+            inv[0]
+                .message()
+                .contains("Hydro \"FURNAS\" (id=10) unit group 0")
+        );
+        assert!(!inv[0].message().contains("(id=10) references"));
         assert!(inv[0].message().contains("Bus 999"));
     }
 
@@ -2309,6 +2318,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(10, None);
+        hydro.name = "FURNAS".to_string();
         hydro.diversion = Some(DiversionChannel {
             downstream_id: EntityId::from(999), // does not exist
             max_flow_m3s: Some(100.0),
@@ -2316,11 +2326,15 @@ mod tests {
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=10) references non-existent Hydro 999 via field 'diversion.downstream_id'"#,
+        );
         assert!(ctx.has_errors());
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("diversion.downstream_id"));
@@ -2343,12 +2357,14 @@ mod tests {
         data.buses.push(bus0);
 
         let mut hydro1 = make_hydro(1, None);
+        hydro1.name = "FURNAS".to_string();
         // bus 0 exists, distinct from hydro1's own bus 1
         let mut group_a = make_unit_group(4, 0, 0.0, 100.0, 0.0, 100.0);
         group_a.name = "Group A".to_string();
         hydro1.unit_groups = vec![group_a];
 
         let mut hydro2 = make_hydro(2, None);
+        hydro2.name = "ITAIPU".to_string();
         // bus 42 does not exist
         let mut group_b = make_unit_group(7, 42, 0.0, 100.0, 0.0, 100.0);
         group_b.name = "Group B".to_string();
@@ -2361,7 +2377,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2370,14 +2386,16 @@ mod tests {
             inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message().contains("Hydro 2 unit group 7"),
+            inv[0]
+                .message()
+                .contains("Hydro \"ITAIPU\" (id=2) unit group 7"),
             "message should name Hydro 2 unit group 7, got: {}",
             inv[0].message()
         );
         assert!(inv[0].message().contains("Bus 42"));
         assert!(inv[0].message().contains("bus_id"));
         assert!(
-            !inv.iter().any(|e| e.message().contains("Hydro 1")),
+            !inv.iter().any(|e| e.message().contains("FURNAS")),
             "hydro 1's valid-bus group must produce no finding, got: {:?}",
             inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
@@ -2411,7 +2429,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("source_hydro_id"));
@@ -2433,7 +2451,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("bus_id"));
@@ -2455,7 +2473,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("destination_hydro_id"));
@@ -2481,7 +2499,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("999"));
@@ -2507,7 +2525,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("777"));
@@ -2553,7 +2571,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2624,7 +2642,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("999"));
@@ -2649,7 +2667,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("555"));
@@ -2666,6 +2684,7 @@ mod tests {
         let mut data = parse_case(&dir);
 
         let mut hydro7 = make_hydro(7, None);
+        hydro7.name = "FURNAS".to_string();
         hydro7.unit_groups = vec![
             make_unit_group(0, 1, 0.0, 100.0, 0.0, 100.0),
             make_unit_group(3, 1, 0.0, 100.0, 0.0, 100.0),
@@ -2687,10 +2706,14 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"HydroUnitGroupBoundsRow[0] references non-existent unit group 4 of Hydro "FURNAS" (id=7) via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally"#,
+        );
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2700,7 +2723,7 @@ mod tests {
         );
         assert!(inv[0].file == std::path::Path::new("constraints/hydro_unit_group_bounds.parquet"));
         assert!(inv[0].message().contains("unit group 4"));
-        assert!(inv[0].message().contains("Hydro 7"));
+        assert!(inv[0].message().contains(r#"Hydro "FURNAS" (id=7)"#));
     }
 
     /// A `hydro_unit_group_bounds` row with `hydro_id = 99` (no such plant)
@@ -2736,7 +2759,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -2799,7 +2822,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file == std::path::Path::new("constraints/hydro_unit_group_bounds.parquet")
             })
@@ -2831,7 +2854,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("333"));
@@ -2858,7 +2881,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("888"));
@@ -2888,7 +2911,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3001,7 +3024,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3116,7 +3139,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3148,7 +3171,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3181,7 +3204,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -3210,7 +3233,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -3239,7 +3262,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -3269,7 +3292,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -3295,7 +3318,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("777"));
@@ -3320,7 +3343,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("444"));
@@ -3366,7 +3389,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("999"));
@@ -3402,7 +3425,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message().contains("999"));
@@ -3477,7 +3500,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file.to_str().unwrap_or("").contains("ncs_bounds"))
             .collect();
         assert_eq!(inv.len(), 1);
@@ -3527,7 +3550,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file
                     .to_str()
@@ -3560,7 +3583,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file
                     .to_str()
@@ -3611,7 +3634,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3665,7 +3688,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3716,7 +3739,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3779,7 +3802,7 @@ mod tests {
             let inv: Vec<_> = ctx
                 .errors()
                 .into_iter()
-                .filter(|e| e.kind == ErrorKind::InvalidReference)
+                .filter(|e| e.kind() == ErrorKind::InvalidReference)
                 .collect();
             assert_eq!(
                 inv.len(),
@@ -3831,7 +3854,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3882,7 +3905,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3937,6 +3960,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = make_split_plant_bus_selector_fixture(&dir);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let gc = GenericConstraint {
             id: EntityId::from(1),
@@ -3964,7 +3988,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
@@ -3974,12 +3998,12 @@ mod tests {
             inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message().contains("bus 9"),
+            inv[0].message().contains("Bus \"BUS_9\" (id=9)"),
             "message must name bus 9, got: {}",
             inv[0].message()
         );
         assert!(
-            inv[0].message().contains("Hydro 7"),
+            inv[0].message().contains("Hydro \"FURNAS\" (id=7)"),
             "message must name Hydro 7, got: {}",
             inv[0].message()
         );
@@ -4047,7 +4071,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert!(
@@ -4094,7 +4118,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
@@ -4125,6 +4149,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = make_split_plant_bus_selector_fixture(&dir);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let gc = GenericConstraint {
             id: EntityId::from(1),
@@ -4152,7 +4177,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
@@ -4162,12 +4187,12 @@ mod tests {
             inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message().contains("bus 777"),
+            inv[0].message().contains("Bus (id=777)"),
             "message must name bus 777, got: {}",
             inv[0].message()
         );
         assert!(
-            inv[0].message().contains("Hydro 7"),
+            inv[0].message().contains("Hydro \"FURNAS\" (id=7)"),
             "message must name Hydro 7, got: {}",
             inv[0].message()
         );
@@ -4242,7 +4267,7 @@ mod tests {
     fn boundary_invalid_refs(ctx: &ValidationContext) -> Vec<crate::validation::ValidationEntry> {
         ctx.errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .cloned()
             .collect()
     }
@@ -4371,7 +4396,7 @@ mod tests {
         ctx.errors()
             .into_iter()
             .map(|entry| {
-                assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
+                assert_eq!(entry.kind(), ErrorKind::InvalidReference, "{entry:?}");
                 assert_eq!(
                     entry.file,
                     std::path::Path::new("constraints/generic_constraints.json"),
@@ -4716,18 +4741,17 @@ mod tests {
             ..ScenarioLayer::default()
         };
 
+        let mut data = plant_14_case(vec![constraint_7, constraint_8], layer);
+        data.hydros[0].name = "FURNAS".to_string();
         let mut ctx = ValidationContext::new();
-        validate_referential_integrity(
-            &plant_14_case(vec![constraint_7, constraint_8], layer),
-            &mut ctx,
-        );
+        validate_referential_integrity(&data, &mut ctx);
 
         let file = std::path::Path::new("constraints/generic_constraints.json");
         let errors: Vec<String> = ctx
             .errors()
             .into_iter()
             .map(|entry| {
-                assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
+                assert_eq!(entry.kind(), ErrorKind::InvalidReference, "{entry:?}");
                 assert_eq!(entry.file, file, "{entry:?}");
                 entry.message()
             })
@@ -4739,7 +4763,7 @@ mod tests {
                 format!("{c7}[0] references non-existent Hydro 99"),
                 format!("{c7}[2] references non-existent Hydro 99"),
                 format!(
-                    "{c7}[3] references bus 5, on which Hydro 14 has no unit group, via field \
+                    "{c7}[3] references Bus (id=5), on which Hydro \"FURNAS\" (id=14) has no unit group, via field \
                      'bus_id'; a bus selector names one side of a split plant, not any bus in the \
                      system"
                 ),
@@ -4815,7 +4839,7 @@ mod tests {
         }
         let expected = [
             EntityLocator::UnitGroup {
-                hydro_id: 2,
+                hydro: hydro_label(&data.hydros, EntityId(2)),
                 unit_group_id: 7,
             },
             EntityLocator::ConstraintTerm {
@@ -4877,7 +4901,7 @@ mod tests {
             (
                 UndeclaredEntity {
                     location: EntityLocator::UnitGroup {
-                        hydro_id: 5,
+                        hydro: EntityLabel::hydro("FURNAS", EntityId(5)),
                         unit_group_id: 2,
                     },
                     target_entity: "Bus",
@@ -4885,7 +4909,7 @@ mod tests {
                     field: "bus_id",
                 },
                 "referential.1",
-                "Hydro 5 unit group 2 references non-existent Bus 8 via field 'bus_id'",
+                r#"Hydro "FURNAS" (id=5) unit group 2 references non-existent Bus 8 via field 'bus_id'"#,
             ),
             (
                 UnknownCorrelationEntityType {
@@ -4898,12 +4922,12 @@ mod tests {
                 UndeclaredUnitGroup {
                     row: 2,
                     unit_group_id: 7,
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                 },
                 "referential.3",
-                "HydroUnitGroupBoundsRow[2] references non-existent unit group 7 of Hydro 3 via \
-                 field 'hydro_unit_group_id'; unit group ids are unique within a plant, not \
-                 globally",
+                "HydroUnitGroupBoundsRow[2] references non-existent unit group 7 of Hydro \
+                 \"FURNAS\" (id=3) via field 'hydro_unit_group_id'; unit group ids are unique \
+                 within a plant, not globally",
             ),
             (
                 GenericBoundsWithoutEndpoint {
@@ -4976,13 +5000,13 @@ mod tests {
                 BusWithoutUnitGroup {
                     constraint_id: 7,
                     term_index: 3,
-                    bus_id: 5,
-                    hydro_id: 14,
+                    bus: EntityLabel::bus("SUDESTE", EntityId(5)),
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(14)),
                 },
                 "referential.10",
-                "GenericConstraint 7 term[3] references bus 5, on which Hydro 14 has no unit \
-                 group, via field 'bus_id'; a bus selector names one side of a split plant, not \
-                 any bus in the system",
+                "GenericConstraint 7 term[3] references Bus \"SUDESTE\" (id=5), on which Hydro \
+                 \"FURNAS\" (id=14) has no unit group, via field 'bus_id'; a bus selector names \
+                 one side of a split plant, not any bus in the system",
             ),
             (
                 UndeclaredStubContract {
@@ -5010,7 +5034,7 @@ mod tests {
 
     #[test]
     fn entity_locator_display_matches_the_pre_migration_text() {
-        let table: [(EntityLocator, &str); 12] = [
+        let table: [(EntityLocator, &str); 13] = [
             (
                 EntityLocator::Row {
                     row_type: "HydroBoundsRow",
@@ -5033,11 +5057,17 @@ mod tests {
                 "NonControllableSource 4",
             ),
             (
+                EntityLocator::Labelled {
+                    label: EntityLabel::hydro("FURNAS", EntityId(5)),
+                },
+                r#"Hydro "FURNAS" (id=5)"#,
+            ),
+            (
                 EntityLocator::UnitGroup {
-                    hydro_id: 5,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(5)),
                     unit_group_id: 2,
                 },
-                "Hydro 5 unit group 2",
+                r#"Hydro "FURNAS" (id=5) unit group 2"#,
             ),
             (
                 EntityLocator::CorrelationEntity {

@@ -43,12 +43,11 @@ pub enum BoundaryReason {
         /// Name of the list that holds it.
         list: String,
     },
-    /// A post-study bound whose `stage_id` is absent from the thermal calendar.
+    /// A post-study bound whose `stage_id` is absent from the thermal calendar; the failure is
+    /// cited under the thermal that declares the bound.
     UnknownPostStudyStage {
         /// The undeclared `stage_id`.
         stage_id: i32,
-        /// Id of the thermal that declares the bound.
-        thermal_id: i32,
         /// The `stage_id`s the thermal calendar declares.
         declared: Vec<i32>,
     },
@@ -80,14 +79,10 @@ impl fmt::Display for BoundaryReason {
             Self::DuplicateListId { id_label, id, list } => {
                 write!(f, "duplicate {id_label} {id} in {list}")
             }
-            Self::UnknownPostStudyStage {
-                stage_id,
-                thermal_id,
-                declared,
-            } => write!(
+            Self::UnknownPostStudyStage { stage_id, declared } => write!(
                 f,
-                "stage_id {stage_id} of thermal_id {thermal_id} is not a post_study_thermal_stages \
-                 id in stages.json (declared: {declared:?})"
+                "stage_id {stage_id} is not a post_study_thermal_stages id in stages.json \
+                 (declared: {declared:?})"
             ),
         }
     }
@@ -137,7 +132,6 @@ impl BoundaryReason {
                 "UnknownPostStudyStage",
                 Self::UnknownPostStudyStage {
                     stage_id: 99,
-                    thermal_id: 86,
                     declared: vec![121, 122],
                 },
             ),
@@ -192,11 +186,10 @@ mod tests {
             (
                 UnknownPostStudyStage {
                     stage_id: 99,
-                    thermal_id: 86,
                     declared: vec![121, 122],
                 },
-                "stage_id 99 of thermal_id 86 is not a post_study_thermal_stages id in \
-                 stages.json (declared: [121, 122])",
+                "stage_id 99 is not a post_study_thermal_stages id in stages.json (declared: \
+                 [121, 122])",
             ),
         ];
         assert_eq!(table.len(), BoundaryReason::samples().len());

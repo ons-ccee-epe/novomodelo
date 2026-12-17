@@ -17,7 +17,7 @@
 //! [`FutureCostFunction`]: crate::cut::fcf::FutureCostFunction
 
 use crate::{
-    context::TrainingContext, setup::NodeId, training::stage_solve_prep::closes_lag_period,
+    context::TrainingContext, setup::NodeId, solve::stage_solve_prep::closes_lag_period,
     workspace::workspace::reserve_to,
 };
 

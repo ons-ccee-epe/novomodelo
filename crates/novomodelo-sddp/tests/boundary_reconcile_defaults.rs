@@ -153,7 +153,10 @@ fn boundary_injection_differing_lag_reference_date_rejects() {
     let msg = result
         .expect_err("differing lag reference dates must reject")
         .to_string();
-    assert!(msg.contains("hydro 1"), "must name hydro 1: {msg}");
+    assert!(
+        msg.contains("for Hydro (id=1) at lag depth 2 references"),
+        "must name hydro 1 by label and lag depth 2: {msg}"
+    );
     assert!(msg.contains("lag depth 2"), "must name lag depth 2: {msg}");
     assert!(
         msg.contains("2030-03-01"),

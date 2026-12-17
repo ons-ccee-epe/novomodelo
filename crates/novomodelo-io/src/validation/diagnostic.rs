@@ -15,10 +15,10 @@ pub use super::referential::ReferentialDiagnostic;
 pub use super::scalar_parameters::ScalarParametersDiagnostic;
 pub use super::schema::SchemaDiagnostic;
 pub use super::semantic::{
-    BlockBoundsDiagnostic, BoundFamily, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic,
-    CorrelationDiagnostic, HydroDiagnostic, InflowSeedingDiagnostic, PostStudyCalendarDiagnostic,
-    PostStudyFormatDiagnostic, PumpingDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
-    SobolDiagnostic, StagesDiagnostic, ThermalDiagnostic, TravelTimeDiagnostic,
+    BlockBoundsDiagnostic, BoundFamily, BoundSubject, BusDeficitOverridesDiagnostic,
+    ConstraintsDiagnostic, CorrelationDiagnostic, HydroDiagnostic, InflowSeedingDiagnostic,
+    PostStudyCalendarDiagnostic, PostStudyFormatDiagnostic, PumpingDiagnostic, ScenariosDiagnostic,
+    SeasonDiagnostic, SobolDiagnostic, StagesDiagnostic, ThermalDiagnostic, TravelTimeDiagnostic,
 };
 pub use super::structural::StructuralDiagnostic;
 

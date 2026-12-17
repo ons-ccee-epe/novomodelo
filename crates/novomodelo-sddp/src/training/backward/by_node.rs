@@ -28,12 +28,11 @@ use crate::{
     SddpError,
     claim_scatter::{ClaimCursor, canonical_scatter},
     context::{StageContext, TrainingContext},
-    cut::FutureCostFunction,
+    cut::{FutureCostFunction, binding_count::fold_slot_increments_into_sync},
     risk_measure::RiskMeasure,
     setup::node_graph::{NodeId, NodePos},
-    solve::StageOpeningSolver,
+    solve::{StageOpeningSolver, stage_solve_prep::StateSource},
     state_exchange::ExchangeBuffers,
-    training::stage_solve_prep::StateSource,
     workspace::{
         BasisStore, ByNodeScratch, SolverWorkspace,
         workspace::{ByNodeFinishScratch, OpeningRecords, recycle},
@@ -42,7 +41,6 @@ use crate::{
 
 use super::{
     BackwardNodeParams, SuccessorOutcomes, SuccessorSpec,
-    binding_count::fold_slot_increments_into_sync,
     lp_setup::{load_backward_lp, pin_child_lp, resolve_opening_noise},
     opening_solve::{OpeningRequest, solve_backward_opening},
     successor_cut::aggregate_successor_cut,

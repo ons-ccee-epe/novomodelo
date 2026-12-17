@@ -339,7 +339,10 @@ impl SystemBuilder {
             .hydros
             .iter()
             .filter(|h| h.unit_groups.is_empty())
-            .map(|h| ValidationError::MissingUnitGroups { hydro_id: h.id })
+            .map(|h| ValidationError::MissingUnitGroups {
+                hydro_id: h.id,
+                hydro_name: h.name.clone(),
+            })
             .collect();
 
         for hydro in &mut self.hydros {
@@ -601,7 +604,7 @@ mod tests {
         let missing_ids: Vec<EntityId> = errors
             .iter()
             .map(|e| match e {
-                ValidationError::MissingUnitGroups { hydro_id } => *hydro_id,
+                ValidationError::MissingUnitGroups { hydro_id, .. } => *hydro_id,
                 other => panic!("expected MissingUnitGroups, got {other:?}"),
             })
             .collect();
@@ -668,7 +671,8 @@ mod tests {
         assert!(matches!(
             errors[0],
             ValidationError::MissingUnitGroups {
-                hydro_id: EntityId(2)
+                hydro_id: EntityId(2),
+                ..
             }
         ));
     }
@@ -697,7 +701,8 @@ mod tests {
         assert!(matches!(
             errors[0],
             ValidationError::MissingUnitGroups {
-                hydro_id: EntityId(1)
+                hydro_id: EntityId(1),
+                ..
             }
         ));
         assert!(matches!(

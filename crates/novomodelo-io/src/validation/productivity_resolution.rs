@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use novomodelo_core::{EntityId, entities::HydroGenerationModel, temporal::Stage};
+use novomodelo_core::{EntityId, EntityLabel, entities::HydroGenerationModel, temporal::Stage};
 
 use crate::{
     extensions::{HydroEnergyProductivityRow, ProductionModelConfig},
@@ -36,8 +36,8 @@ use super::schema::ParsedData;
 pub enum ProductivityResolutionDiagnostic {
     /// Both sources supply a productivity for the same `(hydro, stage)`.
     SuppliedTwice {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Stage id.
         stage_id: i32,
         /// Value read from `system/hydro_energy_productivity.parquet`.
@@ -47,8 +47,8 @@ pub enum ProductivityResolutionDiagnostic {
     },
     /// Neither source supplies a productivity for the `(hydro, stage)`.
     NotSupplied {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Stage id.
         stage_id: i32,
     },
@@ -72,7 +72,7 @@ impl ProductivityResolutionDiagnostic {
             (
                 "SuppliedTwice",
                 Self::SuppliedTwice {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 5,
                     parquet_value: 0.9,
                     json_value: 1.1,
@@ -81,7 +81,7 @@ impl ProductivityResolutionDiagnostic {
             (
                 "NotSupplied",
                 Self::NotSupplied {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 5,
                 },
             ),
@@ -93,22 +93,22 @@ impl fmt::Display for ProductivityResolutionDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SuppliedTwice {
-                hydro_id,
+                hydro,
                 stage_id,
                 parquet_value,
                 json_value,
             } => write!(
                 f,
-                "conflict for (hydro_id={hydro_id}, stage_id={stage_id}): \
+                "conflict for {hydro} at stage_id={stage_id}: \
                  value {parquet_value} from system/hydro_energy_productivity.parquet \
                  conflicts with value {json_value} from \
                  system/hydro_production_models.json; \
                  supply the value from exactly one source",
             ),
-            Self::NotSupplied { hydro_id, stage_id } => write!(
+            Self::NotSupplied { hydro, stage_id } => write!(
                 f,
                 "no productivity_mw_per_m3s available for \
-                 (hydro_id={hydro_id}, stage_id={stage_id}): not supplied by \
+                 {hydro} at stage_id={stage_id}: not supplied by \
                  system/hydro_production_models.json and not present in \
                  system/hydro_energy_productivity.parquet",
             ),
@@ -150,7 +150,7 @@ pub(crate) fn validate_productivity_resolution(data: &ParsedData, ctx: &mut Vali
                         "system/hydro_energy_productivity.parquet",
                         Some(format!("hydro_id={}, stage_id={}", hydro.id.0, stage.id)),
                         ProductivityResolutionDiagnostic::SuppliedTwice {
-                            hydro_id: hydro.id.0,
+                            hydro: hydro.label(),
                             stage_id: stage.id,
                             parquet_value: p,
                             json_value: j,
@@ -162,7 +162,7 @@ pub(crate) fn validate_productivity_resolution(data: &ParsedData, ctx: &mut Vali
                         "system/hydro_production_models.json",
                         Some(format!("hydro_id={}, stage_id={}", hydro.id.0, stage.id)),
                         ProductivityResolutionDiagnostic::NotSupplied {
-                            hydro_id: hydro.id.0,
+                            hydro: hydro.label(),
                             stage_id: stage.id,
                         },
                     );
@@ -215,7 +215,7 @@ fn parquet_lookup(
 )]
 mod tests {
     use novomodelo_core::{
-        EntityId, HorizonGraph, Hydro,
+        EntityId, EntityLabel, HorizonGraph, Hydro,
         entities::{Bus, HydroGenerationModel},
         temporal::Stage,
     };
@@ -333,6 +333,7 @@ mod tests {
     fn test_conflict_when_both_supply_value() {
         let mut data = crate::test_support::base_parsed_data(stages(), buses());
         data.hydros = vec![make_hydro(0, HydroGenerationModel::ConstantProductivity)];
+        data.hydros[0].name = "FURNAS".to_string();
         data.production_models = vec![stage_range_config(0, Some(0.9))];
         data.hydro_energy_productivity_rows = vec![parquet_row(0, Some(0), Some(1.1))];
 
@@ -341,10 +342,10 @@ mod tests {
 
         assert_eq!(ctx.error_count(), 1, "expected exactly one conflict error");
         let err = ctx.errors()[0];
-        assert_eq!(err.kind, ErrorKind::SchemaViolation);
+        assert_eq!(err.kind(), ErrorKind::SchemaViolation);
         let msg = &err.message();
         assert!(
-            msg.contains("conflict for (hydro_id=0, stage_id=0)"),
+            msg.contains("conflict for Hydro \"FURNAS\" (id=0) at stage_id=0"),
             "message should identify the pair, got: {msg}"
         );
         assert!(
@@ -361,6 +362,7 @@ mod tests {
     fn test_gap_when_neither_supplies_value() {
         let mut data = crate::test_support::base_parsed_data(stages(), buses());
         data.hydros = vec![make_hydro(0, HydroGenerationModel::ConstantProductivity)];
+        data.hydros[0].name = "FURNAS".to_string();
         // JSON has an entry but productivity is None.
         data.production_models = vec![stage_range_config(0, None)];
         data.hydro_energy_productivity_rows = vec![];
@@ -370,10 +372,12 @@ mod tests {
 
         assert_eq!(ctx.error_count(), 1, "expected exactly one gap error");
         let err = ctx.errors()[0];
-        assert_eq!(err.kind, ErrorKind::DimensionMismatch);
+        assert_eq!(err.kind(), ErrorKind::DimensionMismatch);
         let msg = &err.message();
         assert!(
-            msg.contains("no productivity_mw_per_m3s available for (hydro_id=0, stage_id=0)"),
+            msg.contains(
+                "no productivity_mw_per_m3s available for Hydro \"FURNAS\" (id=0) at stage_id=0"
+            ),
             "message should describe the gap, got: {msg}"
         );
     }
@@ -460,7 +464,7 @@ mod tests {
             2,
             "expected two errors: one conflict and one gap"
         );
-        let kinds: Vec<ErrorKind> = ctx.errors().iter().map(|e| e.kind).collect();
+        let kinds: Vec<ErrorKind> = ctx.errors().iter().map(|e| e.kind()).collect();
         assert!(
             kinds.contains(&ErrorKind::SchemaViolation),
             "expected a SchemaViolation for the conflict"
@@ -478,13 +482,13 @@ mod tests {
         let table: [(ProductivityResolutionDiagnostic, &str, &str); 2] = [
             (
                 SuppliedTwice {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 5,
                     parquet_value: 0.9,
                     json_value: 1.1,
                 },
                 "productivity_resolution.1",
-                "conflict for (hydro_id=3, stage_id=5): \
+                "conflict for Hydro \"FURNAS\" (id=3) at stage_id=5: \
                  value 0.9 from system/hydro_energy_productivity.parquet \
                  conflicts with value 1.1 from \
                  system/hydro_production_models.json; \
@@ -492,12 +496,12 @@ mod tests {
             ),
             (
                 NotSupplied {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 5,
                 },
                 "productivity_resolution.2",
                 "no productivity_mw_per_m3s available for \
-                 (hydro_id=3, stage_id=5): not supplied by \
+                 Hydro \"FURNAS\" (id=3) at stage_id=5: not supplied by \
                  system/hydro_production_models.json and not present in \
                  system/hydro_energy_productivity.parquet",
             ),

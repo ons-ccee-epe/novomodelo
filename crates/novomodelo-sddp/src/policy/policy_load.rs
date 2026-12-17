@@ -15,9 +15,13 @@
 
 use chrono::NaiveDate;
 use novomodelo_core::AnticipatedCommitmentHistory;
+use novomodelo_core::EntityId;
+use novomodelo_core::Hydro;
 use novomodelo_core::SamplingScheme;
 use novomodelo_core::System;
+use novomodelo_core::hydro_label;
 use novomodelo_io::BoundaryPolicy;
+use novomodelo_io::BoundaryRowSet;
 use novomodelo_io::Config;
 use novomodelo_io::EntitySlot;
 use novomodelo_io::GraphManifest;
@@ -827,8 +831,10 @@ pub struct BoundaryLoadRequest<'a> {
     fixed_windows: &'a [AnticipatedCommitmentHistory],
     inflow_lag_depth: Option<u32>,
     study_seasons: Option<&'a StudySeasonManifest>,
+    hydros: &'a [Hydro],
     strict: bool,
     destination_inflow_scheme: Option<RawSamplingScheme>,
+    cut_set: BoundaryRowSet,
 }
 
 impl<'a> BoundaryLoadRequest<'a> {
@@ -851,8 +857,10 @@ impl<'a> BoundaryLoadRequest<'a> {
             fixed_windows: &[],
             inflow_lag_depth: None,
             study_seasons: None,
+            hydros: &[],
             strict: false,
             destination_inflow_scheme: None,
+            cut_set: BoundaryRowSet::Active,
         }
     }
 
@@ -886,6 +894,13 @@ impl<'a> BoundaryLoadRequest<'a> {
         }
     }
 
+    /// Returns `self` with `hydros` replaced: the study's plants, by which a rejection names the
+    /// plant it cites. A plant not among them is cited by id alone.
+    #[must_use]
+    pub fn with_hydros(self, hydros: &'a [Hydro]) -> Self {
+        Self { hydros, ..self }
+    }
+
     /// Returns `self` with `strict` replaced.
     #[must_use]
     pub fn with_strict(self, strict: bool) -> Self {
@@ -899,6 +914,12 @@ impl<'a> BoundaryLoadRequest<'a> {
             destination_inflow_scheme: Some(scheme),
             ..self
         }
+    }
+
+    /// Returns `self` with `cut_set` replaced.
+    #[must_use]
+    pub fn with_cut_set(self, cut_set: BoundaryRowSet) -> Self {
+        Self { cut_set, ..self }
     }
 }
 
@@ -1047,6 +1068,7 @@ fn check_season_compatibility(
     boundary_path: &Path,
     study: &StudySeasonManifest,
     source: &SeasonManifest,
+    hydros: &[Hydro],
 ) -> Result<Vec<ParOrderDifference>, SddpError> {
     if source.cycle_code == SEASON_CYCLE_CODE_ABSENT {
         return Err(SddpError::from(ValidationReason::PolicyLoad(
@@ -1083,6 +1105,7 @@ fn check_season_compatibility(
     );
     let mut differences = Vec::new();
     for study_hydro in &study.hydro_orders {
+        let hydro = hydro_label(hydros, EntityId(study_hydro.hydro_id));
         let Ok(source_idx) = source
             .hydro_orders
             .binary_search_by_key(&study_hydro.hydro_id, |h| h.hydro_id)
@@ -1090,7 +1113,7 @@ fn check_season_compatibility(
             return Err(SddpError::from(ValidationReason::PolicyLoad(
                 PolicyLoadReason::HydroMissingFromBoundarySeasons {
                     path: boundary_path.to_path_buf(),
-                    hydro: study_hydro.hydro_id,
+                    hydro,
                 },
             )));
         };
@@ -1099,7 +1122,7 @@ fn check_season_compatibility(
             return Err(SddpError::from(ValidationReason::PolicyLoad(
                 PolicyLoadReason::ParOrderCountMismatch {
                     path: boundary_path.to_path_buf(),
-                    hydro: study_hydro.hydro_id,
+                    hydro,
                     study: study_hydro.orders.len(),
                     source: source_hydro.orders.len(),
                 },
@@ -1150,6 +1173,7 @@ fn check_season_compatibility(
 fn check_topology_subset(
     current: &[EntitySlot],
     identity_index: &HashMap<SlotKey, usize>,
+    hydros: &[Hydro],
 ) -> Result<(), SddpError> {
     let mut missing_storage: Vec<i32> = Vec::new();
     let mut missing_inflow_lag: Vec<(i32, u32)> = Vec::new();
@@ -1172,7 +1196,10 @@ fn check_topology_subset(
     if !missing_storage.is_empty() {
         return Err(SddpError::from(ValidationReason::PolicyLoad(
             PolicyLoadReason::BoundaryPlantsNotPriced {
-                hydros: missing_storage,
+                hydros: missing_storage
+                    .iter()
+                    .map(|&id| hydro_label(hydros, EntityId(id)))
+                    .collect(),
             },
         )));
     }
@@ -1180,7 +1207,10 @@ fn check_topology_subset(
     if !missing_inflow_lag.is_empty() {
         return Err(SddpError::from(ValidationReason::PolicyLoad(
             PolicyLoadReason::BoundaryLagCoefficientsMissing {
-                missing: missing_inflow_lag,
+                missing: missing_inflow_lag
+                    .iter()
+                    .map(|&(id, depth)| (hydro_label(hydros, EntityId(id)), depth))
+                    .collect(),
             },
         )));
     }
@@ -1240,6 +1270,10 @@ fn check_topology_subset(
 /// is recorded in the returned report either way; `strict` changes only
 /// whether the load itself proceeds, never a coefficient, a tally, or another
 /// reject.
+///
+/// Under [`BoundaryRowSet::All`] every returned record is active; under
+/// [`BoundaryRowSet::Active`] each keeps the source's flag. `scored` is kept
+/// as read either way.
 ///
 /// # Errors
 ///
@@ -1302,8 +1336,10 @@ pub fn load_boundary_cuts(
         fixed_windows,
         inflow_lag_depth: effective_inflow_lag_depth,
         study_seasons,
+        hydros,
         strict,
         destination_inflow_scheme,
+        cut_set,
     } = *request;
 
     let (index, stage_result) = read_boundary_pool(boundary_path, boundary_date)?;
@@ -1344,6 +1380,7 @@ pub fn load_boundary_cuts(
             boundary_path,
             study_seasons,
             &index.metadata.season_manifest,
+            hydros,
         )?
     } else {
         Vec::new()
@@ -1356,7 +1393,7 @@ pub fn load_boundary_cuts(
     // consumers of `stage_result.entity_manifest`'s identity hash it once.
     let identity_index = verifiable.then(|| build_identity_index(&stage_result.entity_manifest));
     if let Some(identity_index) = &identity_index {
-        check_topology_subset(current_manifest, identity_index)?;
+        check_topology_subset(current_manifest, identity_index, hydros)?;
     }
 
     // `BoundaryInjection` checks neither `num_stages`, `n_pools`, nor the graph
@@ -1439,6 +1476,7 @@ pub fn load_boundary_cuts(
                 boundary_date,
                 source_index,
                 identity_index,
+                hydros,
             )?;
             for record in &mut records {
                 record.coefficients = rebind_cut(record, &rebind);
@@ -1464,6 +1502,12 @@ pub fn load_boundary_cuts(
         )));
     }
 
+    if cut_set == BoundaryRowSet::All {
+        for record in &mut records {
+            record.is_active = true;
+        }
+    }
+
     Ok(ValidatedBoundaryCuts { records, report })
 }
 
@@ -1486,6 +1530,15 @@ impl ValidatedBoundaryCuts {
     #[must_use]
     pub fn report(&self) -> &BoundaryReconciliationReport {
         &self.report
+    }
+
+    /// The records whose active flag is set.
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|record| record.is_active)
+            .count()
     }
 
     /// Reconstruct a validated set from records a peer rank produced with
@@ -1770,7 +1823,9 @@ pub fn reconcile_boundary_policy(
         // check, never a user error.
         .with_inflow_lag_depth(setup.boundary_requirements().inflow_lag_depth())
         .with_study_seasons(&study_seasons)
+        .with_hydros(system.hydros())
         .with_strict(bp.strict)
+        .with_cut_set(bp.cut_set)
         .with_destination_inflow_scheme(raw_sampling_scheme(
             setup.inputs.scenario_libraries.training.inflow_scheme,
         )),
@@ -1793,7 +1848,7 @@ pub fn reconcile_boundary_policy(
 #[allow(clippy::unwrap_used, clippy::cast_possible_truncation)]
 mod tests {
     use chrono::NaiveDate;
-    use novomodelo_core::{AnticipatedCommitmentHistory, EntityId, SamplingScheme};
+    use novomodelo_core::{AnticipatedCommitmentHistory, EntityId, Hydro, SamplingScheme};
     use novomodelo_io::config::RawSamplingScheme;
     use novomodelo_io::test_support::{
         owned_piece_defaults, piece_defaults, stage_cuts_payload_defaults,
@@ -1829,6 +1884,17 @@ mod tests {
         anticipated_slot_at, chain_graph_manifest, inflow_lag_slot, next_month_anchor,
         storage_slot, transit_bucket_slot, transit_bucket_slot_over, ymd,
     };
+
+    /// A plant named `name` under `id`, for a rejection that cites it.
+    fn named_hydro(id: i32, name: &str) -> Hydro {
+        test_support::builders::make_hydro(
+            EntityId(id),
+            test_support::builders::HydroSpec {
+                name: name.to_string(),
+                ..test_support::builders::HydroSpec::default()
+            },
+        )
+    }
 
     /// Pool `pool`'s fixture `priced_state_date`: `2030-01-01` plus `pool`
     /// months, so every pool in a multi-pool checkpoint written by this
@@ -2854,12 +2920,15 @@ mod tests {
                 &[],
                 NEUTRAL_LOADING_FACTOR,
             )
-            .with_study_seasons(&study),
+            .with_study_seasons(&study)
+            .with_hydros(&[named_hydro(7, "FURNAS")]),
         );
 
         let msg = result.unwrap_err().to_string();
         assert!(
-            msg.contains("hydro 7"),
+            msg.ends_with(
+                r#": Hydro "FURNAS" (id=7) has a modeled inflow season/PAR-order entry in the current study but none in the boundary source (the boundary was fitted on a different set of inflow processes)"#
+            ),
             "must name the missing hydro: {msg}"
         );
     }
@@ -2892,10 +2961,18 @@ mod tests {
             }],
         );
 
-        let err = check_season_compatibility(std::path::Path::new("boundary.bin"), &study, &source)
-            .expect_err("a hand-built source with a truncated orders vector must be rejected");
+        let err = check_season_compatibility(
+            std::path::Path::new("boundary.bin"),
+            &study,
+            &source,
+            &[named_hydro(7, "FURNAS")],
+        )
+        .expect_err("a hand-built source with a truncated orders vector must be rejected");
         let msg = err.to_string();
-        assert!(msg.contains("hydro 7"), "must name the hydro: {msg}");
+        assert_eq!(
+            msg,
+            r#"configuration validation error: boundary policy at boundary.bin: Hydro "FURNAS" (id=7) carries 3 PAR orders in the current study but 2 in the boundary source"#
+        );
         assert!(
             msg.contains("3 PAR orders") && msg.contains("but 2"),
             "must name both order counts: {msg}"
@@ -3390,25 +3467,17 @@ mod tests {
         write_checkpoint_with_manifest(tmp.path(), 1, 1, &[10.0], &boundary);
 
         let current = vec![storage_slot(0), storage_slot(3), storage_slot(7)];
-        let result = load_boundary_cuts(&BoundaryLoadRequest::new(
-            tmp.path(),
-            fixture_priced_date(0),
-            3,
-            &current,
-            1_000_000.0,
-        ));
+        let result = load_boundary_cuts(
+            &BoundaryLoadRequest::new(tmp.path(), fixture_priced_date(0), 3, &current, 1_000_000.0)
+                .with_hydros(&[named_hydro(0, "FURNAS"), named_hydro(3, "ITAIPU")]),
+        );
 
         assert!(result.is_err(), "two unpriced hydros must reject");
-        let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("hydro 0"), "must name hydro 0: {msg}");
-        assert!(msg.contains("hydro 7"), "must name hydro 7: {msg}");
-        assert!(
-            msg.contains("different set of plants"),
-            "must use the storage-family wording: {msg}"
-        );
-        assert!(
-            !msg.contains("hydro 3"),
-            "must not name hydro 3, which the source does price: {msg}"
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            r#"configuration validation error: boundary policy does not price Hydro "FURNAS" (id=0), Hydro (id=7); it was trained on a different set of plants"#,
+            "names each unpriced hydro, by id alone when the study does not list it, and leaves \
+             out hydro 3, which the source does price"
         );
     }
 
@@ -3427,18 +3496,16 @@ mod tests {
             inflow_lag_slot(2, 1),
             inflow_lag_slot(2, 2),
         ];
-        let result = load_boundary_cuts(&BoundaryLoadRequest::new(
-            tmp.path(),
-            fixture_priced_date(0),
-            3,
-            &current,
-            1_000_000.0,
-        ));
+        let result = load_boundary_cuts(
+            &BoundaryLoadRequest::new(tmp.path(), fixture_priced_date(0), 3, &current, 1_000_000.0)
+                .with_hydros(&[named_hydro(2, "FURNAS")]),
+        );
 
         assert!(result.is_err(), "a missing lag depth must reject");
-        let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("hydro 2"), "must name hydro 2: {msg}");
-        assert!(msg.contains("lag depth 2"), "must name lag depth 2: {msg}");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            r#"configuration validation error: boundary policy has no inflow-lag coefficient for Hydro "FURNAS" (id=2) at lag depth 2: the boundary is lag-depth-incompatible with the current study"#
+        );
     }
 
     /// Given a source manifest that is a strict superset of the current
