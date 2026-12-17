@@ -61,6 +61,10 @@ use novomodelo_core::EntityId;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::column::RetiredColumnInstruction;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::production::ProductionReason;
 
 /// A single row of the `system/hydro_energy_productivity.parquet` override table.
 ///
@@ -92,7 +96,7 @@ static HYDRO_ENERGY_PRODUCTIVITY_COLUMNS: ParquetColumns = ParquetColumns {
     ],
     retired: &[(
         "reference_volume_hm3",
-        "declare reference_volume in system/hydro_production_models.json instead",
+        RetiredColumnInstruction::ReferenceVolumeMoved,
     )],
 };
 
@@ -132,7 +136,7 @@ pub fn parse_hydro_energy_productivity(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("hydro_energy_productivity[{row_idx}].hydro_id"),
-                    message: "value must not be null".to_string(),
+                    reason: SchemaReason::Common(Box::new(CommonReason::ValueNull)),
                 });
             }
 
@@ -218,7 +222,7 @@ fn validate_nonnegative(
         Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydro_energy_productivity[{row_idx}].{column}"),
-            message: format!("value must be finite and non-negative (>= 0.0), got {value}"),
+            reason: SchemaReason::Production(ProductionReason::ProductivityValueInvalid { value }),
         })
     }
 }
@@ -424,11 +428,12 @@ mod tests {
             &[Some(0.009)],
         );
         let tmp = write_parquet(&batch);
-        match parse_hydro_energy_productivity(tmp.path()) {
-            Err(LoadError::SchemaError { field, message, .. }) => {
+        let err = parse_hydro_energy_productivity(tmp.path()).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, .. } => {
                 assert_eq!(field, "reference_volume_hm3");
                 assert_eq!(
-                    message,
+                    err.schema_message().unwrap(),
                     "column \"reference_volume_hm3\" is no longer read; declare \
                      reference_volume in system/hydro_production_models.json instead"
                 );

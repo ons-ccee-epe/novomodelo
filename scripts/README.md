@@ -11,6 +11,10 @@ Helper scripts for Novomodelo, grouped by role.
 - **`rebrand/`** — the fork's rename tool. `rebrand.py paths|tokens|check`
   moves paths, rewrites contents and guards against leftovers, all driven by
   the one name map `map.toml`; `test_rebrand.py` covers it.
+- **`i18n/`** — CLI localization review tools (not CI gates).
+  `compare_goldens.py` prints the English and pt-BR CLI output goldens side by
+  side; `--changed <ref>` limits it to changed goldens, `--untranslated` to
+  lines still in English, `--format md` writes a markdown report.
 - **`pre-commit`** — the git pre-commit hook. Install with
   `ln -sf ../../scripts/pre-commit .git/hooks/pre-commit`.
 - **`build-profiling.sh`** — builds with the `profiling` profile into

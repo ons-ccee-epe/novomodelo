@@ -10,6 +10,7 @@ use novomodelo_stochastic::StochasticError;
 
 use crate::SimulationError;
 use crate::fpha_fitting::FphaFittingError;
+use crate::validation_reason::{ProductionModelReason, ValidationReason};
 
 /// Unified error type for SDDP algorithm operations.
 ///
@@ -49,7 +50,7 @@ pub enum SddpError {
     /// SDDP configuration is invalid (semantic errors not caught by the
     /// upstream loading pipeline).
     #[error("configuration validation error: {0}")]
-    Validation(String),
+    Validation(#[from] ValidationReason),
 
     /// A stage LP is too large for the solver's `i32` row and offset indices.
     #[error("stage {stage_id} LP {dimension} {value} exceeds the solver's i32 index limit")]
@@ -204,6 +205,9 @@ pub enum ForwardPassExportError {
     },
 }
 
+const _: () = assert!(std::mem::size_of::<SddpError>() <= 112);
+const _: () = assert!(std::mem::size_of::<crate::policy::full_fcf_load::FullFcfLoadError>() < 128);
+
 fn describe_writer(software: Option<&str>, version: &str) -> String {
     match (software.filter(|name| !name.is_empty()), version) {
         (Some(name), "") => format!("{name}, which recorded no version"),
@@ -303,7 +307,7 @@ impl From<EstimationError> for SddpError {
             EstimationError::Load(load_err) => Self::Io(load_err),
             EstimationError::Stochastic(stoch_err) => Self::Stochastic(stoch_err),
             EstimationError::Validation(validation_err) => {
-                Self::Validation(validation_err.to_string())
+                Self::from(ValidationReason::Internal(validation_err.to_string()))
             }
         }
     }
@@ -311,7 +315,9 @@ impl From<EstimationError> for SddpError {
 
 impl From<FphaFittingError> for SddpError {
     fn from(err: FphaFittingError) -> Self {
-        Self::Validation(err.to_string())
+        Self::from(ValidationReason::ProductionModel(
+            ProductionModelReason::FphaFitting(err),
+        ))
     }
 }
 
@@ -319,19 +325,60 @@ impl From<FphaFittingError> for SddpError {
 mod tests {
     use super::{ErrorClass, ForwardPassExportError, SddpError};
     use novomodelo_comm::CommError;
-    use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
+    use novomodelo_core::{EntityId, EntityLabel, ValidationError};
+    use novomodelo_io::schema_reason::common::CommonReason;
+    use novomodelo_io::{
+        ConstraintReason, LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION, SchemaReason,
+    };
     use novomodelo_solver::SolverError;
-    use novomodelo_stochastic::StochasticError;
+    use novomodelo_stochastic::{
+        InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
+        StochasticError, UnsupportedNoiseMethodReason,
+    };
     use std::path::PathBuf;
 
     use crate::SimulationError;
     use crate::fpha_fitting::FphaFittingError;
+    use crate::validation_reason::{ProductionModelReason, ValidationReason};
+
+    fn non_positive_voltage() -> LoadError {
+        LoadError::SchemaError {
+            path: PathBuf::from("system/buses.json"),
+            field: "voltage".to_string(),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeFinitePositive {
+                name: "voltage",
+                value: -1.0,
+            })),
+        }
+    }
 
     fn assert_send_sync_static<E: std::error::Error + Send + Sync + 'static>() {}
 
     #[test]
     fn sddp_error_is_send_sync_static() {
         assert_send_sync_static::<SddpError>();
+    }
+
+    #[test]
+    fn internal_reason_converts_to_the_same_text() {
+        let err = SddpError::from(ValidationReason::Internal("slot overflow".to_owned()));
+        assert!(
+            matches!(err, SddpError::Validation(ValidationReason::Internal(text)) if text == "slot overflow")
+        );
+    }
+
+    #[test]
+    fn sddp_error_fits_the_size_budget() {
+        let sddp = std::mem::size_of::<SddpError>();
+        let full_fcf = std::mem::size_of::<crate::policy::full_fcf_load::FullFcfLoadError>();
+        assert!(
+            sddp <= 112,
+            "SddpError is {sddp} bytes, over the 112-byte budget"
+        );
+        assert!(
+            full_fcf < 128,
+            "FullFcfLoadError is {full_fcf} bytes, at or over the 128-byte result_large_err bound"
+        );
     }
 
     #[test]
@@ -357,9 +404,9 @@ mod tests {
 
     #[test]
     fn display_stochastic_variant_contains_stochastic_and_underlying_message() {
-        let inner = StochasticError::InsufficientData {
-            context: "hydro 7 has only 2 observations".to_string(),
-        };
+        let inner = StochasticError::from(InsufficientDataReason::Internal(
+            "hydro 7 has only 2 observations".to_owned(),
+        ));
         let err = SddpError::Stochastic(inner);
         let msg = err.to_string();
         assert!(msg.contains("stochastic"), "{msg}");
@@ -369,7 +416,9 @@ mod tests {
     #[test]
     fn display_io_variant_contains_io_and_underlying_message() {
         let inner = LoadError::ConstraintError {
-            description: "hydro cascade contains a cycle".to_string(),
+            reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
+                cycle_ids: vec![EntityId(1), EntityId(2)],
+            }]),
         };
         let err = SddpError::Io(inner);
         let msg = err.to_string();
@@ -382,7 +431,9 @@ mod tests {
 
     #[test]
     fn display_validation_variant_contains_message() {
-        let err = SddpError::Validation("forward_passes must be greater than zero".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal(
+            "forward_passes must be greater than zero".to_owned(),
+        ));
         let msg = err.to_string();
         assert!(msg.contains("validation"), "{msg}");
         assert!(
@@ -520,21 +571,16 @@ mod tests {
 
     #[test]
     fn from_stochastic_error() {
-        let inner = StochasticError::InsufficientData {
-            context: "hydro 7 has only 2 observations".to_string(),
-        };
+        let inner = StochasticError::from(InsufficientDataReason::Internal(
+            "hydro 7 has only 2 observations".to_owned(),
+        ));
         let err: SddpError = inner.into();
         assert!(matches!(err, SddpError::Stochastic(_)));
     }
 
     #[test]
     fn from_load_error() {
-        let inner = LoadError::SchemaError {
-            path: PathBuf::from("system/buses.json"),
-            field: "voltage".to_string(),
-            message: "must be positive".to_string(),
-        };
-        let err: SddpError = inner.into();
+        let err: SddpError = non_positive_voltage().into();
         assert!(matches!(err, SddpError::Io(_)));
     }
 
@@ -553,13 +599,18 @@ mod tests {
     #[test]
     fn from_fpha_fitting_error_wraps_as_validation() {
         let inner = FphaFittingError::InsufficientPoints {
-            hydro: r#"Hydro "Itaipu" (id=66)"#.to_string(),
+            hydro: EntityLabel::hydro("Itaipu", EntityId(66)),
             count: 1,
         };
         let display_msg = inner.to_string();
         let err: SddpError = inner.into();
         assert!(
-            matches!(err, SddpError::Validation(ref msg) if *msg == display_msg),
+            matches!(
+                err,
+                SddpError::Validation(ValidationReason::ProductionModel(
+                    ProductionModelReason::FphaFitting(ref wrapped)
+                )) if wrapped.to_string() == display_msg
+            ),
             "expected Validation wrapping the FphaFittingError display output, got {err:?}"
         );
     }
@@ -569,13 +620,13 @@ mod tests {
         let variants: Vec<SddpError> = vec![
             SddpError::Solver(SolverError::Infeasible),
             SddpError::Communication(CommError::InvalidCommunicator),
-            SddpError::Stochastic(StochasticError::InsufficientData {
-                context: "no data".to_string(),
-            }),
+            SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                "no data".to_owned(),
+            ))),
             SddpError::Io(LoadError::ConstraintError {
-                description: "cycle".to_string(),
+                reason: ConstraintReason::SchemaPhaseIncomplete,
             }),
-            SddpError::Validation("bad config".to_string()),
+            SddpError::Validation(ValidationReason::Internal("bad config".to_owned())),
             SddpError::Infeasible {
                 stage: 0,
                 iteration: 1,
@@ -603,12 +654,12 @@ mod tests {
             SddpError::Communication(CommError::InvalidCommunicator),
             SddpError::Stochastic(StochasticError::InvalidCorrelation {
                 profile_name: "test".to_string(),
-                reason: "bad value".to_string(),
+                reason: InvalidCorrelationReason::Internal("bad value".to_owned()),
             }),
             SddpError::Io(LoadError::ConstraintError {
-                description: "test".to_string(),
+                reason: ConstraintReason::SchemaPhaseIncomplete,
             }),
-            SddpError::Validation("test validation".to_string()),
+            SddpError::Validation(ValidationReason::Internal("test validation".to_owned())),
             SddpError::Infeasible {
                 stage: 1,
                 iteration: 2,
@@ -639,19 +690,17 @@ mod tests {
             StochasticError::InvalidParParameters {
                 hydro_id: 1,
                 stage_id: 2,
-                reason: "bad order".to_string(),
+                reason: InvalidParParametersReason::Internal("bad order".to_owned()),
             },
             StochasticError::InvalidCorrelation {
                 profile_name: "test".to_string(),
-                reason: "bad value".to_string(),
+                reason: InvalidCorrelationReason::Internal("bad value".to_owned()),
             },
-            StochasticError::InsufficientData {
-                context: "no data".to_string(),
-            },
+            StochasticError::from(InsufficientDataReason::Internal("no data".to_owned())),
             StochasticError::UnsupportedNoiseMethod {
                 method: "sobol".to_string(),
                 stage_id: 0,
-                reason: "unsupported".to_string(),
+                reason: UnsupportedNoiseMethodReason::Internal("unsupported".to_owned()),
             },
             StochasticError::DimensionExceedsCapacity {
                 dim: 10,
@@ -673,13 +722,13 @@ mod tests {
     fn every_error_variant_has_its_class() {
         let table = [
             (
-                SddpError::Stochastic(StochasticError::InsufficientData {
-                    context: "no data".to_string(),
-                }),
+                SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                    "no data".to_owned(),
+                ))),
                 ErrorClass::InvalidInput,
             ),
             (
-                SddpError::Validation("bad config".to_string()),
+                SddpError::Validation(ValidationReason::Internal("bad config".to_owned())),
                 ErrorClass::InvalidInput,
             ),
             (
@@ -691,23 +740,19 @@ mod tests {
                 ErrorClass::InvalidInput,
             ),
             (
-                SddpError::Io(LoadError::ParseError {
-                    path: PathBuf::from("config.json"),
-                    message: "unexpected end of input".to_string(),
-                }),
+                SddpError::Io(LoadError::json(
+                    "config.json",
+                    &serde::de::Error::custom("unexpected end of input"),
+                )),
                 ErrorClass::InvalidInput,
             ),
             (
-                SddpError::Io(LoadError::SchemaError {
-                    path: PathBuf::from("system/buses.json"),
-                    field: "voltage".to_string(),
-                    message: "must be positive".to_string(),
-                }),
+                SddpError::Io(non_positive_voltage()),
                 ErrorClass::InvalidInput,
             ),
             (
                 SddpError::Io(LoadError::ConstraintError {
-                    description: "cycle".to_string(),
+                    reason: ConstraintReason::SchemaPhaseIncomplete,
                 }),
                 ErrorClass::InvalidInput,
             ),
@@ -838,9 +883,9 @@ mod tests {
                 ErrorClass::Solver,
             ),
             (
-                SimulationError::Stochastic(StochasticError::InsufficientData {
-                    context: "no data".to_string(),
-                }),
+                SimulationError::Stochastic(StochasticError::from(
+                    InsufficientDataReason::Internal("no data".to_owned()),
+                )),
                 ErrorClass::InvalidInput,
             ),
             (

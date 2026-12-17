@@ -24,6 +24,8 @@ use crate::LoadError;
 use crate::scenarios::{
     InflowAnnualComponentRow, InflowArCoefficientRow, InflowSeasonalStatsRow, LoadSeasonalStatsRow,
 };
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::scenarios::{OrphanKind, ScenariosReason};
 
 /// Assemble `Vec<InflowModel>` by joining seasonal stats with AR coefficients and
 /// annual component rows.
@@ -114,10 +116,10 @@ pub fn assemble_inflow_models(
             return Err(LoadError::SchemaError {
                 path: Path::new("scenarios/inflow_annual_component.parquet").to_path_buf(),
                 field: "inflow_annual_component".to_string(),
-                message: format!(
-                    "duplicate row for (hydro_id={}, stage_id={})",
-                    key.0.0, key.1,
-                ),
+                reason: SchemaReason::Scenarios(ScenariosReason::DuplicateAnnualRow {
+                    hydro_id: key.0.0,
+                    stage_id: key.1,
+                }),
             });
         }
     }
@@ -147,7 +149,7 @@ pub fn assemble_inflow_models(
             coeff_map.keys(),
             Path::new("scenarios/inflow_ar_coefficients.parquet"),
             "inflow_ar_coefficients",
-            "AR coefficients",
+            OrphanKind::ArCoefficients,
         );
     }
 
@@ -156,7 +158,7 @@ pub fn assemble_inflow_models(
             annual_map.keys(),
             Path::new("scenarios/inflow_annual_component.parquet"),
             "inflow_annual_component",
-            "annual_component rows",
+            OrphanKind::AnnualComponentRows,
         );
     }
 
@@ -168,24 +170,21 @@ fn report_orphaned_keys<'a, I>(
     keys: I,
     path: &Path,
     field: &str,
-    label: &str,
+    kind: OrphanKind,
 ) -> Result<Vec<InflowModel>, LoadError>
 where
     I: IntoIterator<Item = &'a (EntityId, i32)>,
 {
-    let mut orphan_keys: Vec<_> = keys.into_iter().collect();
-    orphan_keys.sort_by_key(|(id, stage)| (id.0, *stage));
-    let orphan_descriptions: Vec<String> = orphan_keys
-        .iter()
-        .map(|(id, stage)| format!("(hydro_id={}, stage_id={})", id.0, stage))
-        .collect();
+    let mut orphan_keys: Vec<(i32, i32)> =
+        keys.into_iter().map(|(id, stage)| (id.0, *stage)).collect();
+    orphan_keys.sort_unstable();
     Err(LoadError::SchemaError {
         path: path.to_path_buf(),
         field: field.to_string(),
-        message: format!(
-            "orphaned {label} for {} have no matching inflow_seasonal_stats row",
-            orphan_descriptions.join(", ")
-        ),
+        reason: SchemaReason::Scenarios(ScenariosReason::OrphanedRows {
+            kind,
+            keys: orphan_keys,
+        }),
     })
 }
 
@@ -340,14 +339,15 @@ mod tests {
 
         let err = assemble_inflow_models(stats, coefficients, vec![]).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("inflow_ar_coefficients"),
                     "field should mention inflow_ar_coefficients, got: {field}"
                 );
-                assert!(
-                    message.contains("orphaned"),
-                    "message should contain 'orphaned', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "orphaned AR coefficients for (hydro_id=5, stage_id=0) have no matching \
+                     inflow_seasonal_stats row"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -505,14 +505,15 @@ mod tests {
 
         let err = assemble_inflow_models(stats, vec![], annual_components).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("inflow_annual_component"),
                     "field should mention inflow_annual_component, got: {field}"
                 );
-                assert!(
-                    message.contains("orphaned"),
-                    "message should contain 'orphaned', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "orphaned annual_component rows for (hydro_id=2, stage_id=0) have no matching \
+                     inflow_seasonal_stats row"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -546,14 +547,14 @@ mod tests {
 
         let err = assemble_inflow_models(stats, vec![], annual_components).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("inflow_annual_component"),
                     "field should mention inflow_annual_component, got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "duplicate row for (hydro_id=1, stage_id=0)"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),

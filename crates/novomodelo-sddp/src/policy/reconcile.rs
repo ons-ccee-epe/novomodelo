@@ -18,10 +18,12 @@
 //! state dimension's source coefficient is itself always `0.0`.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use chrono::NaiveDate;
 use novomodelo_core::AnticipatedCommitmentHistory;
 use novomodelo_core::EntityId;
+use novomodelo_core::EntityLabel;
 use novomodelo_core::Hydro;
 use novomodelo_core::hydro_label;
 use novomodelo_io::ENTITY_SLOT_DATE_SENTINEL;
@@ -33,6 +35,7 @@ use novomodelo_io::decode_slot_date;
 use serde::Serialize;
 
 use crate::SddpError;
+use crate::validation_reason::{ReconcileReason, ValidationReason};
 
 /// Tolerance (hours) for treating a target slot's covered-month overlap as
 /// exactly `H_w` — the `Blend`-vs-`Renormalize` dividing line. Calendar-day
@@ -69,9 +72,36 @@ pub(crate) enum RebindOp {
     /// rather than returning it, so it never appears in a successfully built
     /// op vector.
     Reject {
-        /// Human-readable rejection reason.
-        reason: String,
+        /// Why the slot cannot be resolved.
+        reason: RejectReason,
     },
+}
+
+/// Why a target slot is rejected.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RejectReason {
+    /// A user-facing reconciliation refusal.
+    Reconcile(ReconcileReason),
+    /// An internal invariant failure.
+    Internal(String),
+}
+
+impl From<RejectReason> for ValidationReason {
+    fn from(reason: RejectReason) -> Self {
+        match reason {
+            RejectReason::Reconcile(reason) => Self::Reconcile(reason),
+            RejectReason::Internal(text) => Self::Internal(text),
+        }
+    }
+}
+
+impl fmt::Display for RejectReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reconcile(reason) => fmt::Display::fmt(reason, f),
+            Self::Internal(text) => f.write_str(text),
+        }
+    }
 }
 
 /// `(entity_type, entity_id, subindex)` — the identity a reconciliation join
@@ -148,25 +178,32 @@ pub(crate) fn build_source_interval_index(
             continue;
         }
         let Some(start) = decode_slot_date(slot.interval_start) else {
-            return Err(SddpError::Validation(format!(
-                "boundary policy source forward-family slot (entity_id={}, subindex={}) has an \
-                 undecodable interval_start {}",
-                slot.entity_id, slot.subindex, slot.interval_start
+            return Err(SddpError::from(ValidationReason::Reconcile(
+                ReconcileReason::SourceIntervalStartUndecodable {
+                    entity_id: slot.entity_id,
+                    subindex: slot.subindex,
+                    interval_start: slot.interval_start,
+                },
             )));
         };
         let Some(end) = decode_slot_date(slot.interval_end) else {
-            return Err(SddpError::Validation(format!(
-                "boundary policy source forward-family slot (entity_id={}, subindex={}) has an \
-                 undecodable interval_end {}",
-                slot.entity_id, slot.subindex, slot.interval_end
+            return Err(SddpError::from(ValidationReason::Reconcile(
+                ReconcileReason::SourceIntervalEndUndecodable {
+                    entity_id: slot.entity_id,
+                    subindex: slot.subindex,
+                    interval_end: slot.interval_end,
+                },
             )));
         };
         let hours = positive_hours(start, end);
         if hours <= 0.0 {
-            return Err(SddpError::Validation(format!(
-                "boundary policy source forward-family slot (entity_id={}, subindex={}) has a \
-                 non-positive delivery interval: interval_start={}, interval_end={}",
-                slot.entity_id, slot.subindex, slot.interval_start, slot.interval_end
+            return Err(SddpError::from(ValidationReason::Reconcile(
+                ReconcileReason::SourceIntervalNonPositive {
+                    entity_id: slot.entity_id,
+                    subindex: slot.subindex,
+                    interval_start: slot.interval_start,
+                    interval_end: slot.interval_end,
+                },
             )));
         }
         index
@@ -270,7 +307,9 @@ pub(crate) fn build_rebind(
             boundary_date,
             hydros,
         ) {
-            RebindOp::Reject { reason } => return Err(SddpError::Validation(reason)),
+            RebindOp::Reject { reason } => {
+                return Err(SddpError::from(ValidationReason::from(reason)));
+            }
             op => ops.push(op),
         }
     }
@@ -334,10 +373,9 @@ fn resolve_storage(
     match by_identity.get(&slot_key(slot)) {
         Some(&pos) => RebindOp::Copy(pos),
         None => RebindOp::Reject {
-            reason: format!(
-                "boundary policy does not price {}; it was trained on a different set of plants",
-                hydro_label(hydros, EntityId(slot.entity_id))
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::StoragePlantNotPriced {
+                hydro: hydro_label(hydros, EntityId(slot.entity_id)),
+            }),
         },
     }
 }
@@ -381,12 +419,10 @@ fn resolve_inflow_lag(
 ) -> RebindOp {
     let Some(&pos) = by_identity.get(&slot_key(slot)) else {
         return RebindOp::Reject {
-            reason: format!(
-                "boundary policy has no inflow-lag coefficient for {} at lag depth {}: the \
-                 boundary is lag-depth-incompatible with the current study",
-                hydro_label(hydros, EntityId(slot.entity_id)),
-                slot.subindex
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::LagCoefficientMissing {
+                hydro: hydro_label(hydros, EntityId(slot.entity_id)),
+                depth: slot.subindex,
+            }),
         };
     };
 
@@ -398,14 +434,12 @@ fn resolve_inflow_lag(
     match (target_live, source_live) {
         (true, true) if target_date == source_date => RebindOp::Copy(pos),
         (true, true) => RebindOp::Reject {
-            reason: format!(
-                "boundary policy's inflow-lag coefficient for {} at lag depth {} \
-                 references a different past than the current study: boundary {}, current {}",
-                hydro_label(hydros, EntityId(slot.entity_id)),
-                slot.subindex,
-                render_reference_date(source_date),
-                render_reference_date(target_date),
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::LagReferenceDateDiffers {
+                hydro: hydro_label(hydros, EntityId(slot.entity_id)),
+                depth: slot.subindex,
+                boundary: render_reference_date(source_date),
+                current: render_reference_date(target_date),
+            }),
         },
         (false, _) | (_, false) => RebindOp::Copy(pos),
     }
@@ -466,20 +500,20 @@ fn resolve_by_interval_overlap(
     }
     let Some(start_w) = decode_slot_date(slot.interval_start) else {
         return RebindOp::Reject {
-            reason: format!(
-                "boundary policy target forward-family slot (entity_id={}, subindex={}) has an \
-                 undecodable interval_start {}",
-                slot.entity_id, slot.subindex, slot.interval_start
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::TargetIntervalStartUndecodable {
+                entity_id: slot.entity_id,
+                subindex: slot.subindex,
+                interval_start: slot.interval_start,
+            }),
         };
     };
     let Some(end_w) = decode_slot_date(slot.interval_end) else {
         return RebindOp::Reject {
-            reason: format!(
-                "boundary policy target forward-family slot (entity_id={}, subindex={}) has an \
-                 undecodable interval_end {}",
-                slot.entity_id, slot.subindex, slot.interval_end
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::TargetIntervalEndUndecodable {
+                entity_id: slot.entity_id,
+                subindex: slot.subindex,
+                interval_end: slot.interval_end,
+            }),
         };
     };
 
@@ -555,11 +589,11 @@ fn resolve_by_identity(
     match by_identity.get(&slot_key(slot)) {
         Some(&pos) => RebindOp::Copy(pos),
         None => RebindOp::Reject {
-            reason: format!(
+            reason: RejectReason::Internal(format!(
                 "target slot {i} (entity_type={}, entity_id={}, subindex={}) has no source \
                  counterpart",
                 slot.entity_type, slot.entity_id, slot.subindex
-            ),
+            )),
         },
     }
 }
@@ -725,6 +759,130 @@ pub struct ParOrderDifference {
     pub destination_order: u32,
 }
 
+/// The dropped-source counts of a superset boundary, per state family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupersetSummary {
+    /// Dropped source slots, summed over the families.
+    pub total: usize,
+    /// The families with a non-zero dropped count and that count, in the fixed family
+    /// order; `None` is the family of an identity no family claims.
+    pub per_family: Vec<(Option<StateFamily>, usize)>,
+}
+
+impl fmt::Display for SupersetSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let per_family = self
+            .per_family
+            .iter()
+            .map(|(family, count)| format!("{}: {count}", family_label(*family)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(
+            f,
+            "{} source slot(s) price entities this study does not model ({per_family})",
+            self.total
+        )
+    }
+}
+
+/// A superset boundary's dropped-source counts plus the dropped slots' source-study entity
+/// ids per family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedSourceDetail {
+    /// The dropped-source counts.
+    pub summary: SupersetSummary,
+    /// One group per family with dropped slot details, in the order of
+    /// [`SupersetSummary::per_family`].
+    pub groups: Vec<DroppedSourceGroup>,
+}
+
+impl fmt::Display for DroppedSourceDetail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.summary)?;
+        if self.groups.is_empty() {
+            return Ok(());
+        }
+        let groups = self
+            .groups
+            .iter()
+            .map(|group| {
+                let name = family_label(group.family);
+                let ids = group
+                    .ids
+                    .iter()
+                    .map(i32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                match group.span {
+                    Some((start, end)) => format!("{name} {ids} @ [{start}, {end})"),
+                    None => format!("{name} {ids}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        write!(f, "; source-study ids: {groups}")
+    }
+}
+
+/// The dropped source slots of one state family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedSourceGroup {
+    /// The state family; `None` is the family of an identity no family claims.
+    pub family: Option<StateFamily>,
+    /// The source study's entity ids, sorted and deduplicated; the checkpoint holds no
+    /// names.
+    pub ids: Vec<i32>,
+    /// The `[start, end)` span of the family's dated slots; `None` when none is dated.
+    pub span: Option<(NaiveDate, NaiveDate)>,
+}
+
+/// The PAR-order differences a console shows: the count, the destination scheme and the
+/// first pairs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParOrderDetail {
+    /// Every hydro-season pair whose order differs.
+    pub total: usize,
+    /// The destination study's inflow sampling scheme, never `Some(External)`; `None` is
+    /// an unknown scheme.
+    pub scheme: Option<RawSamplingScheme>,
+    /// The first pairs, each with its plant, in ascending `(hydro_id, season)`, up to the console
+    /// cap.
+    pub shown: Vec<(EntityLabel, ParOrderDifference)>,
+    /// The pairs beyond `shown`.
+    pub more: usize,
+}
+
+impl ParOrderDetail {
+    /// The English console lines: the header, one line per shown pair, then the count of
+    /// the pairs not shown.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let scheme = match self.scheme {
+            Some(RawSamplingScheme::InSample) => "in_sample",
+            Some(RawSamplingScheme::OutOfSample) => "out_of_sample",
+            Some(RawSamplingScheme::External) => "external",
+            Some(RawSamplingScheme::Historical) => "historical",
+            None => "unknown",
+        };
+        let mut lines = Vec::with_capacity(self.shown.len() + 2);
+        lines.push(format!(
+            "PAR order differs from the source at {} hydro-season pair(s); cuts loaded \
+             unchanged (destination inflow scheme: {scheme})",
+            self.total
+        ));
+        lines.extend(self.shown.iter().map(|(hydro, difference)| {
+            format!(
+                "  {hydro} season {}: source order {}, destination order {}",
+                difference.season, difference.source_order, difference.destination_order
+            )
+        }));
+        if self.more > 0 {
+            lines.push(format!("... and {} more", self.more));
+        }
+        lines
+    }
+}
+
 /// How a target transit bucket's coefficient was resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -817,22 +975,13 @@ impl BoundaryReconciliationReport {
         }
     }
 
-    fn families(&self) -> [(&'static str, FamilyTally); 5] {
+    fn families(&self) -> [(Option<StateFamily>, FamilyTally); 5] {
         [
-            (family_label(Some(StateFamily::HydroStorage)), self.storage),
-            (
-                family_label(Some(StateFamily::HydroInflowLag)),
-                self.inflow_lag,
-            ),
-            (
-                family_label(Some(StateFamily::HydroTransitBucket)),
-                self.transit_bucket,
-            ),
-            (
-                family_label(Some(StateFamily::AnticipatedThermalState)),
-                self.anticipated,
-            ),
-            (family_label(None), self.other_identity),
+            (Some(StateFamily::HydroStorage), self.storage),
+            (Some(StateFamily::HydroInflowLag), self.inflow_lag),
+            (Some(StateFamily::HydroTransitBucket), self.transit_bucket),
+            (Some(StateFamily::AnticipatedThermalState), self.anticipated),
+            (None, self.other_identity),
         ]
     }
 
@@ -874,34 +1023,31 @@ impl BoundaryReconciliationReport {
     /// is zero. Carries no framing and no per-slot examples — the caller
     /// supplies the framing.
     #[must_use]
-    pub fn superset_summary(&self) -> Option<String> {
-        let families = self.families();
-        let total: usize = families.iter().map(|(_, tally)| tally.dropped_source).sum();
-        if total == 0 {
+    pub fn superset_summary(&self) -> Option<SupersetSummary> {
+        let per_family: Vec<_> = self
+            .families()
+            .into_iter()
+            .filter(|(_, tally)| tally.dropped_source > 0)
+            .map(|(family, tally)| (family, tally.dropped_source))
+            .collect();
+        if per_family.is_empty() {
             return None;
         }
-        let per_family = families
-            .iter()
-            .filter(|(_, tally)| tally.dropped_source > 0)
-            .map(|(name, tally)| format!("{name}: {}", tally.dropped_source))
-            .collect::<Vec<_>>()
-            .join(", ");
-        Some(format!(
-            "{total} source slot(s) price entities this study does not model ({per_family})"
-        ))
+        let total = per_family.iter().map(|(_, count)| count).sum();
+        Some(SupersetSummary { total, per_family })
     }
 
-    /// [`Self::superset_summary`] followed by the dropped slots' source-study entity ids per
-    /// family, with the span of the delivery intervals of the families that carry one; `None`
-    /// when nothing is dropped. The checkpoint holds no names, so the ids are the source
-    /// study's.
+    /// [`Self::superset_summary`] with the dropped slots' source-study entity ids per
+    /// family and the span of the delivery intervals of the families that carry one; `None`
+    /// when nothing is dropped.
     #[must_use]
-    pub fn dropped_source_line(&self) -> Option<String> {
-        let mut line = self.superset_summary()?;
+    pub fn dropped_source_detail(&self) -> Option<DroppedSourceDetail> {
+        let summary = self.superset_summary()?;
         let groups = self
             .families()
             .into_iter()
-            .filter_map(|(name, _)| {
+            .filter_map(|(family, _)| {
+                let name = family_label(family);
                 let slots = || {
                     self.dropped_source_slots
                         .iter()
@@ -913,25 +1059,20 @@ impl BoundaryReconciliationReport {
                 }
                 ids.sort_unstable();
                 ids.dedup();
-                let ids = ids
-                    .iter()
-                    .map(i32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
                 let span = slots()
                     .filter_map(|slot| slot.interval)
                     .reduce(|(start, end), (s, e)| (start.min(s), end.max(e)));
-                Some(match span {
-                    Some((start, end)) => format!("{name} {ids} @ [{start}, {end})"),
-                    None => format!("{name} {ids}"),
-                })
+                Some(DroppedSourceGroup { family, ids, span })
             })
-            .collect::<Vec<_>>();
-        if !groups.is_empty() {
-            line.push_str("; source-study ids: ");
-            line.push_str(&groups.join("; "));
-        }
-        Some(line)
+            .collect();
+        Some(DroppedSourceDetail { summary, groups })
+    }
+
+    /// The English rendering of [`Self::dropped_source_detail`].
+    #[must_use]
+    pub fn dropped_source_line(&self) -> Option<String> {
+        self.dropped_source_detail()
+            .map(|detail| detail.to_string())
     }
 
     /// Per-family reconciliation breakdown, the anticipated coverage line,
@@ -945,7 +1086,8 @@ impl BoundaryReconciliationReport {
         }
         let families = self.families();
         let mut lines = Vec::with_capacity(families.len() + 1 + 3 * (DETAIL_LINES_SLOT_CAP + 1));
-        for (name, tally) in families {
+        for (family, tally) in families {
+            let name = family_label(family);
             lines.push(format!(
                 "{name}: COPY={}, FAN-OUT={}, FILLED={}, DEFAULT-0.0={}, DROP={}",
                 tally.copy,
@@ -975,44 +1117,48 @@ impl BoundaryReconciliationReport {
         lines
     }
 
-    /// The PAR-order difference count with a capped sample of the pairs, empty
+    /// The PAR-order difference count with a capped sample of the pairs, `None`
     /// when none differ or under the `external` scheme, whose lags are state, so
     /// the console omits them and the report keeps them; independent of
     /// `reconciled`. `hydros` are the study's plants, by which a pair names its plant; a plant
     /// not among them is cited by id alone.
     #[must_use]
-    pub fn par_order_difference_lines(&self, hydros: &[Hydro]) -> Vec<String> {
-        if self.par_order_differences.is_empty() {
-            return Vec::new();
+    pub fn par_order_detail(&self, hydros: &[Hydro]) -> Option<ParOrderDetail> {
+        if self.par_order_differences.is_empty()
+            || self.destination_inflow_scheme == Some(RawSamplingScheme::External)
+        {
+            return None;
         }
-        let scheme = match self.destination_inflow_scheme {
-            Some(RawSamplingScheme::External) => return Vec::new(),
-            Some(RawSamplingScheme::InSample) => "in_sample",
-            Some(RawSamplingScheme::OutOfSample) => "out_of_sample",
-            Some(RawSamplingScheme::Historical) => "historical",
-            None => "unknown",
-        };
-        let mut lines = Vec::with_capacity(DETAIL_LINES_SLOT_CAP + 2);
-        lines.push(format!(
-            "PAR order differs from the source at {} hydro-season pair(s); cuts loaded \
-             unchanged (destination inflow scheme: {scheme})",
-            self.par_order_differences.len()
-        ));
-        push_capped_lines(&mut lines, &self.par_order_differences, |difference| {
-            format!(
-                "  {} season {}: source order {}, destination order {}",
-                hydro_label(hydros, EntityId(difference.hydro_id)),
-                difference.season,
-                difference.source_order,
-                difference.destination_order
-            )
-        });
-        lines
+        let total = self.par_order_differences.len();
+        let shown: Vec<_> = self
+            .par_order_differences
+            .iter()
+            .take(DETAIL_LINES_SLOT_CAP)
+            .map(|&difference| {
+                (
+                    hydro_label(hydros, EntityId(difference.hydro_id)),
+                    difference,
+                )
+            })
+            .collect();
+        Some(ParOrderDetail {
+            total,
+            scheme: self.destination_inflow_scheme,
+            more: total - shown.len(),
+            shown,
+        })
+    }
+
+    /// The English rendering of [`Self::par_order_detail`]; empty when it is `None`.
+    #[must_use]
+    pub fn par_order_difference_lines(&self, hydros: &[Hydro]) -> Vec<String> {
+        self.par_order_detail(hydros)
+            .map_or_else(Vec::new, |detail| detail.lines())
     }
 }
 
 /// Per-list rendering cap of [`BoundaryReconciliationReport::detail_lines`] and
-/// [`BoundaryReconciliationReport::par_order_difference_lines`] — a
+/// [`BoundaryReconciliationReport::par_order_detail`] — a
 /// terminal-rendering concern only; the report's own vectors stay uncapped.
 const DETAIL_LINES_SLOT_CAP: usize = 5;
 
@@ -1184,10 +1330,10 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{
-        BoundaryReconciliationReport, FamilyTally, ParOrderDifference, RebindOp, SlotDetail,
-        TransitBucketResolution, build_boundary_fold, build_identity_index, build_rebind,
-        build_reconciliation_report, build_source_interval_index, dropped_source_positions,
-        rebind_cut, slot_detail,
+        BoundaryReconciliationReport, DroppedSourceDetail, DroppedSourceGroup, FamilyTally,
+        ParOrderDifference, RebindOp, SlotDetail, SupersetSummary, TransitBucketResolution,
+        build_boundary_fold, build_identity_index, build_rebind, build_reconciliation_report,
+        build_source_interval_index, dropped_source_positions, rebind_cut, slot_detail,
     };
     use crate::SddpError;
     use crate::test_support::{
@@ -3576,7 +3722,7 @@ mod tests {
         };
 
         assert_eq!(
-            report.superset_summary(),
+            report.superset_summary().map(|summary| summary.to_string()),
             Some(
                 "3 source slot(s) price entities this study does not model (storage: 2, \
                  anticipated: 1)"
@@ -3621,7 +3767,7 @@ mod tests {
         };
 
         assert_eq!(
-            report.superset_summary(),
+            report.superset_summary().map(|summary| summary.to_string()),
             Some(
                 "6 source slot(s) price entities this study does not model (storage: 1, \
                  anticipated: 5)"
@@ -3743,7 +3889,130 @@ mod tests {
         };
 
         assert!(report.dropped_source_line().is_some());
-        assert_eq!(report.dropped_source_line(), report.superset_summary());
+        assert_eq!(
+            report.dropped_source_line(),
+            report.superset_summary().map(|summary| summary.to_string())
+        );
+    }
+
+    /// Given dropped `storage` and `anticipated` slots in unsorted order, when
+    /// `dropped_source_detail` runs, then each family is one group in family order, with its
+    /// ids sorted and deduplicated and the span of its dated slots, and the detail renders as
+    /// `dropped_source_line` does.
+    #[test]
+    fn dropped_source_detail_groups_the_ids_per_family() {
+        let march = Some((ymd(2026, 3, 1), ymd(2026, 4, 1)));
+        let april = Some((ymd(2026, 4, 1), ymd(2026, 5, 1)));
+        let report = BoundaryReconciliationReport {
+            reconciled: true,
+            storage: FamilyTally {
+                dropped_source: 1,
+                ..FamilyTally::default()
+            },
+            anticipated: FamilyTally {
+                dropped_source: 4,
+                ..FamilyTally::default()
+            },
+            dropped_source_slots: vec![
+                dropped_slot("anticipated", 71, april),
+                dropped_slot("anticipated", 33, march),
+                dropped_slot("anticipated", 71, march),
+                dropped_slot("anticipated", 33, april),
+                dropped_slot("storage", 1, None),
+            ],
+            ..BoundaryReconciliationReport::default()
+        };
+
+        let expected = DroppedSourceDetail {
+            summary: SupersetSummary {
+                total: 5,
+                per_family: vec![
+                    (Some(StateFamily::HydroStorage), 1),
+                    (Some(StateFamily::AnticipatedThermalState), 4),
+                ],
+            },
+            groups: vec![
+                DroppedSourceGroup {
+                    family: Some(StateFamily::HydroStorage),
+                    ids: vec![1],
+                    span: None,
+                },
+                DroppedSourceGroup {
+                    family: Some(StateFamily::AnticipatedThermalState),
+                    ids: vec![33, 71],
+                    span: Some((ymd(2026, 3, 1), ymd(2026, 5, 1))),
+                },
+            ],
+        };
+        assert_eq!(report.dropped_source_detail(), Some(expected));
+        assert_eq!(
+            report
+                .dropped_source_detail()
+                .map(|detail| detail.to_string()),
+            report.dropped_source_line()
+        );
+        assert_eq!(
+            BoundaryReconciliationReport::default().dropped_source_detail(),
+            None
+        );
+    }
+
+    /// Given seven PAR-order differences, when `par_order_detail` runs, then the model carries
+    /// the first five, the two beyond them and the scheme, and its lines are
+    /// `par_order_difference_lines`.
+    #[test]
+    fn par_order_detail_caps_the_shown_pairs() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: (1..=7)
+                .map(|hydro_id| ParOrderDifference {
+                    hydro_id,
+                    season: 2,
+                    source_order: 4,
+                    destination_order: 3,
+                })
+                .collect(),
+            destination_inflow_scheme: Some(RawSamplingScheme::OutOfSample),
+            ..BoundaryReconciliationReport::default()
+        };
+
+        let detail = report.par_order_detail(&[]).unwrap();
+        assert_eq!(detail.total, 7);
+        assert_eq!(detail.scheme, Some(RawSamplingScheme::OutOfSample));
+        let shown: Vec<_> = detail
+            .shown
+            .iter()
+            .map(|(hydro, difference)| (hydro.to_string(), *difference))
+            .collect();
+        let expected: Vec<_> = report.par_order_differences[..5]
+            .iter()
+            .map(|difference| (format!("Hydro (id={})", difference.hydro_id), *difference))
+            .collect();
+        assert_eq!(shown, expected);
+        assert_eq!(detail.more, 2);
+        assert_eq!(detail.lines(), report.par_order_difference_lines(&[]));
+    }
+
+    /// Under the `external` scheme the model carries no detail while the report keeps every
+    /// difference; without differences there is none either.
+    #[test]
+    fn par_order_detail_is_none_under_the_external_scheme() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: vec![ParOrderDifference {
+                hydro_id: 1,
+                season: 0,
+                source_order: 2,
+                destination_order: 1,
+            }],
+            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            ..BoundaryReconciliationReport::default()
+        };
+
+        assert_eq!(report.par_order_detail(&[]), None);
+        assert_eq!(report.par_order_differences.len(), 1);
+        assert_eq!(
+            BoundaryReconciliationReport::default().par_order_detail(&[]),
+            None
+        );
     }
 
     /// A single fixed window one whole week fully inside a priced source month

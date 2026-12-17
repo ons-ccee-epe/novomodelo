@@ -1,0 +1,24 @@
+# case: no-hydros
+Modelos de UHE
+  Produção:     0 UHE
+  Evaporação:   0 linearizadas, 0 sem evaporação
+
+# case: all-constant
+Modelos de UHE
+  Produção:     4 constantes
+  Evaporação:   0 linearizadas, 4 sem evaporação
+
+# case: all-fpha
+Modelos de UHE
+  Produção:     165 FPHA (825 planos)
+  Evaporação:   162 linearizadas, 3 sem evaporação
+
+# case: mixed
+Modelos de UHE
+  Produção:     2 FPHA (10 planos), 2 constantes
+  Evaporação:   3 linearizadas, 1 sem evaporação
+
+# case: singular
+Modelos de UHE
+  Produção:     1 FPHA (1 plano), 1 constante
+  Evaporação:   1 linearizada, 1 sem evaporação

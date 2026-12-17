@@ -2,8 +2,9 @@
 //!
 //! This module provides the [`ValidationContext`] collector that every validation layer
 //! reports into, the [`ErrorKind`] and [`Severity`] enums, and the [`rules`] table. A layer
-//! adds a diagnostic only through [`ValidationContext::emit`], for a rule of
-//! [`rules::RULES`], and that rule supplies the diagnostic's kind and severity.
+//! adds a finding only through [`ValidationContext::record`], with a typed
+//! [`diagnostic::Diagnostic`] whose rule, one of [`rules::RULES`], supplies the finding's kind
+//! and severity.
 //!
 //! ## Design
 //!
@@ -11,24 +12,22 @@
 //! first problem.  This lets users see and fix every issue in a single iteration.
 //!
 //! ```
-//! use novomodelo_io::validation::{ValidationContext, rules::RULES};
-//!
-//! let missing_file = RULES
-//!     .iter()
-//!     .find(|rule| rule.id == "structural.2")
-//!     .expect("structural.2 is listed");
+//! use novomodelo_io::validation::ValidationContext;
+//! use novomodelo_io::validation::diagnostic::StructuralDiagnostic;
 //!
 //! let mut ctx = ValidationContext::new();
-//! ctx.emit(
-//!     missing_file,
+//! ctx.record(
 //!     "system/hydros.json",
 //!     None::<&str>,
-//!     "required file is missing",
+//!     StructuralDiagnostic::RequiredFileMissing {
+//!         file: "system/hydros.json",
+//!     },
 //! );
 //! assert!(ctx.has_errors());
 //! assert!(ctx.into_result().is_err());
 //! ```
 
+pub mod diagnostic;
 pub mod dimensional;
 pub mod productivity_resolution;
 pub mod referential;
@@ -42,9 +41,9 @@ use std::path::PathBuf;
 
 use novomodelo_core::entity_label::EntityKind;
 
-use crate::LoadError;
+use crate::{ConstraintReason, LoadError};
 
-use self::rules::ValidationRule;
+use self::diagnostic::Diagnostic;
 
 // ── Severity ─────────────────────────────────────────────────────────────────
 
@@ -106,20 +105,55 @@ pub enum ErrorKind {
 
 /// A single diagnostic emitted during validation.
 ///
-/// Each entry records the source file, the affected entity (if any), the kind of
-/// problem, and a human-readable message.
+/// Each entry records the source file, the affected entity (if any) and the
+/// typed finding; its severity, kind and text derive from the finding.
 #[derive(Debug, Clone)]
 pub struct ValidationEntry {
-    /// Severity of this diagnostic.
-    pub severity: Severity,
-    /// Categorised kind of the problem.
-    pub kind: ErrorKind,
     /// Path to the file in which the problem was detected.
     pub file: PathBuf,
     /// Optional identifier of the entity involved (e.g., `"hydro_042"`).
     pub entity: Option<String>,
-    /// Human-readable description of the problem.
-    pub message: String,
+    diagnostic: Diagnostic,
+}
+
+impl ValidationEntry {
+    /// The severity of the finding's rule.
+    #[must_use]
+    pub fn severity(&self) -> Severity {
+        self.diagnostic.rule().severity
+    }
+
+    /// The kind of the finding's rule.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        self.diagnostic.rule().kind
+    }
+
+    /// The finding's English text.
+    #[must_use]
+    pub fn message(&self) -> String {
+        self.diagnostic.to_string()
+    }
+
+    /// The typed finding.
+    #[must_use]
+    pub fn diagnostic(&self) -> &Diagnostic {
+        &self.diagnostic
+    }
+
+    /// The finding as one `[Kind] file (entity): text` line; `(entity)` is left out when the entity
+    /// is a plant or a bus that `text` already cites.
+    #[must_use]
+    pub fn line(&self, text: impl std::fmt::Display) -> String {
+        self.line_at(self.entity.as_deref(), text)
+    }
+
+    /// The finding's line with `entity` in place of the recorded entity.
+    #[must_use]
+    pub fn line_at(&self, entity: Option<&str>, text: impl std::fmt::Display) -> String {
+        let line = located_message(&self.file.display().to_string(), entity, &text.to_string());
+        format!("[{:?}] {line}", self.kind())
+    }
 }
 
 /// A diagnostic's `file (entity): message` text, without `(entity)` when the entity is a plant or
@@ -183,27 +217,24 @@ impl ValidationContext {
         Self::default()
     }
 
-    /// Adds a diagnostic for `rule`, with the rule's own kind and severity.
-    pub fn emit(
+    /// Adds a typed diagnostic.
+    pub fn record(
         &mut self,
-        rule: &ValidationRule,
         file: impl Into<PathBuf>,
         entity: Option<impl Into<String>>,
-        message: impl Into<String>,
+        diagnostic: impl Into<Diagnostic>,
     ) {
         self.entries.push(ValidationEntry {
-            severity: rule.severity,
-            kind: rule.kind,
             file: file.into(),
             entity: entity.map(Into::into),
-            message: message.into(),
+            diagnostic: diagnostic.into(),
         });
     }
 
     /// Returns `true` if any error-severity diagnostics have been collected.
     #[must_use]
     pub fn has_errors(&self) -> bool {
-        self.entries.iter().any(|e| e.severity == Severity::Error)
+        self.entries.iter().any(|e| e.severity() == Severity::Error)
     }
 
     /// Returns the number of error-severity diagnostics without allocating.
@@ -211,7 +242,7 @@ impl ValidationContext {
     pub fn error_count(&self) -> usize {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Error)
+            .filter(|e| e.severity() == Severity::Error)
             .count()
     }
 
@@ -220,7 +251,7 @@ impl ValidationContext {
     pub fn errors(&self) -> Vec<&ValidationEntry> {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Error)
+            .filter(|e| e.severity() == Severity::Error)
             .collect()
     }
 
@@ -229,7 +260,7 @@ impl ValidationContext {
     pub fn warnings(&self) -> Vec<&ValidationEntry> {
         self.entries
             .iter()
-            .filter(|e| e.severity == Severity::Warning)
+            .filter(|e| e.severity() == Severity::Warning)
             .collect()
     }
 
@@ -243,49 +274,41 @@ impl ValidationContext {
     /// # Errors
     ///
     /// Returns [`LoadError::ConstraintError`] if any error-severity diagnostics
-    /// were collected.  The `description` field contains all error messages
-    /// joined by newlines, formatted as `[ErrorKind] file (entity): message`;
-    /// `(entity)` is left out when the entity is a plant or a bus that the message already cites.
+    /// were collected.  Its text is all error messages joined by newlines, formatted as
+    /// `[ErrorKind] file (entity): message` with `(entity)` left out when the entity is a plant or a
+    /// bus that the message already cites, and its [`ConstraintReason::Findings`] reason carries the
+    /// error findings themselves.
     ///
     /// # Examples
     ///
     /// ```
-    /// use novomodelo_io::validation::{ValidationContext, rules::RULES};
-    ///
-    /// let stub_term = RULES
-    ///     .iter()
-    ///     .find(|rule| rule.id == "referential.11")
-    ///     .expect("referential.11 is listed");
+    /// use novomodelo_io::validation::ValidationContext;
+    /// use novomodelo_io::validation::diagnostic::ReferentialDiagnostic;
     ///
     /// let mut ctx = ValidationContext::new();
-    /// ctx.emit(
-    ///     stub_term,
+    /// ctx.record(
     ///     "constraints/generic_constraints.json",
     ///     Some("GenericConstraint 1 term[0]"),
-    ///     "GenericConstraint 1 term[0] references Contract 3 which is a stub entity with no LP effect",
+    ///     ReferentialDiagnostic::UndeclaredStubContract {
+    ///         constraint_id: 1,
+    ///         term_index: 0,
+    ///         contract_id: 3,
+    ///     },
     /// );
     /// assert!(ctx.into_result().is_ok());
     /// ```
     pub fn into_result(self) -> Result<(), LoadError> {
-        let error_messages: Vec<String> = self
+        let entries: Vec<ValidationEntry> = self
             .entries
-            .iter()
-            .filter(|e| e.severity == Severity::Error)
-            .map(|e| {
-                let line = located_message(
-                    &e.file.display().to_string(),
-                    e.entity.as_deref(),
-                    &e.message,
-                );
-                format!("[{:?}] {line}", e.kind)
-            })
+            .into_iter()
+            .filter(|e| e.severity() == Severity::Error)
             .collect();
 
-        if error_messages.is_empty() {
+        if entries.is_empty() {
             return Ok(());
         }
         Err(LoadError::ConstraintError {
-            description: error_messages.join("\n"),
+            reason: ConstraintReason::Findings(entries),
         })
     }
 }
@@ -295,7 +318,14 @@ impl ValidationContext {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::diagnostic::{
+        DimensionalDiagnostic, ProductivityResolutionDiagnostic, ReferentialDiagnostic,
+        SchemaDiagnostic, SobolDiagnostic, StructuralDiagnostic,
+    };
     use super::*;
+    use crate::schema_reason::common::CommonReason;
+    use crate::{JsonSyntaxError, ParseDetail, SchemaReason};
+    use novomodelo_core::{EntityId, EntityLabel};
 
     #[test]
     fn test_context_empty() {
@@ -318,23 +348,29 @@ mod tests {
     #[test]
     fn test_context_errors_collected() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "file missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
-        ctx.emit(
-            &rules::SCHEMA_FILE_UNPARSABLE,
+        ctx.record(
             "stages.json",
             None::<&str>,
-            "malformed JSON",
+            SchemaDiagnostic::FileUnparsable {
+                detail: ParseDetail::Json(JsonSyntaxError::from_serde_json(
+                    &serde::de::Error::custom("malformed JSON"),
+                )),
+            },
         );
-        ctx.emit(
-            &rules::SCHEMA_FILE_NONCONFORMING,
+        ctx.record(
             "system/buses.json",
             Some("bus_42"),
-            "missing field bus_id",
+            SchemaDiagnostic::FileNonconforming {
+                field: "bus_id".to_owned(),
+                reason: SchemaReason::Common(Box::new(CommonReason::ValueNull)),
+            },
         );
         assert!(
             ctx.has_errors(),
@@ -350,17 +386,22 @@ mod tests {
     #[test]
     fn test_context_warnings_not_errors() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
+        ctx.record(
             "system/thermals.json",
             Some("thermal_old"),
-            "max_generation=0 for all stages",
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
         );
-        ctx.emit(
-            &rules::SEMANTIC_SOBOL_OPENING_COUNT,
-            "scenarios/inflow_seasonal_stats.parquet",
+        ctx.record(
+            "stages.json",
             None::<&str>,
-            "residual bias detected",
+            SobolDiagnostic::OpeningCountNotPowerOfTwo {
+                stage_id: 3,
+                num_openings: 50,
+            },
         );
         assert!(
             !ctx.has_errors(),
@@ -380,30 +421,34 @@ mod tests {
     #[test]
     fn test_context_into_result_with_errors() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "required file is missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
         let result = ctx.into_result();
         assert!(result.is_err(), "context with errors should produce Err");
         let err = result.unwrap_err();
         let display = err.to_string();
         assert!(
-            display.contains("required file is missing"),
-            "error description should contain the original message, got: {display}"
+            display.contains("required file 'system/hydros.json' not found in case directory"),
+            "error description should contain the finding's text, got: {display}"
         );
     }
 
     #[test]
     fn test_context_into_result_warnings_only_is_ok() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
+        ctx.record(
             "system/thermals.json",
             Some("T1"),
-            "inactive thermal",
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
         );
         assert!(
             ctx.into_result().is_ok(),
@@ -414,29 +459,79 @@ mod tests {
     #[test]
     fn test_context_into_result_multiple_errors_joined() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "file alpha missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/buses.json",
             None::<&str>,
-            "file beta missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/buses.json",
+            },
         );
         let result = ctx.into_result();
         assert!(result.is_err());
         let description = result.unwrap_err().to_string();
         assert!(
-            description.contains("file alpha missing"),
+            description.contains("required file 'system/hydros.json' not found"),
             "description should contain first error, got: {description}"
         );
         assert!(
-            description.contains("file beta missing"),
+            description.contains("required file 'system/buses.json' not found"),
             "description should contain second error, got: {description}"
         );
+    }
+
+    #[test]
+    fn constraint_error_carries_the_error_entries() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/hydros.json",
+            Some("hydro_042"),
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
+        );
+        ctx.record(
+            "system/thermals.json",
+            Some("T1"),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+        ctx.record(
+            "system/buses.json",
+            None::<&str>,
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/buses.json",
+            },
+        );
+        let err = ctx.into_result().unwrap_err();
+        let LoadError::ConstraintError {
+            reason: ConstraintReason::Findings(entries),
+        } = &err
+        else {
+            unreachable!("into_result fails only with a Findings ConstraintError");
+        };
+        assert_eq!(entries.len(), 2);
+        let text = err.to_string();
+        let description = text.strip_prefix("constraint violation: ").unwrap();
+        assert_eq!(
+            description,
+            "[FileNotFound] system/hydros.json (hydro_042): required file \
+             'system/hydros.json' not found in case directory\n\
+             [FileNotFound] system/buses.json: required file 'system/buses.json' not found in \
+             case directory"
+        );
+        for (entry, line) in entries.iter().zip(description.lines()) {
+            assert_eq!(entry.line(entry.message()), line);
+        }
     }
 
     #[test]
@@ -503,31 +598,31 @@ mod tests {
 
     #[test]
     fn into_result_names_the_entity_once_per_line() {
-        use novomodelo_core::{EntityId, EntityLabel};
-
         let furnas = EntityLabel::hydro("FURNAS", EntityId(6));
         let doeste = EntityLabel::hydro("D'OESTE", EntityId(124));
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED,
-            "system/hydros.json",
+        ctx.record(
+            "system/fpha_hyperplanes.parquet",
             Some(furnas.to_string()),
-            format!("{furnas}: min_storage_hm3 (900) > max_storage_hm3 (800)"),
+            DimensionalDiagnostic::FphaHyperplanesMissing { hydro: furnas },
         );
-        ctx.emit(
-            &rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED,
-            "constraints/hydro_bounds.parquet",
+        ctx.record(
+            "system/hydro_production_models.json",
             Some("hydro_id=124, stage_id=0"),
-            format!("{doeste}: min_storage_hm3 (900) > max_storage_hm3 (800)"),
+            ProductivityResolutionDiagnostic::NotSupplied {
+                hydro: doeste,
+                stage_id: 0,
+            },
         );
         let err = ctx.into_result().unwrap_err();
         let expected = concat!(
-            r#"[InvalidValue] system/hydros.json: Hydro "FURNAS" (id=6): min_storage_hm3 (900) > max_storage_hm3 (800)"#,
+            r#"[DimensionMismatch] system/fpha_hyperplanes.parquet: Hydro "FURNAS" (id=6) is configured with FPHA model but has no FPHA hyperplanes"#,
             "\n",
-            r#"[InvalidValue] constraints/hydro_bounds.parquet (hydro_id=124, stage_id=0): Hydro "D'OESTE" (id=124): min_storage_hm3 (900) > max_storage_hm3 (800)"#,
+            r#"[DimensionMismatch] system/hydro_production_models.json (hydro_id=124, stage_id=0): no productivity_mw_per_m3s available for Hydro "D'OESTE" (id=124) at stage_id=0: not supplied by system/hydro_production_models.json and not present in system/hydro_energy_productivity.parquet"#,
         );
-        assert!(
-            matches!(&err, LoadError::ConstraintError { description } if description == expected),
+        assert_eq!(
+            err.to_string().strip_prefix("constraint violation: "),
+            Some(expected),
             "{err:?}"
         );
     }

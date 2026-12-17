@@ -1,0 +1,5 @@
+error: invalid UTF-8 was detected in one or more arguments
+
+Usage: novomodelo init [OPTIONS] [DIRECTORY]
+
+For more information, try '--help'.

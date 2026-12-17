@@ -20,11 +20,13 @@ use novomodelo_sddp::{
     BoundaryReconciliation, BoundaryReconciliationReport, HydroModelSummary, ModelProvenanceReport,
 };
 
+use crate::i18n::{Active as T, NumberText, PayloadText, SummaryText};
+
 fn hydro_model_summary_lines(summary: &HydroModelSummary) -> Vec<String> {
     vec![
-        console::style("Hydro models").bold().to_string(),
-        format!("  Production:    {}", format_production_line(summary)),
-        format!("  Evaporation:   {}", format_evaporation_line(summary)),
+        console::style(T::HYDRO_MODELS_HEADER).bold().to_string(),
+        T.hydro_production(summary.n_constant, summary.n_fpha, summary.total_planes),
+        T.hydro_evaporation(summary.n_evaporation, summary.n_no_evaporation),
     ]
 }
 
@@ -48,9 +50,9 @@ pub fn print_hydro_model_summary(out: &Term, summary: &HydroModelSummary) {
 /// assert_eq!(format_id_ranges(&[0, 2, 5]),    "0, 2, 5");
 /// assert_eq!(format_id_ranges(&[0, 1, 2, 7, 9, 10, 11]), "0–2, 7, 9–11");
 /// ```
-fn format_id_ranges<T>(ids: &[T]) -> String
+fn format_id_ranges<Id>(ids: &[Id]) -> String
 where
-    T: Copy + PartialEq + Display + Add<Output = T> + From<u8>,
+    Id: Copy + PartialEq + Display + Add<Output = Id> + From<u8>,
 {
     if ids.is_empty() {
         return String::new();
@@ -59,7 +61,7 @@ where
     let mut start = ids[0];
     let mut end = ids[0];
 
-    let format_segment = |start: T, end: T| {
+    let format_segment = |start: Id, end: Id| {
         if end == start {
             format!("{start}")
         } else {
@@ -68,7 +70,7 @@ where
     };
 
     for &r in &ids[1..] {
-        if r == end + T::from(1) {
+        if r == end + Id::from(1) {
             end = r;
         } else {
             segments.push(format_segment(start, end));
@@ -113,130 +115,74 @@ pub fn print_execution_topology(
     solver_name: &str,
     solver_version: Option<&str>,
 ) {
+    for line in execution_topology_lines(topology, n_threads, solver_name, solver_version) {
+        let _ = out.write_line(&line);
+    }
+}
+
+fn execution_topology_lines(
+    topology: &ExecutionTopology,
+    n_threads: usize,
+    solver_name: &str,
+    solver_version: Option<&str>,
+) -> Vec<String> {
     use novomodelo_comm::BackendKind;
 
-    let thread_word = if n_threads == 1 {
-        "rayon thread"
-    } else {
-        "rayon threads"
-    };
-
-    let _ = out.write_line(&console::style("Execution").bold().to_string());
-
-    let solver_line = match solver_version {
-        Some(v) => format!("{solver_name} {v}"),
-        None => solver_name.to_string(),
-    };
-    let _ = out.write_line(&format!("  Solver:    {solver_line}"));
+    let mut lines = vec![console::style(T::EXECUTION_HEADER).bold().to_string()];
+    lines.push(T.execution_solver(solver_name, solver_version));
 
     match topology.backend {
         BackendKind::Local => {
-            let _ = out.write_line("  Backend:   local");
-            let _ = out.write_line(&format!("  Host:      {}", topology.leader_hostname()));
-            let _ = out.write_line(&format!("  Threads:   {n_threads} {thread_word}"));
+            lines.push(T.execution_backend(T::EXECUTION_BACKEND_LOCAL));
+            lines.push(T.execution_host(topology.leader_hostname()));
+            lines.push(T.execution_threads(n_threads));
         }
         BackendKind::Mpi => {
-            let backend_detail = if let Some(ref mpi) = topology.mpi {
-                format!("MPI ({}, {})", mpi.library_version, mpi.standard_version)
-            } else {
-                "MPI".to_string()
-            };
-            let _ = out.write_line(&format!("  Backend:   {backend_detail}"));
+            let runtime = topology
+                .mpi
+                .as_ref()
+                .map(|mpi| (&mpi.library_version, &mpi.standard_version));
+            lines.push(T.execution_backend(T.execution_mpi(runtime)));
 
-            let thread_line = if let Some(ref mpi) = topology.mpi {
-                format!("{}, {n_threads} {thread_word} per rank", mpi.thread_level)
-            } else {
-                format!("{n_threads} {thread_word} per rank")
-            };
-            let _ = out.write_line(&format!("  Threads:   {thread_line}"));
+            let thread_level = topology.mpi.as_ref().map(|mpi| &mpi.thread_level);
+            lines.push(T.execution_threads_per_rank(thread_level, n_threads));
 
             let world_size = topology.world_size;
-            let rank_word = if world_size == 1 { "rank" } else { "ranks" };
             let num_hosts = topology.num_hosts();
             if num_hosts <= 1 {
-                let _ = out.write_line(&format!(
-                    "  Layout:    {world_size} {rank_word} on {}",
-                    topology.leader_hostname()
-                ));
+                lines.push(T.execution_layout_single_host(world_size, topology.leader_hostname()));
             } else {
-                let _ = out.write_line(&format!(
-                    "  Layout:    {world_size} {rank_word} across {num_hosts} nodes"
-                ));
+                lines.push(T.execution_layout_multi_host(world_size, num_hosts));
                 for host in &topology.hosts {
-                    let count = host.ranks.len();
-                    let rank_count_word = if count == 1 { "rank" } else { "ranks" };
                     let range = format_id_ranges(&host.ranks);
-                    let _ = out.write_line(&format!(
-                        "    {}: ranks {range}  ({count} {rank_count_word})",
-                        host.hostname
-                    ));
+                    lines.push(T.execution_host_ranks(&host.hostname, range, host.ranks.len()));
                 }
             }
 
             if let Some(ref slurm) = topology.slurm {
-                let mut slurm_parts: Vec<String> = vec![format!("job {}", slurm.job_id)];
-                if let Some(ref node_list) = slurm.node_list {
-                    slurm_parts.push(format!("nodes {node_list}"));
-                }
-                if let Some(cpus) = slurm.cpus_per_task {
-                    slurm_parts.push(format!("{cpus} CPUs/task"));
-                }
-                let _ = out.write_line(&format!("  SLURM:     {}", slurm_parts.join(", ")));
+                lines.push(T.execution_slurm(
+                    &slurm.job_id,
+                    slurm.node_list.as_ref(),
+                    slurm.cpus_per_task,
+                ));
             }
         }
         BackendKind::Auto => {
-            let _ = out.write_line(&format!("  Backend:   {:?}", topology.backend));
-            let _ = out.write_line(&format!("  Threads:   {n_threads} {thread_word}"));
+            lines.push(T.execution_backend(format!("{:?}", topology.backend)));
+            lines.push(T.execution_threads(n_threads));
         }
     }
-}
-
-/// Plane-source qualifiers (precomputed vs. computed from geometry) belong to
-/// the model provenance section, not here.
-fn format_production_line(summary: &HydroModelSummary) -> String {
-    match (summary.n_constant, summary.n_fpha) {
-        (0, 0) => "0 hydros".to_string(),
-        (n_const, 0) => format!("{n_const} constant"),
-        (0, n_fpha) => format!("{n_fpha} FPHA ({} planes)", summary.total_planes),
-        (n_const, n_fpha) => format!(
-            "{n_fpha} FPHA ({} planes), {n_const} constant",
-            summary.total_planes
-        ),
-    }
-}
-
-/// Reference-volume source qualifiers (user-supplied vs. midpoint) belong to
-/// the model provenance section.
-fn format_evaporation_line(summary: &HydroModelSummary) -> String {
-    format!(
-        "{} linearized, {} without",
-        summary.n_evaporation, summary.n_no_evaporation,
-    )
+    lines
 }
 
 fn setup_summary_lines(timings: &SetupTimings) -> Vec<String> {
     vec![
-        console::style("Setup").bold().to_string(),
-        format!(
-            "  Load:            {}",
-            format_split_duration(timings.load_seconds)
-        ),
-        format!(
-            "  Stochastic fit:  {}",
-            format_split_duration(timings.stochastic_fit_seconds)
-        ),
-        format!(
-            "  Production fit:  {}",
-            format_split_duration(timings.production_fit_seconds)
-        ),
-        format!(
-            "  Evaporation fit: {}",
-            format_split_duration(timings.evaporation_fit_seconds)
-        ),
-        format!(
-            "  Broadcast:       {}",
-            format_split_duration(timings.broadcast_seconds)
-        ),
+        console::style(T::SETUP_HEADER).bold().to_string(),
+        T.setup_load(format_split_duration(timings.load_seconds)),
+        T.setup_stochastic_fit(format_split_duration(timings.stochastic_fit_seconds)),
+        T.setup_production_fit(format_split_duration(timings.production_fit_seconds)),
+        T.setup_evaporation_fit(format_split_duration(timings.evaporation_fit_seconds)),
+        T.setup_broadcast(format_split_duration(timings.broadcast_seconds)),
     ]
 }
 
@@ -247,27 +193,19 @@ pub fn print_setup_summary(out: &Term, timings: &SetupTimings) {
     }
 }
 
-/// Returns `" (method, max order N)"` when AR method is known, or an empty
-/// string when AR is `NotApplicable`.
-fn provenance_ar_detail(report: &ModelProvenanceReport) -> String {
-    match (&report.inflow.ar_method, report.inflow.ar_max_order) {
-        (Some(method), Some(max_order)) => format!(" ({method}, max order {max_order})"),
-        _ => String::new(),
-    }
-}
-
 fn provenance_summary_lines(report: &ModelProvenanceReport) -> Vec<String> {
-    let ar_detail = provenance_ar_detail(report);
+    let inflow = &report.inflow;
     vec![
-        console::style("Model provenance").bold().to_string(),
-        format!("  Estimation path: {}", report.inflow.estimation_path),
-        format!("  Seasonal stats:  {}", report.inflow.seasonal_stats_source),
-        format!(
-            "  AR coefficients: {}{}",
-            report.inflow.ar_coefficients_source, ar_detail
+        console::style(T::PROVENANCE_HEADER).bold().to_string(),
+        T.provenance_estimation_path(&inflow.estimation_path),
+        T.provenance_seasonal_stats(&inflow.seasonal_stats_source),
+        T.provenance_ar_coefficients(
+            &inflow.ar_coefficients_source,
+            inflow.ar_method.as_ref(),
+            inflow.ar_max_order,
         ),
-        format!("  Correlation:     {}", report.inflow.correlation_source),
-        format!("  Opening tree:    {}", report.inflow.opening_tree_source),
+        T.provenance_correlation(&inflow.correlation_source),
+        T.provenance_opening_tree(&inflow.opening_tree_source),
     ]
 }
 
@@ -283,12 +221,14 @@ pub fn print_provenance_summary(out: &Term, report: &ModelProvenanceReport) {
 /// [`BoundaryReconciliationReport::tally_totals`].
 fn format_boundary_reconciliation_row(report: &BoundaryReconciliationReport) -> String {
     if !report.reconciled {
-        return "dimension-only load (entity manifest absent)".to_string();
+        return T::BOUNDARY_DIMENSION_ONLY.to_string();
     }
     let totals = report.tally_totals();
-    format!(
-        "{} copied, {} mapped by date, {} filled from storage, {} defaulted to 0.0",
-        totals.copy, totals.fan_out, totals.filled_from_storage, totals.default_zero
+    T.boundary_tally(
+        totals.copy,
+        totals.fan_out,
+        totals.filled_from_storage,
+        totals.default_zero,
     )
 }
 
@@ -301,26 +241,21 @@ fn boundary_summary_lines(
     hydros: &[Hydro],
 ) -> Vec<String> {
     let mut lines = vec![
-        console::style("Boundary policy").bold().to_string(),
-        format!("  Cuts loaded:    {loaded} ({active} active, priced at {boundary_date})"),
-        format!("  Source:         {}", path.display()),
-        format!(
-            "  Reconciliation: {}",
-            format_boundary_reconciliation_row(report)
-        ),
+        console::style(T::BOUNDARY_HEADER).bold().to_string(),
+        T.boundary_cuts_loaded(loaded, active, boundary_date),
+        T.boundary_source(path.display()),
+        T.boundary_reconciliation(format_boundary_reconciliation_row(report)),
     ];
-    if let Some(line) = report.dropped_source_line() {
-        lines.push(format!(
-            "  Dropped:        {}",
-            console::style(line).yellow()
-        ));
+    if let Some(detail) = report.dropped_source_detail() {
+        lines.push(T.boundary_dropped(console::style(T.boundary_dropped_detail(&detail)).yellow()));
     }
-    lines.extend(
-        report
-            .par_order_difference_lines(hydros)
-            .into_iter()
-            .map(|line| format!("  {line}")),
-    );
+    if let Some(detail) = report.par_order_detail(hydros) {
+        lines.extend(
+            T.par_order_detail(&detail)
+                .into_iter()
+                .map(|line| format!("  {line}")),
+        );
+    }
     lines
 }
 
@@ -337,18 +272,6 @@ pub fn print_boundary_summary(out: &Term, reconciled: &BoundaryReconciliation, h
     ) {
         let _ = out.write_line(&line);
     }
-}
-
-fn fmt_sci(v: f64) -> String {
-    let raw = format!("{v:.5e}");
-    if let Some(pos) = raw.find('e') {
-        let mantissa = &raw[..pos];
-        let exp_str = &raw[pos + 1..];
-        if let Ok(exp) = exp_str.parse::<i32>() {
-            return format!("{mantissa}e{exp}");
-        }
-    }
-    raw
 }
 
 /// Training convergence metrics and timing for display in the post-run summary.
@@ -503,11 +426,12 @@ pub struct SimulationSummary {
     pub parallelism: u32,
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn format_duration(ms: u64) -> String {
     let total_secs = ms / 1000;
     if total_secs < 60 {
-        let frac = (ms % 1000) / 100;
-        format!("{total_secs}.{frac}s")
+        let tenths = ms / 100;
+        format!("{}s", T.num_fixed(tenths as f64 / 10.0, 1))
     } else if total_secs < 3600 {
         let mins = total_secs / 60;
         let secs = total_secs % 60;
@@ -521,7 +445,7 @@ fn format_duration(ms: u64) -> String {
 
 fn format_convergence_detail(converged: bool, converged_at: Option<u64>, reason: &str) -> String {
     if converged && let Some(iter) = converged_at {
-        return format!("converged at iter {iter}");
+        return T.training_converged_at(iter);
     }
     reason.to_string()
 }
@@ -533,7 +457,7 @@ fn format_split_duration(seconds: f64) -> String {
         let ms = (seconds * 1000.0).round() as u64;
         format!("{ms}ms")
     } else if seconds < 60.0 {
-        format!("{seconds:.1}s")
+        format!("{}s", T.num_fixed(seconds, 1))
     } else if seconds < 3600.0 {
         let total = seconds.round() as u64;
         format!("{}m {}s", total / 60, total % 60)
@@ -559,7 +483,7 @@ fn format_pct(pct: f64) -> String {
     if pct > 0.0 && pct < 1.0 {
         "<1%".to_string()
     } else {
-        format!("{pct:.0}%")
+        format!("{}%", T.num_fixed(pct, 0))
     }
 }
 
@@ -596,11 +520,10 @@ fn format_phase_solve_wait(
         return String::new();
     }
     let solve = per_worker_mean_seconds(solve_cumulative, parallelism, phase_wall);
-    format!(
-        "   solve {} \u{b7} wait {} ({} of phase)",
+    T.training_phase_solve_wait(
         format_split_duration(solve),
         format_split_duration(wait),
-        format_pct(pct_of(wait, phase_wall))
+        format_pct(pct_of(wait, phase_wall)),
     )
 }
 
@@ -612,24 +535,25 @@ fn format_serial_breakdown(t: &TrainingSummary, serial_wall: f64) -> String {
     let cut_sync = t.serial_cut_sync_seconds.unwrap_or(0.0);
     let scheduling = t.serial_scheduling_seconds.unwrap_or(0.0);
 
-    let mut parts = vec![
-        format!("bound {}", format_split_duration(bound)),
-        format!("selection {}", format_split_duration(selection)),
-    ];
+    let allreduce = (allreduce > 0.0).then_some(allreduce);
+    let cut_sync = (cut_sync > 0.0).then_some(cut_sync);
     let mut accounted = bound + selection;
-    if allreduce > 0.0 {
-        parts.push(format!("allreduce {}", format_split_duration(allreduce)));
+    if let Some(allreduce) = allreduce {
         accounted += allreduce;
     }
-    if cut_sync > 0.0 {
-        parts.push(format!("sync {}", format_split_duration(cut_sync)));
+    if let Some(cut_sync) = cut_sync {
         accounted += cut_sync;
     }
     // Floor at `scheduling` so known component is never hidden below the residual clamp.
     let other = (serial_wall - accounted).max(scheduling).max(0.0);
-    parts.push(format!("other {}", format_split_duration(other)));
 
-    format!("   {}", parts.join(" \u{b7} "))
+    T.training_serial_breakdown(
+        format_split_duration(bound),
+        format_split_duration(selection),
+        allreduce.map(format_split_duration),
+        cut_sync.map(format_split_duration),
+        format_split_duration(other),
+    )
 }
 
 /// Three-line training `Time split` block; empty when phase-wall timing unavailable.
@@ -641,8 +565,7 @@ fn format_time_split_training(t: &TrainingSummary) -> Vec<String> {
     let total_s = t.total_time_ms as f64 / 1000.0;
 
     vec![
-        format!(
-            "  Time split:   Forward  {} ({}){}",
+        T.training_time_split_forward(
             format_split_duration(forward_wall),
             format_pct(pct_of(forward_wall, total_s)),
             format_phase_solve_wait(
@@ -650,10 +573,9 @@ fn format_time_split_training(t: &TrainingSummary) -> Vec<String> {
                 t.forward_wait_seconds,
                 t.parallelism,
                 forward_wall,
-            )
+            ),
         ),
-        format!(
-            "                Backward {} ({}){}",
+        T.training_time_split_backward(
             format_split_duration(backward_wall),
             format_pct(pct_of(backward_wall, total_s)),
             format_phase_solve_wait(
@@ -661,13 +583,12 @@ fn format_time_split_training(t: &TrainingSummary) -> Vec<String> {
                 t.backward_wait_seconds,
                 t.parallelism,
                 backward_wall,
-            )
+            ),
         ),
-        format!(
-            "                Serial   {} ({}){}",
+        T.training_time_split_serial(
             format_split_duration(serial_wall),
             format_pct(pct_of(serial_wall, total_s)),
-            format_serial_breakdown(t, serial_wall)
+            format_serial_breakdown(t, serial_wall),
         ),
     ]
 }
@@ -676,33 +597,23 @@ fn format_time_split_training(t: &TrainingSummary) -> Vec<String> {
 /// Lazy runs annotate the pool total per-stage so it's comparable to per-solve rows-in-LP figures.
 /// Boundary-loaded cuts split the generated count when `total_rows_loaded > 0`.
 fn policy_rows_lines(t: &TrainingSummary) -> Vec<String> {
-    let per_stage = if t.rows_in_lp_solve_count > 0 && t.num_stages > 0 {
+    let mean_active_per_stage = if t.rows_in_lp_solve_count > 0 && t.num_stages > 0 {
         #[allow(clippy::cast_precision_loss)]
         let avg = t.total_rows_active as f64 / f64::from(t.num_stages);
-        format!("  (mean {avg:.1} active/stage)")
+        Some(avg)
     } else {
-        String::new()
+        None
     };
-    let loaded_annotation = if t.total_rows_loaded > 0 {
-        let this_run = t.total_rows_generated.saturating_sub(t.total_rows_loaded);
-        format!(
-            " ({this_run} this run + {} loaded boundary)",
-            t.total_rows_loaded
-        )
-    } else {
-        String::new()
-    };
-    let mut out = vec![format!(
-        "  Policy rows:  {} active / {} generated{loaded_annotation}{per_stage}",
-        t.total_rows_active, t.total_rows_generated
+    let mut out = vec![T.training_policy_rows(
+        t.total_rows_active,
+        t.total_rows_generated,
+        t.total_rows_loaded,
+        mean_active_per_stage,
     )];
     if t.rows_in_lp_solve_count > 0 {
         #[allow(clippy::cast_precision_loss)]
         let mean = t.rows_in_lp_total as f64 / t.rows_in_lp_solve_count as f64;
-        out.push(format!(
-            "  Rows in LP/solve:  mean {mean:.1}, max {}  (over {} solves)",
-            t.rows_in_lp_max, t.rows_in_lp_solve_count
-        ));
+        out.push(T.training_rows_in_lp(mean, t.rows_in_lp_max, t.rows_in_lp_solve_count));
     }
     out
 }
@@ -713,36 +624,24 @@ fn training_summary_lines(t: &TrainingSummary) -> Vec<String> {
 
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
-        "{} ({} iterations, {convergence_detail})",
-        console::style(format!("Training complete in {duration}")).bold(),
-        t.iterations
+        "{} {}",
+        console::style(T.training_complete(duration)).bold(),
+        T.training_iterations(t.iterations, convergence_detail)
     ));
-    lines.push(format!(
-        "  Lower bound:  {} $/stage",
-        fmt_sci(t.lower_bound)
-    ));
-    lines.push(format!(
-        "  Upper bound:  {} +/- {} $/stage",
-        fmt_sci(t.upper_bound),
-        fmt_sci(t.upper_bound_std)
-    ));
-    if let Some(initial) = t.initial_gap_percent {
-        lines.push(format!(
-            "  Gap:          {:.5}% (started at {:.5}%)",
-            t.gap_percent, initial
-        ));
-    } else {
-        lines.push(format!("  Gap:          {:.5}%", t.gap_percent));
-    }
+    lines.push(T.training_lower_bound(t.lower_bound));
+    lines.push(T.training_upper_bound(t.upper_bound, t.upper_bound_std));
+    lines.push(T.training_gap(t.gap_percent, t.initial_gap_percent));
     lines.extend(policy_rows_lines(t));
-    lines.push(format!(
-        "  LP solves:    {} ({} first-try, {} retried, {} failed)",
-        t.total_lp_solves, t.total_first_try, t.total_retried, t.total_failed
+    lines.push(T.lp_solves(
+        t.total_lp_solves,
+        t.total_first_try,
+        t.total_retried,
+        t.total_failed,
     ));
     if t.iterations > 0 {
         #[allow(clippy::cast_precision_loss)]
         let avg_iter_ms = t.total_time_ms as f64 / t.iterations as f64;
-        lines.push(format!("  Avg iter:     {avg_iter_ms:.0}ms"));
+        lines.push(T.training_avg_iter(avg_iter_ms));
     }
     lines.extend(format_time_split_training(t));
     lines
@@ -760,47 +659,38 @@ fn simulation_summary_lines(sim: &SimulationSummary) -> Vec<String> {
 
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
-        "{} ({} scenarios)",
-        console::style(format!("Simulation complete in {duration}")).bold(),
-        sim.n_scenarios
+        "{} {}",
+        console::style(T.simulation_complete(duration)).bold(),
+        T.simulation_scenarios(sim.n_scenarios)
     ));
-    lines.push(format!(
-        "  Completed: {}  Failed: {}",
-        sim.completed, sim.failed
-    ));
+    lines.push(T.simulation_completed_failed(sim.completed, sim.failed));
     if let (Some(mean), Some(std)) = (sim.mean_cost, sim.std_cost) {
         let ci95 = if sim.n_scenarios >= 2 {
             1.96 * std / (f64::from(sim.n_scenarios)).sqrt()
         } else {
             0.0
         };
-        lines.push(format!(
-            "  Expected cost: {mean:.5e} +/- {ci95:.5e} (std: {std:.5e})"
-        ));
+        lines.push(T.simulation_expected_cost(mean, ci95, std));
     }
-    lines.push(format!(
-        "  LP solves:    {} ({} first-try, {} retried, {} failed)",
-        sim.total_lp_solves, sim.total_first_try, sim.total_retried, sim.total_failed_solves
+    lines.push(T.lp_solves(
+        sim.total_lp_solves,
+        sim.total_first_try,
+        sim.total_retried,
+        sim.total_failed_solves,
     ));
     if sim.completed > 0 {
         #[allow(clippy::cast_precision_loss)]
         let avg_s = sim.total_time_ms as f64 / 1000.0 / f64::from(sim.completed);
-        lines.push(format!("  Avg/scenario: {avg_s:.3}s"));
+        lines.push(T.simulation_avg_scenario(avg_s));
     }
     #[allow(clippy::cast_precision_loss)]
     let total_s = sim.total_time_ms as f64 / 1000.0;
     let solver = per_worker_mean_seconds(sim.total_solve_time_seconds, sim.parallelism, total_s);
     let other = (total_s - solver).max(0.0);
-    lines.push(format!(
-        "  Time split:   Solver {} ({:.0}%)",
-        format_split_duration(solver),
-        pct_of(solver, total_s)
-    ));
-    lines.push(format!(
-        "                Other  {} ({:.0}%)",
-        format_split_duration(other),
-        pct_of(other, total_s)
-    ));
+    lines.push(
+        T.simulation_time_split_solver(format_split_duration(solver), pct_of(solver, total_s)),
+    );
+    lines.push(T.simulation_time_split_other(format_split_duration(other), pct_of(other, total_s)));
     lines
 }
 
@@ -814,9 +704,9 @@ pub fn print_simulation_summary(out: &Term, sim: &SimulationSummary) {
 fn output_path_line(output_dir: &Path, write_secs: f64) -> String {
     format!(
         "{} {}/ {}",
-        console::style("Output written to").bold(),
+        console::style(T::OUTPUT_WRITTEN_LABEL).bold(),
         console::style(output_dir.display()).dim(),
-        console::style(format!("({write_secs:.1}s)")).dim()
+        console::style(T.output_write_duration(write_secs)).dim()
     )
 }
 
@@ -832,6 +722,8 @@ mod tests {
     use std::path::PathBuf;
 
     use console::Term;
+
+    use crate::i18n::{Active as T, NumberText, PayloadText, SummaryText};
 
     use super::{
         SimulationSummary, TrainingSummary, format_duration, format_split_duration,
@@ -906,19 +798,15 @@ mod tests {
         t.rows_in_lp_max = 18;
         let lines = policy_rows_lines(&t);
         assert_eq!(lines.len(), 2, "lazy run shows pool line + rows-in-LP line");
-        assert!(lines[0].contains("480 active / 1200 generated"));
         // Pool total annotated per-stage (480 / 40 stages = 12.0) — same basis as
         // the per-solve rows-in-LP figures below.
         assert!(
-            lines[0].contains("mean 12.0 active/stage"),
-            "pool line must carry the per-stage average for lazy runs: {:?}",
+            lines[0].contains(&T.training_policy_rows(480, 1200, 0, Some(12.0))),
+            "pool line must carry the counts and the per-stage average for lazy runs: {:?}",
             lines[0]
         );
         assert!(
-            lines[1].contains("Rows in LP/solve")
-                && lines[1].contains("mean 12.0")
-                && lines[1].contains("max 18")
-                && lines[1].contains("over 120 solves"),
+            lines[1].contains(&T.training_rows_in_lp(12.0, 18, 120)),
             "rows-in-LP line: {:?}",
             lines[1]
         );
@@ -929,11 +817,13 @@ mod tests {
         let lines = policy_rows_lines(&t);
         assert_eq!(lines.len(), 1, "non-lazy run shows only the pool line");
         assert!(
-            !lines.iter().any(|l| l.contains("Rows in LP/solve")),
+            !lines
+                .iter()
+                .any(|l| l.contains(T::TRAINING_ROWS_IN_LP_LABEL)),
             "non-lazy run must not show the rows-in-LP line: {lines:?}"
         );
         assert!(
-            !lines[0].contains("active/stage"),
+            !lines[0].contains(T::TRAINING_POLICY_PER_STAGE_UNIT),
             "non-lazy run must not annotate the pool line per-stage: {:?}",
             lines[0]
         );
@@ -952,8 +842,7 @@ mod tests {
         let lines = policy_rows_lines(&t);
         assert_eq!(lines.len(), 1);
         assert!(
-            lines[0]
-                .contains("10009 active / 10009 generated (9 this run + 10000 loaded boundary)"),
+            lines[0].contains(&T.training_policy_rows(10_009, 10_009, 10_000, None)),
             "loaded > 0 must split the generated count: {:?}",
             lines[0]
         );
@@ -966,7 +855,7 @@ mod tests {
 
         let lines = policy_rows_lines(&t);
         assert!(
-            !lines[0].contains("loaded boundary"),
+            !lines[0].contains(T::TRAINING_POLICY_LOADED_BOUNDARY_LABEL),
             "loaded == 0 must render exactly as today, with no annotation: {:?}",
             lines[0]
         );
@@ -1007,12 +896,14 @@ mod tests {
         let s = training_summary_lines(&make_training_summary()).join("\n");
 
         assert!(
-            s.contains("Training complete"),
-            "training summary must contain 'Training complete'"
+            s.contains(T::TRAINING_COMPLETE_PREFIX),
+            "training summary must contain {:?}",
+            T::TRAINING_COMPLETE_PREFIX
         );
         assert!(
-            !s.contains("Simulation"),
-            "training summary must never mention 'Simulation', got: {s}"
+            !s.contains(T::SIMULATION_COMPLETE_PREFIX),
+            "training summary must never mention {:?}, got: {s}",
+            T::SIMULATION_COMPLETE_PREFIX
         );
     }
 
@@ -1034,12 +925,14 @@ mod tests {
         let simulation_s = simulation_summary_lines(&sim).join("\n");
 
         assert!(
-            training_s.contains("Training complete"),
-            "training summary must contain 'Training complete'"
+            training_s.contains(T::TRAINING_COMPLETE_PREFIX),
+            "training summary must contain {:?}",
+            T::TRAINING_COMPLETE_PREFIX
         );
         assert!(
-            simulation_s.contains("Simulation complete"),
-            "simulation summary must contain 'Simulation complete'"
+            simulation_s.contains(T::SIMULATION_COMPLETE_PREFIX),
+            "simulation summary must contain {:?}",
+            T::SIMULATION_COMPLETE_PREFIX
         );
     }
 
@@ -1051,9 +944,10 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
+        let needle = T.num_sci(100.5);
         assert!(
-            s.contains("1.00500e2"),
-            "summary must contain '1.00500e2' (scientific notation) for lower_bound = 100.5, got: {s}"
+            s.contains(&needle),
+            "summary must contain {needle:?} (scientific notation) for lower_bound = 100.5, got: {s}"
         );
     }
 
@@ -1067,9 +961,10 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
+        let needle = T.training_converged_at(38);
         assert!(
-            s.contains("converged at iter 38"),
-            "summary must contain 'converged at iter 38', got: {s}"
+            s.contains(&needle),
+            "summary must contain {needle:?}, got: {s}"
         );
     }
 
@@ -1111,9 +1006,10 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
+        let needle = T.num_sci(45230.41);
         assert!(
-            s.contains("4.52304e4"),
-            "summary must contain '4.52304e4' (scientific notation) for lower_bound = 45230.41, got: {s}"
+            s.contains(&needle),
+            "summary must contain {needle:?} (scientific notation) for lower_bound = 45230.41, got: {s}"
         );
     }
 
@@ -1136,9 +1032,10 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
+        let needle = T.training_policy_rows(480, 1200, 0, Some(12.0));
         assert!(
-            s.contains("480 active / 1200 generated"),
-            "summary must contain policy row counts, got: {s}"
+            s.contains(&needle),
+            "summary must contain policy row counts {needle:?}, got: {s}"
         );
     }
 
@@ -1148,15 +1045,19 @@ mod tests {
     fn format_time_split_training_forward_line_shows_solve_and_wait() {
         let s = training_summary_lines(&make_training_summary()).join("\n");
 
-        let forward_line = s.lines().find(|l| l.contains("Forward"));
+        let forward_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX));
         assert!(forward_line.is_some(), "expected a Forward line in: {s}");
         let forward_line = forward_line.expect("checked above");
         assert!(
-            forward_line.contains("solve") && forward_line.contains("wait"),
+            forward_line.contains(T::TRAINING_PHASE_SOLVE_LABEL)
+                && forward_line.contains(T::TRAINING_PHASE_WAIT_LABEL),
             "Forward line must show the solve/wait decomposition, got: {forward_line:?}"
         );
         assert!(
-            s.lines().any(|l| l.contains("Serial")),
+            s.lines()
+                .any(|l| l.contains(T::TRAINING_TIME_SPLIT_SERIAL_PREFIX)),
             "summary must contain a Serial line, got: {s}"
         );
     }
@@ -1169,19 +1070,25 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
-        let backward_line = s.lines().find(|l| l.contains("Backward"));
+        let backward_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX));
         assert!(backward_line.is_some(), "expected a Backward line in: {s}");
         let backward_line = backward_line.expect("checked above");
         assert!(
-            !backward_line.contains("solve") && !backward_line.contains("wait"),
+            !backward_line.contains(T::TRAINING_PHASE_SOLVE_LABEL)
+                && !backward_line.contains(T::TRAINING_PHASE_WAIT_LABEL),
             "Backward line must omit the solve/wait decomposition when solve data is absent, got: {backward_line:?}"
         );
 
-        let forward_line = s.lines().find(|l| l.contains("Forward"));
+        let forward_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX));
         assert!(forward_line.is_some(), "expected a Forward line in: {s}");
         let forward_line = forward_line.expect("checked above");
         assert!(
-            forward_line.contains("solve") && forward_line.contains("wait"),
+            forward_line.contains(T::TRAINING_PHASE_SOLVE_LABEL)
+                && forward_line.contains(T::TRAINING_PHASE_WAIT_LABEL),
             "Forward line must still decompose into solve/wait when its own data is present, got: {forward_line:?}"
         );
     }
@@ -1194,11 +1101,13 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
-        let forward_line = s.lines().find(|l| l.contains("Forward"));
+        let forward_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX));
         assert!(forward_line.is_some(), "expected a Forward line in: {s}");
         let forward_line = forward_line.expect("checked above");
         assert!(
-            !forward_line.contains("solve"),
+            !forward_line.contains(T::TRAINING_PHASE_SOLVE_LABEL),
             "zero parallelism must never be rendered as 'solve 0', got: {forward_line:?}"
         );
     }
@@ -1238,7 +1147,7 @@ mod tests {
 
         let s = training_summary_lines(&training).join("\n");
         assert!(
-            !s.contains("Time split"),
+            !s.contains(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX),
             "the training Time split block must be omitted entirely when phase-wall data is unavailable, got: {s}"
         );
     }
@@ -1264,24 +1173,23 @@ mod tests {
         let expected_other = (serial_wall - bound - selection).max(scheduling).max(0.0);
 
         let s = training_summary_lines(&training).join("\n");
-        let serial_line = s.lines().find(|l| l.contains("Serial"));
+        let serial_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_SERIAL_PREFIX));
         assert!(serial_line.is_some(), "expected a Serial line in: {s}");
         let serial_line = serial_line.expect("checked above");
 
-        assert!(
-            serial_line.contains(&format!("bound {}", format_split_duration(bound))),
-            "got: {serial_line}"
+        let breakdown = T.training_serial_breakdown(
+            format_split_duration(bound),
+            format_split_duration(selection),
+            None::<String>,
+            None::<String>,
+            format_split_duration(expected_other),
         );
+        assert!(serial_line.contains(&breakdown), "got: {serial_line}");
         assert!(
-            serial_line.contains(&format!("selection {}", format_split_duration(selection))),
-            "got: {serial_line}"
-        );
-        assert!(
-            serial_line.contains(&format!("other {}", format_split_duration(expected_other))),
-            "got: {serial_line}"
-        );
-        assert!(
-            !serial_line.contains("allreduce") && !serial_line.contains("sync"),
+            !serial_line.contains(T::TRAINING_SERIAL_ALLREDUCE_LABEL)
+                && !serial_line.contains(T::TRAINING_SERIAL_SYNC_LABEL),
             "zero MPI serial components must collapse into other, got: {serial_line}"
         );
     }
@@ -1528,13 +1436,10 @@ mod tests {
         let summary = make_hydro_model_summary_mixed();
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let production = T.hydro_production(2, 2, 10);
         assert!(
-            s.contains("2 FPHA"),
-            "mixed summary must contain '2 FPHA', got: {s}"
-        );
-        assert!(
-            s.contains("planes"),
-            "mixed summary must contain 'planes', got: {s}"
+            s.contains(&production),
+            "mixed summary must contain {production:?}, got: {s}"
         );
         assert!(
             !s.contains("loaded"),
@@ -1556,9 +1461,10 @@ mod tests {
         let summary = make_hydro_model_summary_all_constant();
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let production = T.hydro_production(4, 0, 0);
         assert!(
-            s.contains("constant"),
-            "all-constant summary must contain 'constant', got: {s}"
+            s.contains(&production),
+            "all-constant summary must contain {production:?}, got: {s}"
         );
         assert!(
             !s.contains("FPHA"),
@@ -1597,13 +1503,10 @@ mod tests {
         };
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let production = T.hydro_production(0, 2, 7);
         assert!(
-            s.contains("2 FPHA"),
-            "pure-fpha summary must contain '2 FPHA', got: {s}"
-        );
-        assert!(
-            s.contains("7 planes"),
-            "pure-fpha summary must contain '7 planes', got: {s}"
+            s.contains(&production),
+            "pure-fpha summary must contain {production:?}, got: {s}"
         );
         assert!(
             !s.contains("loaded"),
@@ -1626,8 +1529,9 @@ mod tests {
         let s = hydro_model_summary_lines(&summary).join("\n");
 
         assert!(
-            s.contains("Hydro models"),
-            "summary must contain 'Hydro models' header, got: {s}"
+            s.contains(T::HYDRO_MODELS_HEADER),
+            "summary must contain {:?} header, got: {s}",
+            T::HYDRO_MODELS_HEADER
         );
     }
 
@@ -1641,9 +1545,10 @@ mod tests {
             s.contains("10"),
             "mixed summary must contain plane count '10', got: {s}"
         );
+        let production = T.hydro_production(2, 2, 10);
         assert!(
-            s.contains("2 constant"),
-            "mixed summary must contain '2 constant', got: {s}"
+            s.contains(&production),
+            "mixed summary must contain {production:?}, got: {s}"
         );
     }
 
@@ -1653,9 +1558,10 @@ mod tests {
         let summary = make_hydro_model_summary_all_fpha();
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let production = T.hydro_production(0, 165, 825);
         assert!(
-            s.contains("165 FPHA"),
-            "all-fpha summary must contain '165 FPHA', got: {s}"
+            s.contains(&production),
+            "all-fpha summary must contain {production:?}, got: {s}"
         );
         assert!(
             s.contains("825"),
@@ -1690,9 +1596,10 @@ mod tests {
         };
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let evaporation = T.hydro_evaporation(1, 1);
         assert!(
-            s.contains("1 linearized"),
-            "evaporation line must contain the literal '1 linearized', got: {s}"
+            s.contains(&evaporation),
+            "evaporation line must contain the literal {evaporation:?}, got: {s}"
         );
         assert!(
             !s.contains("v_ref"),
@@ -1713,9 +1620,10 @@ mod tests {
         let summary = make_hydro_model_summary_mixed();
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let evaporation = T.hydro_evaporation(3, 1);
         assert!(
-            s.contains("3 linearized"),
-            "evaporation line must contain '3 linearized' (count-only), got: {s}"
+            s.contains(&evaporation),
+            "evaporation line must contain {evaporation:?} (count-only), got: {s}"
         );
     }
 
@@ -1756,9 +1664,10 @@ mod tests {
             n_default_midpoint_ref: 2,
         };
         let s = hydro_model_summary_lines(&summary).join("\n");
+        let evaporation = T.hydro_evaporation(2, 0);
         assert!(
-            s.contains("2 linearized"),
-            "all-midpoint must contain '2 linearized', got: {s}"
+            s.contains(&evaporation),
+            "all-midpoint must contain {evaporation:?}, got: {s}"
         );
         assert!(
             !s.contains("v_ref"),
@@ -1794,13 +1703,10 @@ mod tests {
             !s.contains("user"),
             "evaporation reference qualifier 'user' must be relocated out of the display, got: {s}"
         );
+        let evaporation = T.hydro_evaporation(3, 1);
         assert!(
-            s.contains("3 linearized"),
-            "all-user-supplied must contain '3 linearized', got: {s}"
-        );
-        assert!(
-            s.contains("1 without"),
-            "all-user-supplied must contain '1 without', got: {s}"
+            s.contains(&evaporation),
+            "all-user-supplied must contain {evaporation:?}, got: {s}"
         );
     }
 
@@ -1832,9 +1738,10 @@ mod tests {
             !s.contains("midpoint"),
             "evaporation reference qualifier 'midpoint' must be relocated out of the display, got: {s}"
         );
+        let evaporation = T.hydro_evaporation(3, 1);
         assert!(
-            s.contains("3 linearized"),
-            "mixed must contain '3 linearized', got: {s}"
+            s.contains(&evaporation),
+            "mixed must contain {evaporation:?}, got: {s}"
         );
     }
 
@@ -1847,9 +1754,10 @@ mod tests {
             !s.contains("v_ref"),
             "zero-evaporation must NOT contain 'v_ref', got: {s}"
         );
+        let evaporation = T.hydro_evaporation(0, 4);
         assert!(
-            s.contains("0 linearized"),
-            "zero-evaporation must contain '0 linearized', got: {s}"
+            s.contains(&evaporation),
+            "zero-evaporation must contain {evaporation:?}, got: {s}"
         );
     }
 
@@ -1917,28 +1825,34 @@ mod tests {
         let s = setup_summary_lines(&timings).join("\n");
 
         assert!(
-            s.contains("Setup"),
-            "output must contain 'Setup' header, got: {s}"
+            s.contains(T::SETUP_HEADER),
+            "output must contain {:?} header, got: {s}",
+            T::SETUP_HEADER
         );
         assert!(
-            s.contains("Load"),
-            "output must contain 'Load' label, got: {s}"
+            s.contains(T::SETUP_LOAD_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_LOAD_LABEL
         );
         assert!(
-            s.contains("Stochastic fit"),
-            "output must contain 'Stochastic fit' label, got: {s}"
+            s.contains(T::SETUP_STOCHASTIC_FIT_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_STOCHASTIC_FIT_LABEL
         );
         assert!(
-            s.contains("Production fit"),
-            "output must contain 'Production fit' label, got: {s}"
+            s.contains(T::SETUP_PRODUCTION_FIT_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_PRODUCTION_FIT_LABEL
         );
         assert!(
-            s.contains("Evaporation fit"),
-            "output must contain 'Evaporation fit' label, got: {s}"
+            s.contains(T::SETUP_EVAPORATION_FIT_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_EVAPORATION_FIT_LABEL
         );
         assert!(
-            s.contains("Broadcast"),
-            "output must contain 'Broadcast' label, got: {s}"
+            s.contains(T::SETUP_BROADCAST_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_BROADCAST_LABEL
         );
     }
 
@@ -2009,28 +1923,34 @@ mod tests {
         let report = make_provenance_report_full_estimation();
         let s = provenance_summary_lines(&report).join("\n");
         assert!(
-            s.contains("Model provenance"),
-            "output must contain header 'Model provenance', got: {s}"
+            s.contains(T::PROVENANCE_HEADER),
+            "output must contain header {:?}, got: {s}",
+            T::PROVENANCE_HEADER
         );
         assert!(
-            s.contains("Estimation path:"),
-            "output must contain 'Estimation path:' line, got: {s}"
+            s.contains(T::PROVENANCE_ESTIMATION_PATH_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_ESTIMATION_PATH_LABEL
         );
         assert!(
-            s.contains("Seasonal stats:"),
-            "output must contain 'Seasonal stats:' line, got: {s}"
+            s.contains(T::PROVENANCE_SEASONAL_STATS_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_SEASONAL_STATS_LABEL
         );
         assert!(
-            s.contains("AR coefficients:"),
-            "output must contain 'AR coefficients:' line, got: {s}"
+            s.contains(T::PROVENANCE_AR_COEFFICIENTS_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_AR_COEFFICIENTS_LABEL
         );
         assert!(
-            s.contains("Correlation:"),
-            "output must contain 'Correlation:' line, got: {s}"
+            s.contains(T::PROVENANCE_CORRELATION_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_CORRELATION_LABEL
         );
         assert!(
-            s.contains("Opening tree:"),
-            "output must contain 'Opening tree:' line, got: {s}"
+            s.contains(T::PROVENANCE_OPENING_TREE_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_OPENING_TREE_LABEL
         );
     }
 
@@ -2043,7 +1963,11 @@ mod tests {
             "output must contain 'full_estimation' estimation path, got: {s}"
         );
         assert!(
-            s.contains("(PACF, max order 6)"),
+            s.contains(&T.provenance_ar_coefficients(
+                ProvenanceSource::Estimated,
+                Some("PACF"),
+                Some(6)
+            )),
             "output must include AR method and max order parenthetical, got: {s}"
         );
     }
@@ -2061,8 +1985,9 @@ mod tests {
             "output must contain 'n/a' for NotApplicable sources, got: {s}"
         );
         assert!(
-            !s.contains("max order"),
-            "output must NOT contain 'max order' for deterministic case, got: {s}"
+            !s.contains(T::PROVENANCE_AR_MAX_ORDER_LABEL),
+            "output must NOT contain {:?} for deterministic case, got: {s}",
+            T::PROVENANCE_AR_MAX_ORDER_LABEL
         );
     }
 
@@ -2090,8 +2015,9 @@ mod tests {
             "output must contain 'user_file' for UserFile source, got: {s}"
         );
         assert!(
-            !s.contains("max order"),
-            "output must NOT contain 'max order' when ar_method is None, got: {s}"
+            !s.contains(T::PROVENANCE_AR_MAX_ORDER_LABEL),
+            "output must NOT contain {:?} when ar_method is None, got: {s}",
+            T::PROVENANCE_AR_MAX_ORDER_LABEL
         );
     }
 
@@ -2107,8 +2033,8 @@ mod tests {
             report.inflow.opening_tree_source = source;
             let lines = provenance_summary_lines(&report);
             for expected in [
-                format!("  Correlation:     {name}"),
-                format!("  Opening tree:    {name}"),
+                T.provenance_correlation(name),
+                T.provenance_opening_tree(name),
             ] {
                 assert!(
                     lines.contains(&expected),
@@ -2151,8 +2077,8 @@ mod tests {
             n_evaporation_ref_default_midpoint: 3,
         });
         let s = provenance_summary_lines(&report).join("\n");
-        assert!(s.contains("Model provenance"), "got: {s}");
-        assert!(s.contains("Estimation path:"), "got: {s}");
+        assert!(s.contains(T::PROVENANCE_HEADER), "got: {s}");
+        assert!(s.contains(T::PROVENANCE_ESTIMATION_PATH_LABEL), "got: {s}");
         assert!(
             !s.contains("Hydro production"),
             "hydro-production sub-section must not be rendered, got: {s}"
@@ -2231,21 +2157,21 @@ mod tests {
         let s = lines.join("\n");
 
         assert!(
-            s.contains("Boundary policy"),
-            "output must contain the 'Boundary policy' header, got: {s}"
+            s.contains(T::BOUNDARY_HEADER),
+            "output must contain the {:?} header, got: {s}",
+            T::BOUNDARY_HEADER
         );
         assert!(
-            s.contains("Cuts loaded:    10000 (405 active, priced at 2031-12-01)"),
+            s.contains(&T.boundary_cuts_loaded(10_000, 405, boundary_date)),
             "output must contain the aligned 'Cuts loaded:' row, got: {s}"
         );
         assert!(
-            s.contains("Source:         /case/boundary"),
+            s.contains(&T.boundary_source(Path::new("/case/boundary").display())),
             "output must contain the aligned 'Source:' row, got: {s}"
         );
         assert_eq!(
             lines[3],
-            "  Reconciliation: 2184 copied, 7 mapped by date, 3 filled from storage, 5 defaulted \
-             to 0.0",
+            T.boundary_reconciliation(T.boundary_tally(2184, 7, 3, 5)),
             "the reconciliation row carries the mapped tally only, got: {s}"
         );
     }
@@ -2265,10 +2191,13 @@ mod tests {
         );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
-        assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
-        assert!(lines[4].starts_with("  Dropped:        "), "{lines:?}");
         assert!(
-            lines[4].contains(&report.dropped_source_line().unwrap()),
+            lines[3].starts_with(T::BOUNDARY_RECONCILIATION_LABEL),
+            "{lines:?}"
+        );
+        assert!(lines[4].starts_with(T::BOUNDARY_DROPPED_LABEL), "{lines:?}");
+        assert!(
+            lines[4].contains(&T.boundary_dropped_detail(&report.dropped_source_detail().unwrap())),
             "{lines:?}"
         );
 
@@ -2288,7 +2217,9 @@ mod tests {
             &[],
         );
         assert!(
-            lines.iter().all(|line| !line.contains("Dropped:")),
+            lines
+                .iter()
+                .all(|line| !line.starts_with(T::BOUNDARY_DROPPED_LABEL)),
             "{lines:?}"
         );
     }
@@ -2355,21 +2286,17 @@ mod tests {
         );
 
         assert_eq!(lines.len(), 4 + 1 + 1 + 2);
-        assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
-        assert!(lines[4].starts_with("  Dropped:        "), "{lines:?}");
-        assert_eq!(
-            lines[5],
-            "  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded \
-             unchanged (destination inflow scheme: out_of_sample)"
+        assert!(
+            lines[3].starts_with(T::BOUNDARY_RECONCILIATION_LABEL),
+            "{lines:?}"
         );
-        assert_eq!(
-            lines[6],
-            "    Hydro (id=1) season 0: source order 4, destination order 2"
-        );
-        assert_eq!(
-            lines[7],
-            "    Hydro (id=3) season 1: source order 3, destination order 1"
-        );
+        assert!(lines[4].starts_with(T::BOUNDARY_DROPPED_LABEL), "{lines:?}");
+        let expected: Vec<String> = T
+            .par_order_detail(&report.par_order_detail(&[]).unwrap())
+            .into_iter()
+            .map(|line| format!("  {line}"))
+            .collect();
+        assert_eq!(lines[5..], expected[..], "{lines:?}");
     }
 
     #[test]
@@ -2387,7 +2314,7 @@ mod tests {
         .join("\n");
 
         assert!(
-            s.contains("Reconciliation: dimension-only load (entity manifest absent)"),
+            s.contains(&T.boundary_reconciliation(T::BOUNDARY_DIMENSION_ONLY)),
             "output must render the dimension-only notice, got: {s}"
         );
     }
@@ -2456,5 +2383,626 @@ mod tests {
     #[test]
     fn test_format_id_ranges_of_stage_ids() {
         assert_eq!(format_id_ranges(&[0i32, 1, 2, 5]), "0\u{2013}2, 5");
+    }
+
+    use crate::golden::{assert_golden, render_cases};
+
+    #[test]
+    fn golden_summary_hydro_model() {
+        let no_hydros = HydroModelSummary {
+            n_constant: 0,
+            n_no_evaporation: 0,
+            ..make_hydro_model_summary_all_constant()
+        };
+        let singular = HydroModelSummary {
+            n_constant: 1,
+            n_fpha: 1,
+            total_planes: 1,
+            n_evaporation: 1,
+            n_no_evaporation: 1,
+            ..make_hydro_model_summary_all_constant()
+        };
+        let cases = [
+            ("no-hydros", hydro_model_summary_lines(&no_hydros)),
+            (
+                "all-constant",
+                hydro_model_summary_lines(&make_hydro_model_summary_all_constant()),
+            ),
+            (
+                "all-fpha",
+                hydro_model_summary_lines(&make_hydro_model_summary_all_fpha()),
+            ),
+            (
+                "mixed",
+                hydro_model_summary_lines(&make_hydro_model_summary_mixed()),
+            ),
+            ("singular", hydro_model_summary_lines(&singular)),
+        ];
+        assert_golden("unit/summary-hydro-model.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_setup() {
+        let all_duration_shapes = SetupTimings {
+            load_seconds: 0.85,
+            stochastic_fit_seconds: 1.2,
+            production_fit_seconds: 63.0,
+            evaporation_fit_seconds: 3_720.0,
+            broadcast_seconds: 0.0,
+        };
+        let cases = [
+            ("typical", setup_summary_lines(&make_setup_timings())),
+            (
+                "all-duration-shapes",
+                setup_summary_lines(&all_duration_shapes),
+            ),
+        ];
+        assert_golden("unit/summary-setup.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_provenance() {
+        let mut user_file = make_provenance_report_full_estimation();
+        user_file.inflow.estimation_path = "user_provided_no_history".to_string();
+        user_file.inflow.seasonal_stats_source = ProvenanceSource::UserFile;
+        user_file.inflow.ar_coefficients_source = ProvenanceSource::UserFile;
+        user_file.inflow.ar_method = None;
+        user_file.inflow.ar_max_order = None;
+        let mut order_unknown = make_provenance_report_full_estimation();
+        order_unknown.inflow.ar_max_order = None;
+        let cases = [
+            (
+                "full-estimation",
+                provenance_summary_lines(&make_provenance_report_full_estimation()),
+            ),
+            (
+                "deterministic",
+                provenance_summary_lines(&make_provenance_report_deterministic()),
+            ),
+            ("user-file", provenance_summary_lines(&user_file)),
+            ("ar-order-unknown", provenance_summary_lines(&order_unknown)),
+        ];
+        assert_golden("unit/summary-provenance.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_boundary() {
+        let path = Path::new("/case/boundary");
+        let par_order_differences = BoundaryReconciliationReport {
+            par_order_differences: vec![
+                ParOrderDifference {
+                    hydro_id: 1,
+                    season: 0,
+                    source_order: 4,
+                    destination_order: 2,
+                },
+                ParOrderDifference {
+                    hydro_id: 3,
+                    season: 1,
+                    source_order: 3,
+                    destination_order: 1,
+                },
+            ],
+            destination_inflow_scheme: Some(RawSamplingScheme::OutOfSample),
+            ..make_reconciled_boundary_report()
+        };
+        let cases = [
+            (
+                "reconciled",
+                boundary_summary_lines(
+                    10_000,
+                    405,
+                    NaiveDate::from_ymd_opt(2031, 12, 1).unwrap(),
+                    path,
+                    &make_reconciled_boundary_report(),
+                    &[],
+                ),
+            ),
+            (
+                "par-order-differences",
+                boundary_summary_lines(
+                    10_000,
+                    405,
+                    NaiveDate::from_ymd_opt(2031, 12, 1).unwrap(),
+                    path,
+                    &par_order_differences,
+                    &[],
+                ),
+            ),
+            (
+                "dimension-only",
+                boundary_summary_lines(
+                    500,
+                    500,
+                    NaiveDate::from_ymd_opt(2030, 2, 1).unwrap(),
+                    path,
+                    &BoundaryReconciliationReport::default(),
+                    &[],
+                ),
+            ),
+        ];
+        assert_golden("unit/summary-boundary.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_policy_rows() {
+        let non_lazy = TrainingSummary {
+            rows_in_lp_total: 0,
+            rows_in_lp_solve_count: 0,
+            rows_in_lp_max: 0,
+            ..make_training_summary()
+        };
+        let boundary_loaded = TrainingSummary {
+            total_rows_active: 10_009,
+            total_rows_generated: 10_009,
+            total_rows_loaded: 10_000,
+            rows_in_lp_total: 0,
+            rows_in_lp_solve_count: 0,
+            rows_in_lp_max: 0,
+            ..make_training_summary()
+        };
+        let lazy_and_boundary_loaded = TrainingSummary {
+            total_rows_active: 10_009,
+            total_rows_generated: 10_009,
+            total_rows_loaded: 10_000,
+            ..make_training_summary()
+        };
+        let single_solve = TrainingSummary {
+            rows_in_lp_total: 7,
+            rows_in_lp_solve_count: 1,
+            rows_in_lp_max: 7,
+            ..make_training_summary()
+        };
+        let zero_stages = TrainingSummary {
+            num_stages: 0,
+            ..make_training_summary()
+        };
+        let cases = [
+            ("lazy", policy_rows_lines(&make_training_summary())),
+            ("non-lazy", policy_rows_lines(&non_lazy)),
+            ("boundary-loaded", policy_rows_lines(&boundary_loaded)),
+            (
+                "lazy-and-boundary-loaded",
+                policy_rows_lines(&lazy_and_boundary_loaded),
+            ),
+            ("lazy-single-solve", policy_rows_lines(&single_solve)),
+            ("lazy-zero-stages", policy_rows_lines(&zero_stages)),
+        ];
+        assert_golden("unit/summary-policy-rows.txt", &render_cases(&cases));
+    }
+
+    fn make_time_split_training_summary(
+        total_time_ms: u64,
+        forward_wall: f64,
+        backward_wall: f64,
+    ) -> TrainingSummary {
+        TrainingSummary {
+            total_time_ms,
+            forward_phase_wall_seconds: Some(forward_wall),
+            backward_phase_wall_seconds: Some(backward_wall),
+            serial_lower_bound_seconds: Some(0.5),
+            serial_cut_selection_seconds: Some(0.5),
+            serial_cut_sync_seconds: Some(0.0),
+            serial_allreduce_seconds: Some(0.0),
+            serial_scheduling_seconds: Some(0.0),
+            ..make_training_summary()
+        }
+    }
+
+    #[test]
+    fn golden_summary_training() {
+        let typical = || TrainingSummary {
+            total_time_ms: 222_000,
+            ..make_training_summary()
+        };
+        let converged = TrainingSummary {
+            iterations: 38,
+            converged: true,
+            converged_at: Some(38),
+            reason: "bound_stalling".to_string(),
+            ..typical()
+        };
+        let converged_without_iteration = TrainingSummary {
+            converged: true,
+            converged_at: None,
+            reason: "bound_stalling".to_string(),
+            ..typical()
+        };
+        let bound_stalling = TrainingSummary {
+            reason: "bound_stalling".to_string(),
+            ..typical()
+        };
+        let no_initial_gap = TrainingSummary {
+            initial_gap_percent: None,
+            ..typical()
+        };
+        let zero_iterations = TrainingSummary {
+            iterations: 0,
+            initial_gap_percent: None,
+            total_time_ms: 0,
+            forward_phase_wall_seconds: None,
+            backward_phase_wall_seconds: None,
+            ..typical()
+        };
+        let no_phase_walls = TrainingSummary {
+            forward_phase_wall_seconds: None,
+            backward_phase_wall_seconds: None,
+            ..typical()
+        };
+        let multiple_workers = TrainingSummary {
+            parallelism: 2,
+            ..typical()
+        };
+        let parallelism_zero = TrainingSummary {
+            parallelism: 0,
+            ..typical()
+        };
+        let time_split_serial_only = TrainingSummary {
+            total_forward_solve_seconds: 0.5,
+            forward_wait_seconds: Some(0.05),
+            backward_wait_seconds: None,
+            serial_lower_bound_seconds: Some(0.1),
+            serial_cut_selection_seconds: Some(0.05),
+            ..make_time_split_training_summary(2_500, 0.85, 1.2)
+        };
+        let time_split_minutes = TrainingSummary {
+            parallelism: 2,
+            total_forward_solve_seconds: 100.0,
+            total_backward_solve_seconds: 290.0,
+            forward_wait_seconds: Some(12.0),
+            backward_wait_seconds: Some(0.0),
+            ..make_time_split_training_summary(222_000, 63.0, 150.0)
+        };
+        let time_split_hours = TrainingSummary {
+            parallelism: 4,
+            total_forward_solve_seconds: 12_000.0,
+            total_backward_solve_seconds: 4_000.0,
+            forward_wait_seconds: Some(2.0),
+            backward_wait_seconds: Some(60.0),
+            serial_cut_selection_seconds: Some(0.3),
+            ..make_time_split_training_summary(4_980_000, 3_720.0, 1_259.0)
+        };
+        let time_split_mpi = TrainingSummary {
+            parallelism: 4,
+            total_forward_solve_seconds: 80.0,
+            total_backward_solve_seconds: 40.0,
+            forward_wait_seconds: Some(2.4),
+            backward_wait_seconds: Some(1.2),
+            serial_allreduce_seconds: Some(0.1),
+            serial_cut_sync_seconds: Some(0.2),
+            serial_scheduling_seconds: Some(0.4),
+            ..make_time_split_training_summary(40_000, 24.0, 12.0)
+        };
+        let cases = [
+            ("converged", training_summary_lines(&converged)),
+            (
+                "converged-without-iteration",
+                training_summary_lines(&converged_without_iteration),
+            ),
+            (
+                "not-converged-iteration-limit",
+                training_summary_lines(&typical()),
+            ),
+            (
+                "not-converged-bound-stalling",
+                training_summary_lines(&bound_stalling),
+            ),
+            ("no-initial-gap", training_summary_lines(&no_initial_gap)),
+            ("zero-iterations", training_summary_lines(&zero_iterations)),
+            ("no-phase-walls", training_summary_lines(&no_phase_walls)),
+            (
+                "multiple-workers",
+                training_summary_lines(&multiple_workers),
+            ),
+            (
+                "parallelism-zero",
+                training_summary_lines(&parallelism_zero),
+            ),
+            (
+                "time-split-serial-only",
+                training_summary_lines(&time_split_serial_only),
+            ),
+            (
+                "time-split-minutes",
+                training_summary_lines(&time_split_minutes),
+            ),
+            (
+                "time-split-hours",
+                training_summary_lines(&time_split_hours),
+            ),
+            ("time-split-mpi", training_summary_lines(&time_split_mpi)),
+        ];
+        assert_golden("unit/summary-training.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_simulation() {
+        let sub_second = SimulationSummary {
+            n_scenarios: 2,
+            completed: 2,
+            total_time_ms: 800,
+            mean_cost: Some(1.5e6),
+            std_cost: Some(2.5e5),
+            total_solve_time_seconds: 1.2,
+            ..make_simulation_summary()
+        };
+        let minute_scale = SimulationSummary {
+            total_time_ms: 222_000,
+            total_solve_time_seconds: 300.0,
+            ..make_simulation_summary()
+        };
+        let single_scenario = SimulationSummary {
+            n_scenarios: 1,
+            completed: 1,
+            total_time_ms: 12_300,
+            mean_cost: Some(1.5e6),
+            std_cost: Some(0.0),
+            ..make_simulation_summary()
+        };
+        let with_failures = SimulationSummary {
+            n_scenarios: 200,
+            completed: 198,
+            failed: 2,
+            total_time_ms: 10_000,
+            mean_cost: Some(2.0e6),
+            std_cost: Some(1.0e5),
+            total_lp_solves: 7920,
+            total_first_try: 7850,
+            total_retried: 60,
+            total_solve_time_seconds: 8.5,
+            parallelism: 4,
+            ..make_simulation_summary()
+        };
+        let none_completed = SimulationSummary {
+            n_scenarios: 2,
+            completed: 0,
+            failed: 2,
+            total_time_ms: 1_500,
+            total_solve_time_seconds: 0.0,
+            parallelism: 0,
+            ..make_simulation_summary()
+        };
+        let cases = [
+            ("sub-second", simulation_summary_lines(&sub_second)),
+            ("minute-scale", simulation_summary_lines(&minute_scale)),
+            (
+                "single-scenario",
+                simulation_summary_lines(&single_scenario),
+            ),
+            ("with-failures", simulation_summary_lines(&with_failures)),
+            ("none-completed", simulation_summary_lines(&none_completed)),
+        ];
+        assert_golden("unit/summary-simulation.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_output_path() {
+        let cases = [
+            (
+                "absolute-path",
+                vec![output_path_line(Path::new("/tmp/out"), 1.2)],
+            ),
+            (
+                "relative-path-instant",
+                vec![output_path_line(Path::new("results"), 0.0)],
+            ),
+            (
+                "slow-write",
+                vec![output_path_line(Path::new("/case/output"), 125.46)],
+            ),
+        ];
+        assert_golden("unit/summary-output-path.txt", &render_cases(&cases));
+    }
+
+    use novomodelo_comm::{BackendKind, ExecutionTopology, HostInfo, MpiRuntimeInfo, SlurmJobInfo};
+
+    use super::execution_topology_lines;
+
+    fn make_topology(
+        backend: BackendKind,
+        hosts: &[(&str, &[usize])],
+        mpi: Option<MpiRuntimeInfo>,
+        slurm: Option<SlurmJobInfo>,
+    ) -> ExecutionTopology {
+        ExecutionTopology {
+            backend,
+            world_size: hosts.iter().map(|(_, ranks)| ranks.len()).sum(),
+            hosts: hosts
+                .iter()
+                .map(|&(hostname, ranks)| HostInfo {
+                    hostname: hostname.to_string(),
+                    ranks: ranks.to_vec(),
+                })
+                .collect(),
+            mpi,
+            slurm,
+        }
+    }
+
+    fn make_mpi_runtime(library: &str, standard: &str) -> MpiRuntimeInfo {
+        MpiRuntimeInfo {
+            library_version: library.to_string(),
+            standard_version: standard.to_string(),
+            thread_level: "Funneled".to_string(),
+        }
+    }
+
+    #[test]
+    fn golden_execution_topology() {
+        let version = Some("1.17.9");
+        let local = make_topology(BackendKind::Local, &[("node-a", &[0])], None, None);
+        let mpi_single = make_topology(
+            BackendKind::Mpi,
+            &[("node-a", &[0])],
+            Some(make_mpi_runtime("Open MPI v4.1.6", "MPI 4.0")),
+            Some(SlurmJobInfo {
+                job_id: "4242".to_string(),
+                node_list: None,
+                cpus_per_task: None,
+            }),
+        );
+        let mpi_slurm = make_topology(
+            BackendKind::Mpi,
+            &[("node-a", &[0, 1, 2]), ("node-b", &[3])],
+            Some(make_mpi_runtime("MPICH 4.2.1", "MPI 4.1")),
+            Some(SlurmJobInfo {
+                job_id: "123456".to_string(),
+                node_list: Some("node-[a-b]".to_string()),
+                cpus_per_task: Some(8),
+            }),
+        );
+        let mpi_bare = make_topology(BackendKind::Mpi, &[("node-a", &[0, 1])], None, None);
+        let auto = make_topology(BackendKind::Auto, &[("node-a", &[0])], None, None);
+        let cases = [
+            (
+                "local-1-thread",
+                execution_topology_lines(&local, 1, "CLP", version),
+            ),
+            (
+                "local-4-threads",
+                execution_topology_lines(&local, 4, "CLP", None),
+            ),
+            (
+                "mpi-1-rank-1-host",
+                execution_topology_lines(&mpi_single, 1, "CLP", version),
+            ),
+            (
+                "mpi-4-ranks-2-hosts-slurm",
+                execution_topology_lines(&mpi_slurm, 8, "CLP", version),
+            ),
+            (
+                "mpi-without-metadata",
+                execution_topology_lines(&mpi_bare, 2, "CLP", version),
+            ),
+            (
+                "auto-backend",
+                execution_topology_lines(&auto, 2, "CLP", None),
+            ),
+        ];
+        assert_golden("unit/execution-topology.txt", &render_cases(&cases));
+    }
+
+    fn base_fmt_sci(v: f64) -> String {
+        let raw = format!("{v:.5e}");
+        if let Some(pos) = raw.find('e') {
+            let mantissa = &raw[..pos];
+            let exp_str = &raw[pos + 1..];
+            if let Ok(exp) = exp_str.parse::<i32>() {
+                return format!("{mantissa}e{exp}");
+            }
+        }
+        raw
+    }
+
+    const SAMPLE_FLOATS: [f64; 12] = [
+        0.0,
+        -0.0,
+        1.0,
+        -2.5,
+        1e-5,
+        1e10,
+        2.06161e7,
+        5e-324,
+        f64::MAX,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ];
+
+    #[test]
+    fn num_sci_matches_the_base_summary_formatter() {
+        for v in SAMPLE_FLOATS {
+            assert_eq!(
+                crate::i18n::en::En.num_sci(v),
+                base_fmt_sci(v),
+                "value {v:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn num_fixed_matches_format_precision() {
+        for v in SAMPLE_FLOATS {
+            for d in 0..=6 {
+                assert_eq!(
+                    crate::i18n::en::En.num_fixed(v, d),
+                    format!("{v:.d$}"),
+                    "value {v:e}, decimals {d}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn en_execution_slurm_line_lists_only_the_present_parts() {
+        use crate::i18n::en::En;
+
+        let cases = [
+            (None, None, "job 7"),
+            (Some("n[1-2]"), None, "job 7, nodes n[1-2]"),
+            (None, Some(4), "job 7, 4 CPUs/task"),
+            (Some("n[1-2]"), Some(4), "job 7, nodes n[1-2], 4 CPUs/task"),
+        ];
+        for (node_list, cpus_per_task, expected) in cases {
+            let line = En.execution_slurm("7", node_list, cpus_per_task);
+            assert_eq!(line.strip_prefix(En::EXECUTION_SLURM_LABEL), Some(expected));
+        }
+    }
+
+    #[test]
+    fn en_training_serial_breakdown_lists_only_the_present_mpi_parts() {
+        use crate::i18n::en::En;
+
+        let cases = [
+            (
+                None,
+                None,
+                "   bound 1ms \u{b7} selection 2ms \u{b7} other 5ms",
+            ),
+            (
+                Some("3ms"),
+                None,
+                "   bound 1ms \u{b7} selection 2ms \u{b7} allreduce 3ms \u{b7} other 5ms",
+            ),
+            (
+                None,
+                Some("4ms"),
+                "   bound 1ms \u{b7} selection 2ms \u{b7} sync 4ms \u{b7} other 5ms",
+            ),
+            (
+                Some("3ms"),
+                Some("4ms"),
+                "   bound 1ms \u{b7} selection 2ms \u{b7} allreduce 3ms \u{b7} sync 4ms \u{b7} other 5ms",
+            ),
+        ];
+        for (allreduce, sync, expected) in cases {
+            assert_eq!(
+                En.training_serial_breakdown("1ms", "2ms", allreduce, sync, "5ms"),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn format_duration_matches_base_for_every_millisecond_below_a_minute() {
+        fn base_format_duration(ms: u64) -> String {
+            let total_secs = ms / 1000;
+            if total_secs < 60 {
+                let frac = (ms % 1000) / 100;
+                format!("{total_secs}.{frac}s")
+            } else if total_secs < 3600 {
+                let mins = total_secs / 60;
+                let secs = total_secs % 60;
+                format!("{mins}m {secs}s")
+            } else {
+                let hours = total_secs / 3600;
+                let mins = (total_secs % 3600) / 60;
+                format!("{hours}h {mins}m")
+            }
+        }
+
+        for ms in (0..60_000).chain((60_000..=7_200_000).step_by(997)) {
+            assert_eq!(format_duration(ms), base_format_duration(ms), "ms {ms}");
+        }
     }
 }

@@ -65,7 +65,10 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::slice;
 
-use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::production::ProductionReason;
+use crate::{JsonSyntaxError, LoadError};
 
 /// Production model configuration for one hydro plant.
 ///
@@ -798,10 +801,10 @@ pub fn parse_production_models(path: &Path) -> Result<ProductionModelFile, LoadE
             LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: field.to_string(),
-                message: msg,
+                reason: SchemaReason::Deserializer(JsonSyntaxError::from_serde_json(&e)),
             }
         } else {
-            LoadError::parse(path, msg)
+            LoadError::json(path, &e)
         }
     })?;
 
@@ -845,10 +848,9 @@ fn validate_production_models(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("production_models[{entry_idx}].hydro_id"),
-                message: format!(
-                    "duplicate hydro_id {} — each hydro may appear at most once",
-                    model.hydro_id
-                ),
+                reason: SchemaReason::Production(ProductionReason::DuplicateHydro {
+                    hydro_id: model.hydro_id,
+                }),
             });
         }
 
@@ -897,11 +899,10 @@ fn validate_stage_range(
             field: format!(
                 "production_models[{entry_idx}].stage_ranges[{range_idx}].start_stage_id"
             ),
-            message: format!(
-                "stage_ranges entry has start_stage_id ({}) > end_stage_id ({}); \
-                     start_stage_id must be <= end_stage_id",
-                range.start_stage_id, end
-            ),
+            reason: SchemaReason::Production(ProductionReason::StageRangeInverted {
+                start: range.start_stage_id,
+                end,
+            }),
         });
     }
 
@@ -934,7 +935,7 @@ fn validate_model_fields(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_base,
-            message: "productivity_mw_per_m3s must not be set when model is 'fpha'".to_string(),
+            reason: SchemaReason::Production(ProductionReason::ProductivityWithFpha),
         });
     }
 
@@ -946,7 +947,7 @@ fn validate_model_fields(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_base,
-            message: format!("productivity_mw_per_m3s must be finite and non-negative, got {val}"),
+            reason: SchemaReason::Production(ProductionReason::ProductivityInvalid { value: val }),
         });
     }
 
@@ -994,9 +995,11 @@ fn validate_fpha_discretization_counts(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{field_prefix}.fpha_config.{name}"),
-                message: format!(
-                    "{name} must be non-negative, got {count} for hydro_id {hydro_id}"
-                ),
+                reason: SchemaReason::Production(ProductionReason::FphaCountNegative {
+                    name,
+                    count,
+                    hydro_id,
+                }),
             });
         }
     }
@@ -1020,9 +1023,11 @@ fn validate_fit_maxima(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{field_prefix}.fpha_config.{name}"),
-                message: format!(
-                    "{name} must be finite and > 0.0, got {value} for hydro_id {hydro_id}"
-                ),
+                reason: SchemaReason::Production(ProductionReason::FphaValueNotPositive {
+                    name,
+                    value,
+                    hydro_id,
+                }),
             });
         }
     }
@@ -1045,9 +1050,10 @@ fn validate_fitting_window(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_prefix.to_string(),
-            message: "mutually exclusive bounds: volume_min_hm3 and volume_min_percentile \
-                      cannot both be set; use absolute bounds OR percentiles, not both"
-                .to_string(),
+            reason: SchemaReason::Production(ProductionReason::VolumeBoundAndPercentile {
+                absolute: "volume_min_hm3",
+                percentile: "volume_min_percentile",
+            }),
         });
     }
 
@@ -1055,9 +1061,10 @@ fn validate_fitting_window(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_prefix.to_string(),
-            message: "mutually exclusive bounds: volume_max_hm3 and volume_max_percentile \
-                      cannot both be set; use absolute bounds OR percentiles, not both"
-                .to_string(),
+            reason: SchemaReason::Production(ProductionReason::VolumeBoundAndPercentile {
+                absolute: "volume_max_hm3",
+                percentile: "volume_max_percentile",
+            }),
         });
     }
 
@@ -1077,9 +1084,7 @@ fn validate_reference_volume(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_prefix.to_string(),
-            message: "mutually exclusive fields: volume_hm3 and percentile cannot both be \
-                      set; use an absolute volume OR a percentile, not both"
-                .to_string(),
+            reason: SchemaReason::Production(ProductionReason::ReferenceVolumeBoth),
         });
     }
 
@@ -1087,8 +1092,7 @@ fn validate_reference_volume(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_prefix.to_string(),
-            message: "reference_volume must set exactly one of volume_hm3 or percentile"
-                .to_string(),
+            reason: SchemaReason::Production(ProductionReason::ReferenceVolumeNeither),
         });
     }
 
@@ -1098,7 +1102,10 @@ fn validate_reference_volume(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_prefix.to_string(),
-            message: format!("volume_hm3 must be finite and > 0.0, got {vol}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeFinitePositive {
+                name: "volume_hm3",
+                value: vol,
+            })),
         });
     }
 
@@ -1108,7 +1115,7 @@ fn validate_reference_volume(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_prefix.to_string(),
-            message: format!("percentile must be finite and in [0.0, 1.0], got {pct}"),
+            reason: SchemaReason::Production(ProductionReason::PercentileOutOfRange { value: pct }),
         });
     }
 
@@ -1130,9 +1137,9 @@ fn validate_plane_reduction(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: "fpha_plane_reduction".to_string(),
-                    message: format!(
-                        "angle tolerance_deg must be finite and in [0, 90], got {tolerance_deg}"
-                    ),
+                    reason: SchemaReason::Production(ProductionReason::AngleToleranceOutOfRange {
+                        value: *tolerance_deg,
+                    }),
                 });
             }
         }
@@ -1144,16 +1151,18 @@ fn validate_plane_reduction(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: "fpha_plane_reduction".to_string(),
-                    message: format!(
-                        "distance tolerance_pct must be finite and >= 0, got {tolerance_pct}"
-                    ),
+                    reason: SchemaReason::Production(ProductionReason::DistanceToleranceInvalid {
+                        value: *tolerance_pct,
+                    }),
                 });
             }
             if *n_samples < 1 {
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: "fpha_plane_reduction".to_string(),
-                    message: format!("distance n_samples must be >= 1, got {n_samples}"),
+                    reason: SchemaReason::Production(ProductionReason::DistanceSamplesZero {
+                        n_samples: *n_samples,
+                    }),
                 });
             }
         }
@@ -1442,7 +1451,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("hydro_id"),
                     "field should mention hydro_id, got: {field}"
@@ -1478,7 +1488,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("stage_ranges"),
                     "field should contain 'stage_ranges', got: {field}"
@@ -1546,7 +1557,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("mutually exclusive"),
                     "message should contain 'mutually exclusive', got: {message}"
@@ -1582,7 +1594,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("mutually exclusive"),
                     "message should contain 'mutually exclusive', got: {message}"
@@ -1876,7 +1889,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("productivity_mw_per_m3s"),
                     "field should contain 'productivity_mw_per_m3s', got: {field}"
@@ -2018,7 +2032,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("must not be set when model is 'fpha'"),
                     "message should mention fpha rejection, got: {message}"
@@ -2047,7 +2062,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("productivity_mw_per_m3s must be finite and non-negative"),
                     "message should mention non-negative requirement, got: {message}"
@@ -2122,7 +2138,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "fpha_plane_reduction");
                 assert!(
                     message.contains("[0, 90]"),
@@ -2284,7 +2301,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("mutually exclusive"),
                     "message should contain 'mutually exclusive', got: {message}"
@@ -2316,7 +2334,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("exactly one"),
                     "message should require exactly one field, got: {message}"
@@ -2344,7 +2363,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("[0.0, 1.0]"),
                     "message should cite the [0.0, 1.0] range, got: {message}"
@@ -2375,7 +2395,8 @@ mod tests {
             let f = write_json(&json);
             let err = parse_production_models(f.path()).unwrap_err();
             match &err {
-                LoadError::SchemaError { message, .. } => {
+                LoadError::SchemaError { .. } => {
+                    let message = err.schema_message().unwrap();
                     assert!(
                         message.contains("> 0.0"),
                         "message should require > 0.0, got: {message}"
@@ -2456,7 +2477,8 @@ mod tests {
             let f = write_json(&json);
             let err = parse_production_models(f.path()).unwrap_err();
             match &err {
-                LoadError::SchemaError { field, message, .. } => {
+                LoadError::SchemaError { field, .. } => {
+                    let message = err.schema_message().unwrap();
                     assert!(
                         field.contains(field_name),
                         "field should name {field_name}, got: {field}"
@@ -2490,7 +2512,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_production_models(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("turbine_discretization_points"),
                     "field should name turbine_discretization_points, got: {field}"
@@ -2621,12 +2644,12 @@ mod tests {
         for field in FIT_MAX_FIELDS {
             for value in ["0.0", "-5.0"] {
                 let f = write_json(&fit_max_json(field, value));
-                match parse_production_models(f.path()).unwrap_err() {
+                let err = parse_production_models(f.path()).unwrap_err();
+                match &err {
                     LoadError::SchemaError {
-                        field: reported,
-                        message,
-                        ..
+                        field: reported, ..
                     } => {
+                        let message = err.schema_message().unwrap();
                         assert!(
                             reported.ends_with(&format!("fpha_config.{field}")),
                             "{reported}"

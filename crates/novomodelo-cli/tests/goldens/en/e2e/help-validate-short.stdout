@@ -1,0 +1,12 @@
+Validate a case directory and print a structured diagnostic report
+
+Usage: novomodelo validate [OPTIONS] <CASE_DIR>
+
+Arguments:
+  <CASE_DIR>  Path to the case directory to validate
+
+Options:
+      --color <COLOR>  Control ANSI color output on stdout and stderr [default: auto] [possible values: auto, always, never]
+      --json           Emit the boundary reconciliation outcome as a single JSON object to stdout instead of the human-readable report
+      --output <DIR>   Output directory whose policy a configured warm-start, resume or simulation-only load is checked against (defaults to `<CASE_DIR>/output/`, as for `novomodelo run`)
+  -h, --help           Print help (see more with '--help')

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use novomodelo_core::{EntityId, Line, ScalarExpr, VariableRef};
 
 use super::{
-    CAPACITY_SCALES, Fault, LinearForm, LoweredRelation, Lowering, NamedTable, Scope, Slot,
+    Fault, LinearForm, LoweredRelation, Lowering, NamedTable, Scope, Slot,
     collect_named_references, lower_activation_condition, lower_relation, lower_relation_from,
     lower_scalar_body,
 };
@@ -32,7 +32,10 @@ fn lowered(src: &str) -> ScalarExpr {
 }
 
 fn rendered_rejection(src: &str) -> String {
-    lower_scalar_body(src, &params()).unwrap_err().render(src)
+    lower_scalar_body(src, &params())
+        .unwrap_err()
+        .render(src)
+        .to_string()
 }
 
 fn value_at(expr: &ScalarExpr, a: f64, b: f64) -> f64 {
@@ -168,13 +171,11 @@ fn scalar_body_rejects_an_lp_variable() {
 
 #[test]
 fn a_scalar_parameter_cannot_read_scenario_data() {
+    let diagnostic = lower_scalar_body("2 * bus_load_value(1)", &params()).unwrap_err();
+    assert_eq!(diagnostic.span, 4..21);
     assert_eq!(
-        lower_scalar_body("2 * bus_load_value(1)", &params()).unwrap_err(),
-        Diagnostic {
-            span: 4..21,
-            message: "\"bus_load_value\" reads scenario data, which a scalar parameter cannot read"
-                .to_owned(),
-        }
+        diagnostic.reason.to_string(),
+        "\"bus_load_value\" reads scenario data, which a scalar parameter cannot read"
     );
 }
 
@@ -279,6 +280,7 @@ fn linear_rejection(src: &str) -> String {
         .and_then(|relation| lower_side(&relation.lhs))
         .unwrap_err()
         .render(src)
+        .to_string()
 }
 
 fn a() -> ScalarExpr {
@@ -1232,6 +1234,7 @@ fn relation_rejection(src: &str) -> String {
     with_scope(|scope| lower_relation(src, scope))
         .unwrap_err()
         .render(src)
+        .to_string()
 }
 
 fn relation_terms(src: &str) -> Vec<(VariableRef, u64)> {
@@ -1616,12 +1619,13 @@ fn named_rejection(decls: &[(&str, &str)], src: &str) -> String {
     with_named(decls, |scope| lower_relation(src, scope))
         .unwrap_err()
         .render(src)
+        .to_string()
 }
 
 fn declaration_rejection(decls: &[(&str, &str)]) -> (usize, String) {
     match NamedTable::declare(decls, &params(), &line_index(), &DataIds::default()) {
         Ok(_) => panic!("{decls:?} declared"),
-        Err((j, d)) => (j, d.render(decls[j].1)),
+        Err((j, d)) => (j, d.render(decls[j].1).to_string()),
     }
 }
 
@@ -2026,7 +2030,7 @@ fn a_parameter_doubling_chain_hits_the_budget_fast() {
     let decls = borrowed(&chain);
     let trace = traced(&decls, "@e60 <= 1");
     assert_eq!(
-        trace.result.unwrap_err().render("@e60 <= 1"),
+        trace.result.unwrap_err().render("@e60 <= 1").to_string(),
         "`@e60`: named-expression reference \"@e60\" expands to more than 100000 coefficient \
          operations; this indicates an exponential reference pattern (e.g. a doubling chain \
          \"@e = @prev + @prev\")"
@@ -2122,6 +2126,8 @@ fn an_evicted_body_is_lowered_again_for_the_next_constraint() {
 
 const CONDITIONAL_UNSUPPORTED: &str = "()` is not supported in this expression context";
 const BRANCHES_DIFFER: &str = "() may differ only in constants and data";
+const CAPACITY_SCALES: &str =
+    "hydro_availability cannot scale an LP variable: a plant capacity moves only into the bounds";
 
 /// Asserts that `message` is `before`, then `if`, then `after`.
 fn assert_around_conditional(message: &str, before: &str, after: &str) {
@@ -2237,7 +2243,7 @@ fn a_data_term_needs_data_ids_and_a_listed_atom() {
     let without =
         with_scope(|scope| lower_relation("hydro_generation(14) >= bus_load_value(3)", scope));
     assert_eq!(
-        without.unwrap_err().message,
+        without.unwrap_err().reason.to_string(),
         "\"bus_load_value\" reads scenario data, which a scalar parameter cannot read"
     );
     assert!(lower_scalar_body("bus_load_value(3)", &params()).is_err());
@@ -2245,7 +2251,7 @@ fn a_data_term_needs_data_ids_and_a_listed_atom() {
     let unlisted =
         with_atoms(|scope| lower_relation("hydro_generation(14) >= bus_load_value(7)", scope));
     assert_eq!(
-        unlisted.unwrap_err().message,
+        unlisted.unwrap_err().reason.to_string(),
         "data term \"bus_load_value\" has no parameter id"
     );
 }
@@ -2300,7 +2306,10 @@ fn constraint_relation(decls: &[(&str, &str)], src: &str) -> LoweredRelation {
 }
 
 fn constraint_rejection(decls: &[(&str, &str)], src: &str) -> String {
-    constraint_result(decls, src).unwrap_err().render(src)
+    constraint_result(decls, src)
+        .unwrap_err()
+        .render(src)
+        .to_string()
 }
 
 fn hg_block(id: i32, block: usize) -> VariableRef {
@@ -2323,7 +2332,8 @@ fn selector(cond: ResolvedCondition, then: ScalarExpr, else_: ScalarExpr) -> Con
 fn a_bare_name_is_rejected() {
     let rejection = with_scope(|scope| lower_relation("FNS <= 1", scope))
         .unwrap_err()
-        .render("FNS <= 1");
+        .render("FNS <= 1")
+        .to_string();
     assert_eq!(rejection, "`FNS`: expected '(' after variable name \"FNS\"");
 }
 
@@ -2348,7 +2358,8 @@ fn an_entity_term_without_arguments_is_rejected_at_lowering() {
     assert!(parse(src).is_ok());
     let rejection = with_scope(|scope| lower_relation(src, scope))
         .unwrap_err()
-        .render(src);
+        .render(src)
+        .to_string();
     assert!(
         rejection.contains("variable \"hydro_generation\" has an empty argument list"),
         "{rejection}"
@@ -2488,6 +2499,7 @@ fn activation_rejection(decls: &[(&str, &str)], src: &str) -> String {
     })
     .unwrap_err()
     .render(src)
+    .to_string()
 }
 
 /// The fault sits on the call, or on the reference to a named expression that reads it, not on
@@ -2501,6 +2513,7 @@ fn a_condition_naming_a_plant_capacity_says_so() {
         })
         .unwrap_err()
         .render(src)
+        .to_string()
     };
     for (rejection, call) in [
         (
@@ -2732,7 +2745,7 @@ fn selector_ids_run_out_at_the_largest_id() {
         EntityId(i32::MAX)
     );
     assert_around_conditional(
-        &lower_from_max(two).unwrap_err().message,
+        &lower_from_max(two).unwrap_err().reason.to_string(),
         "the scalar-parameter ids leave no room for the ",
         "() selectors of this constraint",
     );
@@ -2848,7 +2861,11 @@ fn a_named_body_whose_conditional_branches_read_different_variables_is_rejected_
         )
         .unwrap_err();
         assert_eq!(j, 1);
-        assert_around_conditional(&diagnostic.message, "the branches of ", BRANCHES_DIFFER);
+        assert_around_conditional(
+            &diagnostic.reason.to_string(),
+            "the branches of ",
+            BRANCHES_DIFFER,
+        );
     });
 }
 
@@ -3048,7 +3065,7 @@ fn a_data_only_expression_reads_as_its_body_in_a_condition() {
         lower_activation_condition(&parse_condition(src).unwrap(), scope)
     });
     assert_around_conditional(
-        &rejection.unwrap_err().render(src),
+        &rejection.unwrap_err().render(src).to_string(),
         "`@S`: an activation condition cannot use ",
         "() (composing \"@S\", the named expression at expressions[0])",
     );
@@ -3071,7 +3088,10 @@ fn a_data_only_reference_folds_only_once_a_constraint_composes_it() {
             data_ids,
         )
         .unwrap_err();
-        assert_eq!((j, diagnostic.message.as_str()), (0, "division by zero"));
+        assert_eq!(
+            (j, diagnostic.reason.to_string().as_str()),
+            (0, "division by zero")
+        );
     });
 }
 

@@ -28,6 +28,7 @@ use crate::policy::full_fcf_load::{
 };
 use crate::policy::policy_load::check_resume_boundary;
 use crate::setup::{RunPhasePlan, has_par_model};
+use crate::validation_reason::{InflowResidualWarning, NonpositiveMeanHydro, PolicyLoadWarning};
 use crate::{
     BoundaryReconciliation, ErrorClass, SddpError, StudyParams, StudySetup, prepare_stochastic,
     reconcile_boundary_policy, resolve_boundary_state_requirements,
@@ -106,9 +107,61 @@ pub struct ValidatedStudy {
     /// The boundary reconciliation, when `config.policy.boundary` is set.
     pub boundary: Option<BoundaryReconciliation>,
     /// Warnings raised by the checks, for the front ends to render.
-    pub warnings: Vec<ReportEntry>,
+    pub warnings: Vec<StudyWarning>,
     /// The policy load the run would apply and the checks it passed, when one is configured.
     pub policy_load: Option<PolicyLoadSummary>,
+}
+
+/// A warning [`validate_study`] raises while every check still passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StudyWarning {
+    /// A warning the configured policy load raised.
+    PolicyLoad {
+        /// The configured load.
+        load: FullFcfLoadKind,
+        /// The located policy directory.
+        policy_dir: PathBuf,
+        /// The typed warning.
+        warning: PolicyLoadWarning,
+    },
+    /// A `lognormal_3p` inflow-residual warning.
+    InflowResidual(InflowResidualWarning),
+}
+
+impl StudyWarning {
+    /// The report entry the front ends print for this warning.
+    #[must_use]
+    pub fn to_report_entry(&self) -> ReportEntry {
+        let (kind, file, message) = match self {
+            Self::PolicyLoad {
+                load,
+                policy_dir,
+                warning,
+            } => (
+                policy_load_error_kind(*load),
+                policy_dir.display().to_string(),
+                warning.to_string(),
+            ),
+            Self::InflowResidual(warning) => {
+                let file = match warning {
+                    InflowResidualWarning::NonpositiveSeasonalMeans { .. } => "scenarios/",
+                    InflowResidualWarning::NegativeInflowPossible => "config.json",
+                };
+                (
+                    ErrorKind::ModelQuality,
+                    file.to_owned(),
+                    warning.to_string(),
+                )
+            }
+        };
+        ReportEntry {
+            kind: format!("{kind:?}"),
+            file,
+            entity: None,
+            message,
+            diagnostic: None,
+        }
+    }
 }
 
 /// A failed [`PrepPhase`] and the error it raised.
@@ -152,8 +205,8 @@ pub struct PolicyLoadSummary {
 pub struct PolicyLoadReport {
     /// What the load accepted.
     pub summary: PolicyLoadSummary,
-    /// One warning per message the load emitted, in emission order.
-    pub warnings: Vec<ReportEntry>,
+    /// One [`StudyWarning::PolicyLoad`] per warning the load emitted, in emission order.
+    pub warnings: Vec<StudyWarning>,
 }
 
 /// A configured policy the run would refuse.
@@ -229,15 +282,6 @@ fn policy_load_error_kind(load: FullFcfLoadKind) -> ErrorKind {
     }
 }
 
-fn policy_load_warning(load: FullFcfLoadKind, policy_dir: &Path, message: &str) -> ReportEntry {
-    ReportEntry {
-        kind: format!("{:?}", policy_load_error_kind(load)),
-        file: policy_dir.display().to_string(),
-        entity: None,
-        message: message.to_owned(),
-    }
-}
-
 /// Check the policy `config` asks the run to load, without applying it.
 ///
 /// The load is selected the way `novomodelo run` selects it, from the training flag,
@@ -283,8 +327,12 @@ pub fn check_configured_full_fcf_load(
     };
     let located = locate_policy_dir(load, output_dir, setup).map_err(failed)?;
     let mut warnings = Vec::new();
-    let checked = check_full_fcf_load(load, &located, system, setup, &mut |message| {
-        warnings.push(policy_load_warning(load, &located, message));
+    let checked = check_full_fcf_load(load, &located, system, setup, &mut |warning| {
+        warnings.push(StudyWarning::PolicyLoad {
+            load,
+            policy_dir: located.clone(),
+            warning: warning.clone(),
+        });
     })
     .map_err(failed)?;
 
@@ -304,21 +352,12 @@ fn inflow_residual_warnings(
     config: &Config,
     system: &System,
     has_par_model: bool,
-) -> Vec<ReportEntry> {
-    let lognormal = InflowResidualDistribution::Lognormal3p;
-    if config.modeling.inflow_residual.distribution != lognormal || !has_par_model {
+) -> Vec<InflowResidualWarning> {
+    if config.modeling.inflow_residual.distribution != InflowResidualDistribution::Lognormal3p
+        || !has_par_model
+    {
         return Vec::new();
     }
-    let warning = |file: &str, message: String| ReportEntry {
-        kind: format!("{:?}", ErrorKind::ModelQuality),
-        file: file.to_owned(),
-        entity: None,
-        message,
-    };
-    let key = format!(
-        "modeling.inflow_residual.distribution = \"{}\"",
-        lognormal.as_str()
-    );
 
     let mut nonpositive_means = NonpositiveMeans::new();
     for model in system.inflow_models() {
@@ -343,23 +382,13 @@ fn inflow_residual_warnings(
 
     let mut warnings = Vec::new();
     if !nonpositive_means.is_empty() {
-        let list = nonpositive_mean_list(&nonpositive_means, system.hydros());
-        warnings.push(warning(
-            "scenarios/",
-            format!(
-                "{key}: the seasonal mean inflow is <= 0 at {list}; there the inflow takes the \
-                 normal residual whenever its conditional mean is not positive"
-            ),
+        warnings.push(nonpositive_seasonal_means(
+            &nonpositive_means,
+            system.hydros(),
         ));
     }
     if config.modeling.inflow_non_negativity.method == InflowNonNegativityMethod::None {
-        warnings.push(warning(
-            "config.json",
-            format!(
-                "{key} with modeling.inflow_non_negativity.method = \"none\": an inflow that \
-                 takes the normal residual can be negative"
-            ),
-        ));
+        warnings.push(InflowResidualWarning::NegativeInflowPossible);
     }
     warnings
 }
@@ -369,30 +398,22 @@ type NonpositiveMeans = BTreeMap<EntityId, (BTreeSet<usize>, BTreeSet<usize>)>;
 
 const NONPOSITIVE_MEAN_HYDROS_NAMED: usize = 10;
 
-fn nonpositive_mean_list(means: &NonpositiveMeans, hydros: &[Hydro]) -> String {
-    let mut items: Vec<String> = means
-        .iter()
-        .take(NONPOSITIVE_MEAN_HYDROS_NAMED)
-        .map(|(hydro, (seasons, stages))| {
-            let periods: Vec<String> = [("season", seasons), ("stage", stages)]
-                .into_iter()
-                .filter(|(_, numbers)| !numbers.is_empty())
-                .map(|(kind, numbers)| {
-                    let plural = if numbers.len() == 1 { "" } else { "s" };
-                    format!("{kind}{plural} {}", consecutive_ranges(numbers))
-                })
-                .collect();
-            format!("{} ({})", hydro_label(hydros, *hydro), periods.join("; "))
-        })
-        .collect();
-    let unnamed = means.len().saturating_sub(NONPOSITIVE_MEAN_HYDROS_NAMED);
-    if unnamed > 0 {
-        items.push(format!("and {unnamed} more"));
+fn nonpositive_seasonal_means(means: &NonpositiveMeans, hydros: &[Hydro]) -> InflowResidualWarning {
+    InflowResidualWarning::NonpositiveSeasonalMeans {
+        named: means
+            .iter()
+            .take(NONPOSITIVE_MEAN_HYDROS_NAMED)
+            .map(|(&hydro, (seasons, stages))| NonpositiveMeanHydro {
+                hydro: hydro_label(hydros, hydro),
+                seasons: inclusive_ranges(seasons),
+                stages: inclusive_ranges(stages),
+            })
+            .collect(),
+        unnamed: means.len().saturating_sub(NONPOSITIVE_MEAN_HYDROS_NAMED),
     }
-    items.join(", ")
 }
 
-fn consecutive_ranges(numbers: &BTreeSet<usize>) -> String {
+fn inclusive_ranges(numbers: &BTreeSet<usize>) -> Vec<(usize, usize)> {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for &number in numbers {
         match ranges.last_mut() {
@@ -401,16 +422,6 @@ fn consecutive_ranges(numbers: &BTreeSet<usize>) -> String {
         }
     }
     ranges
-        .iter()
-        .map(|&(start, end)| {
-            if start == end {
-                start.to_string()
-            } else {
-                format!("{start}-{end}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// Run every pre-solver check `novomodelo run` reaches before it starts solving, in
@@ -532,7 +543,11 @@ pub fn validate_study(request: ValidateRequest<'_>) -> Result<ValidatedStudy, Va
     Ok(ValidatedStudy {
         system: prepared.system,
         boundary,
-        warnings: [residual_warnings, policy_warnings].concat(),
+        warnings: residual_warnings
+            .into_iter()
+            .map(StudyWarning::InflowResidual)
+            .chain(policy_warnings)
+            .collect(),
         policy_load,
     })
 }
@@ -553,9 +568,11 @@ pub fn validate_study(request: ValidateRequest<'_>) -> Result<ValidatedStudy, Va
 ///
 /// ```rust
 /// use novomodelo_sddp::validate_phases::{PrepPhase, prep_phase_metadata};
-/// use novomodelo_sddp::SddpError;
+/// use novomodelo_sddp::{SddpError, ValidationReason};
 ///
-/// let err = SddpError::Validation("unsupported stopping rule".to_string());
+/// let err = SddpError::Validation(ValidationReason::Internal(
+///     "unsupported stopping rule".to_owned(),
+/// ));
 /// let (kind, file) = prep_phase_metadata(PrepPhase::Config, &err);
 /// assert_eq!(kind, "ConfigValidationError");
 /// assert_eq!(file, "config.json");
@@ -594,11 +611,12 @@ mod tests {
 
     use novomodelo_io::output::write_inflow_seasonal_stats;
     use novomodelo_io::{InflowSeasonalStatsRow, OutputError};
-    use novomodelo_stochastic::StochasticError;
+    use novomodelo_stochastic::{InsufficientDataReason, StochasticError};
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::*;
+    use crate::ValidationReason;
 
     fn copy_dir(src: &Path, dst: &Path) {
         fs::create_dir_all(dst).unwrap();
@@ -679,9 +697,9 @@ mod tests {
          with modeling.inflow_non_negativity.method = \"none\": an inflow that takes the normal \
          residual can be negative";
 
-    fn only_warning(validated: &ValidatedStudy) -> &ReportEntry {
+    fn only_warning(validated: &ValidatedStudy) -> ReportEntry {
         match validated.warnings.as_slice() {
-            [warning] => warning,
+            [warning] => warning.to_report_entry(),
             other => panic!("expected one warning, got {other:?}"),
         }
     }
@@ -750,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn nonpositive_mean_list_joins_periods_and_counts_unnamed_hydros() {
+    fn nonpositive_seasonal_means_caps_and_compresses_the_hydro_list() {
         let mut means = NonpositiveMeans::new();
         means.insert(
             EntityId(0),
@@ -759,16 +777,36 @@ mod tests {
         for hydro in 1..12 {
             means.insert(EntityId(hydro), (BTreeSet::from([3]), BTreeSet::new()));
         }
-        let named: Vec<String> = (1..10)
+        let warning = nonpositive_seasonal_means(&means, &[]);
+        let InflowResidualWarning::NonpositiveSeasonalMeans { named, unnamed } = &warning else {
+            panic!("expected NonpositiveSeasonalMeans, got {warning:?}");
+        };
+        assert_eq!(*unnamed, 2);
+        assert_eq!(named.len(), 10);
+        assert_eq!(
+            named[0],
+            NonpositiveMeanHydro {
+                hydro: hydro_label(&[], EntityId(0)),
+                seasons: vec![(0, 2), (5, 5)],
+                stages: vec![(7, 7)],
+            }
+        );
+        assert_eq!(
+            named[9],
+            NonpositiveMeanHydro {
+                hydro: hydro_label(&[], EntityId(9)),
+                seasons: vec![(3, 3)],
+                stages: Vec::new(),
+            }
+        );
+        let others: Vec<String> = (1..10)
             .map(|hydro| format!("Hydro (id={hydro}) (season 3)"))
             .collect();
-        assert_eq!(
-            nonpositive_mean_list(&means, &[]),
-            format!(
-                "Hydro (id=0) (seasons 0-2, 5; stage 7), {}, and 2 more",
-                named.join(", ")
-            )
+        let list = format!(
+            "Hydro (id=0) (seasons 0-2, 5; stage 7), {}, and 2 more",
+            others.join(", ")
         );
+        assert!(warning.to_string().contains(&list), "{warning}");
     }
 
     #[test]
@@ -842,14 +880,14 @@ mod tests {
 
     #[test]
     fn study_setup_phase_labels_stochastic_errors_with_the_scenarios_directory() {
-        let stochastic = SddpError::Stochastic(StochasticError::InsufficientData {
-            context: "no valid historical windows found".to_string(),
-        });
+        let stochastic = SddpError::Stochastic(StochasticError::from(
+            InsufficientDataReason::Internal("no valid historical windows found".to_owned()),
+        ));
         assert_eq!(
             prep_phase_metadata(PrepPhase::StudySetup, &stochastic),
             ("StudySetupError", "scenarios/")
         );
-        let validation = SddpError::Validation("bad window".to_string());
+        let validation = SddpError::Validation(ValidationReason::Internal("bad window".to_owned()));
         assert_eq!(
             prep_phase_metadata(PrepPhase::StudySetup, &validation),
             ("StudySetupError", "config.json")
@@ -950,7 +988,7 @@ mod tests {
 
     #[test]
     fn config_phase_always_returns_config_json() {
-        let err = SddpError::Validation("bad window".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal("bad window".to_owned()));
         let (kind, file) = prep_phase_metadata(PrepPhase::Config, &err);
         assert_eq!(kind, "ConfigValidationError");
         assert_eq!(file, "config.json");
@@ -958,9 +996,9 @@ mod tests {
 
     #[test]
     fn stochastic_phase_with_stochastic_error_returns_inflow_history() {
-        let err = SddpError::Stochastic(StochasticError::InsufficientData {
-            context: "only 2 years".to_string(),
-        });
+        let err = SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+            "only 2 years".to_owned(),
+        )));
         let (kind, file) = prep_phase_metadata(PrepPhase::Stochastic, &err);
         assert_eq!(kind, "StochasticPreparationError");
         assert_eq!(file, "scenarios/inflow_history.parquet");
@@ -968,7 +1006,7 @@ mod tests {
 
     #[test]
     fn stochastic_phase_with_non_stochastic_error_returns_scenarios_dir() {
-        let err = SddpError::Validation("something else".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal("something else".to_owned()));
         let (kind, file) = prep_phase_metadata(PrepPhase::Stochastic, &err);
         assert_eq!(kind, "StochasticPreparationError");
         assert_eq!(file, "scenarios/");
@@ -976,7 +1014,7 @@ mod tests {
 
     #[test]
     fn hydro_models_phase_returns_production_models_file() {
-        let err = SddpError::Validation("model error".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal("model error".to_owned()));
         let (kind, file) = prep_phase_metadata(PrepPhase::HydroModels, &err);
         assert_eq!(kind, "HydroModelsPreparationError");
         assert_eq!(file, "system/hydro_production_models.json");
@@ -984,7 +1022,9 @@ mod tests {
 
     #[test]
     fn boundary_phase_returns_boundary_reconciliation_error() {
-        let err = SddpError::Validation("mismatched hydro set".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal(
+            "mismatched hydro set".to_owned(),
+        ));
         let (kind, file) = prep_phase_metadata(PrepPhase::Boundary, &err);
         assert_eq!(kind, "BoundaryReconciliationError");
         assert_eq!(file, "policy.boundary");
@@ -992,7 +1032,9 @@ mod tests {
 
     #[test]
     fn generic_constraints_phase_returns_constraints_dir() {
-        let err = SddpError::Validation("unresolved scalar parameter".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal(
+            "unresolved scalar parameter".to_owned(),
+        ));
         let (kind, file) = prep_phase_metadata(PrepPhase::GenericConstraints, &err);
         assert_eq!(kind, "GenericConstraintValidationError");
         assert_eq!(file, "constraints/");
@@ -1000,7 +1042,7 @@ mod tests {
 
     #[test]
     fn all_phases_produce_non_empty_kind_and_file() {
-        let err = SddpError::Validation("test".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal("test".to_owned()));
         for phase in [
             PrepPhase::Config,
             PrepPhase::Stochastic,

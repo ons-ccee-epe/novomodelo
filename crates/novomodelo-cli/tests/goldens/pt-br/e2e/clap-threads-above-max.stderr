@@ -1,0 +1,3 @@
+erro: valor '4294967296' inválido para '--threads <THREADS>': 4294967296 é maior que o máximo, 4294967295
+
+Para mais informações, tente '--help'.

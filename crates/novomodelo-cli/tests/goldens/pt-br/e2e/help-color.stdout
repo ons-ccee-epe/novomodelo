@@ -1,0 +1,27 @@
+Otimização de sistemas elétricos de potência em Rust
+
+[1m[4mUso:[0m [1mnovomodelo[0m [OPTIONS] <COMMAND>
+
+[1m[4mComandos:[0m
+  [1minit[0m      Gera a estrutura de um novo diretório do caso a partir de um modelo de caso embutido
+  [1mrun[0m       Carrega um diretório do caso, treina uma política e executa a simulação
+  [1mvalidate[0m  Valida um diretório do caso e imprime um relatório de diagnóstico estruturado
+  [1mschema[0m    Gerencia os arquivos JSON Schema dos tipos de entrada do diretório do caso
+  [1mversion[0m   Imprime a versão, o backend do solver e as informações de compilação
+  [1mhelp[0m      Imprime esta mensagem ou a ajuda do(s) subcomando(s) informado(s)
+
+[1m[4mOpções:[0m
+      [1m--color[0m <COLOR>
+          Controla a saída colorida ANSI no stdout e no stderr.
+          
+          `always` força a ativação da cor (útil com `mpiexec`, que encaminha a saída por um canal que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.
+          
+          Valores possíveis:
+          - auto:   Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)
+          - always: Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY
+          - never:  Nunca emite sequências de escape de cor ANSI
+          
+          [padrão: auto]
+
+  [1m-h[0m, [1m--help[0m
+          Imprime a ajuda (veja um resumo com '-h')

@@ -1,6 +1,8 @@
 //! Single owner of the range each penalty cost must lie in.
 
-use novomodelo_core::{EntityId, EntityLabel, entity_label::EntityKind};
+use novomodelo_core::{EntityId, entity_label::EntityKind};
+
+use crate::schema_reason::penalties::{PenaltiesReason, PenaltyDefect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PenaltyRange {
@@ -18,17 +20,13 @@ impl PenaltyRange {
         }
     }
 
-    pub(crate) fn check(self, value: f64) -> Result<(), String> {
+    pub(crate) fn check(self, value: f64) -> Result<(), PenaltyDefect> {
         if !value.is_finite() {
-            return Err(format!("penalty value must be finite, got {value}"));
+            return Err(PenaltyDefect::NotFinite { value });
         }
         match self {
-            Self::NonNegative if value < 0.0 => {
-                Err(format!("penalty value must be >= 0.0, got {value}"))
-            }
-            Self::Positive if value <= 0.0 => {
-                Err(format!("penalty value must be > 0.0, got {value}"))
-            }
+            Self::NonNegative if value < 0.0 => Err(PenaltyDefect::Negative { value }),
+            Self::Positive if value <= 0.0 => Err(PenaltyDefect::NotPositive { value }),
             _ => Ok(()),
         }
     }
@@ -40,17 +38,7 @@ pub(crate) enum OwnerKind {
     Ncs,
 }
 
-impl OwnerKind {
-    fn word(self) -> &'static str {
-        match self {
-            Self::Line => "line",
-            Self::Ncs => "ncs",
-        }
-    }
-}
-
-/// Names the line or non-controllable source a refused cost belongs to; every
-/// entity with an [`EntityKind`] is cited by [`EntityLabel`] instead.
+/// The line or non-controllable source a refused cost belongs to.
 #[derive(Clone, Copy)]
 pub(crate) struct PenaltyOwner {
     kind: OwnerKind,
@@ -75,14 +63,20 @@ impl PenaltyOwner {
         }
     }
 
-    pub(crate) fn check(self, key: &str, value: f64) -> Result<(), String> {
-        let kind = self.kind.word();
-        let id = self.id;
+    pub(crate) fn check(self, key: &str, value: f64) -> Result<(), PenaltiesReason> {
         PenaltyRange::of(key)
             .check(value)
-            .map_err(|body| match self.stage {
-                None => format!("{body} ({kind} {id})"),
-                Some(stage) => format!("{body} ({kind} {id}, stage {stage})"),
+            .map_err(|defect| match self.kind {
+                OwnerKind::Line => PenaltiesReason::LinePenalty {
+                    line_id: self.id.0,
+                    stage_id: self.stage,
+                    defect,
+                },
+                OwnerKind::Ncs => PenaltiesReason::NcsPenalty {
+                    source_id: self.id.0,
+                    stage_id: self.stage,
+                    defect,
+                },
             })
     }
 }
@@ -93,19 +87,24 @@ pub(crate) fn check_stage_row(
     stage: i32,
     key: &str,
     value: f64,
-) -> Result<(), String> {
-    let label = EntityLabel::new(kind, None, id);
+) -> Result<(), PenaltiesReason> {
     PenaltyRange::of(key)
         .check(value)
-        .map_err(|body| format!("{label}, stage {stage}: {body}"))
+        .map_err(|defect| PenaltiesReason::StagePenalty {
+            kind,
+            id,
+            stage_id: stage,
+            defect,
+        })
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{OwnerKind, PenaltyOwner, PenaltyRange};
+    use super::{OwnerKind, PenaltyOwner, PenaltyRange, check_stage_row};
+    use crate::schema_reason::penalties::PenaltyDefect;
     use crate::test_support::PENALTY_RANGE_ORACLE;
-    use novomodelo_core::EntityId;
+    use novomodelo_core::{EntityId, entity_label::EntityKind};
 
     const BOTH: [PenaltyRange; 2] = [PenaltyRange::NonNegative, PenaltyRange::Positive];
 
@@ -113,10 +112,10 @@ mod tests {
     fn check_refuses_non_finite_values_first() {
         for range in BOTH {
             for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-                let message = range.check(value).unwrap_err();
+                let defect = range.check(value).unwrap_err();
                 assert!(
-                    message.starts_with("penalty value must be finite, got"),
-                    "{range:?} {value}: got {message}"
+                    matches!(defect, PenaltyDefect::NotFinite { .. }),
+                    "{range:?} {value}: got {defect:?}"
                 );
             }
         }
@@ -125,8 +124,8 @@ mod tests {
     #[test]
     fn non_negative_accepts_zero_and_refuses_negatives() {
         for value in [-1.0, -f64::MIN_POSITIVE] {
-            let message = PenaltyRange::NonNegative.check(value).unwrap_err();
-            assert!(message.contains(">= 0.0"), "{value}: got {message}");
+            let defect = PenaltyRange::NonNegative.check(value).unwrap_err();
+            assert_eq!(defect, PenaltyDefect::Negative { value });
         }
         for value in [-0.0, 0.0, f64::from_bits(1), 1.0, f64::MAX] {
             assert_eq!(PenaltyRange::NonNegative.check(value), Ok(()), "{value}");
@@ -136,8 +135,8 @@ mod tests {
     #[test]
     fn positive_refuses_zero_and_negatives() {
         for value in [-1.0, -f64::MIN_POSITIVE, -0.0, 0.0] {
-            let message = PenaltyRange::Positive.check(value).unwrap_err();
-            assert!(message.contains("> 0.0"), "{value}: got {message}");
+            let defect = PenaltyRange::Positive.check(value).unwrap_err();
+            assert_eq!(defect, PenaltyDefect::NotPositive { value });
         }
         for value in [f64::from_bits(1), 1.0, f64::MAX] {
             assert_eq!(PenaltyRange::Positive.check(value), Ok(()), "{value}");
@@ -158,32 +157,52 @@ mod tests {
 
     #[test]
     fn messages_are_the_shared_bodies() {
+        let body = |range: PenaltyRange, value: f64| range.check(value).unwrap_err().to_string();
         assert_eq!(
-            PenaltyRange::Positive.check(0.0),
-            Err("penalty value must be > 0.0, got 0".to_string())
+            body(PenaltyRange::Positive, 0.0),
+            "penalty value must be > 0.0, got 0"
         );
         assert_eq!(
-            PenaltyRange::NonNegative.check(-1.0),
-            Err("penalty value must be >= 0.0, got -1".to_string())
+            body(PenaltyRange::NonNegative, -1.0),
+            "penalty value must be >= 0.0, got -1"
         );
         assert_eq!(
-            PenaltyRange::Positive.check(f64::NAN),
-            Err("penalty value must be finite, got NaN".to_string())
+            body(PenaltyRange::Positive, f64::NAN),
+            "penalty value must be finite, got NaN"
         );
     }
 
     #[test]
     fn owner_appends_the_entity() {
+        let message = |result: Result<(), crate::schema_reason::penalties::PenaltiesReason>| {
+            result.unwrap_err().to_string()
+        };
         let line = PenaltyOwner::entity(OwnerKind::Line, EntityId(7));
         assert_eq!(
-            line.check("exchange_cost", 0.0),
-            Err("penalty value must be > 0.0, got 0 (line 7)".to_string())
+            message(line.check("exchange_cost", 0.0)),
+            "penalty value must be > 0.0, got 0 (line 7)"
         );
         let ncs_row = PenaltyOwner::stage_row(OwnerKind::Ncs, EntityId(3), 4);
         assert_eq!(
-            ncs_row.check("curtailment_cost", -1.0),
-            Err("penalty value must be >= 0.0, got -1 (ncs 3, stage 4)".to_string())
+            message(ncs_row.check("curtailment_cost", -1.0)),
+            "penalty value must be >= 0.0, got -1 (ncs 3, stage 4)"
         );
         assert_eq!(ncs_row.check("curtailment_cost", 0.0), Ok(()));
+    }
+
+    #[test]
+    fn stage_row_cites_the_entity_by_id_and_the_stage() {
+        assert_eq!(
+            check_stage_row(
+                EntityKind::Hydro,
+                EntityId(5),
+                4,
+                "fpha_violation_cost",
+                0.0
+            )
+            .unwrap_err()
+            .to_string(),
+            "Hydro (id=5), stage 4: penalty value must be > 0.0, got 0"
+        );
     }
 }

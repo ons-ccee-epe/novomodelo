@@ -59,7 +59,7 @@ use secant::fit_gamma_s_for_planes;
 use selection::validate_fitted_planes;
 
 pub(crate) use deviation::{FphaDeviationPoint, FphaFitDeviation};
-pub(crate) use error::FphaFittingError;
+pub use error::{FphaCoefficient, FphaFittingError};
 pub(crate) use geometry::{ForebayTable, evaluate_losses, evaluate_tailrace};
 pub(crate) use production::{ProductionFunction, TailraceSource};
 pub(crate) use tailrace::{TailraceFamilies, build_tailrace_families_map};
@@ -170,7 +170,7 @@ pub(crate) fn fit_fpha_planes(
     // is a degenerate (collinear/coplanar) cloud.
     let hull_planes = fit_hull_planes(&pf, &bounds).map_err(|_err| {
         FphaFittingError::DegenerateProductionCloud {
-            hydro: hydro.label().to_string(),
+            hydro: hydro.label(),
         }
     })?;
 

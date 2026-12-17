@@ -9,7 +9,7 @@ use novomodelo_io::extensions::{
 use novomodelo_io::validation::semantic::envelope_tolerance;
 
 use super::alpha::compute_alpha_fpha;
-use super::error::FphaFittingError;
+use super::error::{FphaCoefficient, FphaFittingError};
 use super::geometry::{
     FittingBounds, ForebayTable, evaluate_losses, evaluate_tailrace, resolve_fitting_bounds,
 };
@@ -1078,8 +1078,11 @@ fn validate_fitted_planes_negative_gamma_v_returns_invalid_coefficient() {
     assert!(
         matches!(
             err,
-            FphaFittingError::InvalidCoefficient { plane_index: 0, ref detail, .. }
-            if detail.contains("gamma_v")
+            FphaFittingError::InvalidCoefficient {
+                plane_index: 0,
+                coefficient: FphaCoefficient::GammaV,
+                ..
+            }
         ),
         "expected InvalidCoefficient for gamma_v < 0, got: {err:?}"
     );
@@ -1099,8 +1102,11 @@ fn validate_fitted_planes_negative_gamma_q_returns_invalid_coefficient() {
     assert!(
         matches!(
             err,
-            FphaFittingError::InvalidCoefficient { plane_index: 0, ref detail, .. }
-            if detail.contains("gamma_q")
+            FphaFittingError::InvalidCoefficient {
+                plane_index: 0,
+                coefficient: FphaCoefficient::GammaQ,
+                ..
+            }
         ),
         "expected InvalidCoefficient for gamma_q < 0, got: {err:?}"
     );
@@ -1120,8 +1126,11 @@ fn validate_fitted_planes_positive_gamma_s_returns_invalid_coefficient() {
     assert!(
         matches!(
             err,
-            FphaFittingError::InvalidCoefficient { plane_index: 0, ref detail, .. }
-            if detail.contains("gamma_s")
+            FphaFittingError::InvalidCoefficient {
+                plane_index: 0,
+                coefficient: FphaCoefficient::GammaS,
+                ..
+            }
         ),
         "expected InvalidCoefficient for gamma_s > 0, got: {err:?}"
     );
@@ -1930,7 +1939,7 @@ fn single_volume_fit_with_an_explicit_window_has_gamma_v_exactly_zero() {
 
 #[test]
 fn display_cites_the_plant_by_name_and_id() {
-    let hydro = || EntityLabel::hydro("D'OESTE", EntityId(6)).to_string();
+    let hydro = || EntityLabel::hydro("D'OESTE", EntityId(6));
     let cases = [
         (
             FphaFittingError::InsufficientPoints {
@@ -2002,9 +2011,10 @@ fn display_cites_the_plant_by_name_and_id() {
             FphaFittingError::InvalidCoefficient {
                 hydro: hydro(),
                 plane_index: 3,
-                detail: "gamma_v is negative".to_owned(),
+                coefficient: FphaCoefficient::GammaV,
+                value: -0.01,
             },
-            r#"Hydro "D'OESTE" (id=6): hyperplane 3 has an invalid coefficient: gamma_v is negative"#,
+            r#"Hydro "D'OESTE" (id=6): hyperplane 3 has an invalid coefficient: gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)"#,
         ),
         (
             FphaFittingError::TailraceGap {

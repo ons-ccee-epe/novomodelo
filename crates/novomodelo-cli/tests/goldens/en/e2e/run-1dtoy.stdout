@@ -1,0 +1,50 @@
+ ╺━━━━━━━━━╻●
+ ╺━━━━━━━━━╻●⚡  NOVOMODELO v<VERSION>
+ ╺━━━━━━━━━╻●   Power systems in Rust
+
+Execution
+  Solver:    <SOLVER>
+  Backend:   local
+  Host:      <ERASED>
+  Threads:   1 rayon thread
+Loading case: <CASE>
+Setup
+  Load:            <DURATION>
+  Stochastic fit:  <DURATION>
+  Production fit:  <DURATION>
+  Evaporation fit: <DURATION>
+  Broadcast:       <DURATION>
+Hydro models
+  Production:    1 constant
+  Evaporation:   0 linearized, 1 without
+Model provenance
+  Estimation path: user_stats_white_noise
+  Seasonal stats:  user_file
+  AR coefficients: n/a
+  Correlation:     n/a
+  Opening tree:    estimated
+Training   starting... (max # iterations)
+Training   <PROGRESS>
+Training complete in <DURATION> (# iterations, iteration_limit)
+  Lower bound:  #.#####e# $/stage
+  Upper bound:  #.#####e# +/- #.#####e# $/stage
+  Gap:          #.#####% (started at #.#####%)
+  Policy rows:  <ERASED>
+  LP solves:    <ERASED>
+  Avg iter:     #ms
+  Time split:   Forward  <ERASED>
+                Backward <ERASED>
+                Serial   <ERASED>
+Writing training outputs...
+Output written to <OUT>/ (#.#s)
+Simulation starting... (# scenarios across 1 ranks × 1 threads)
+Simulation <PROGRESS>
+Simulation complete in <DURATION> (# scenarios)
+  Completed: 100  Failed: 0
+  Expected cost: #.#####e# +/- #.#####e# (std: #.#####e#)
+  LP solves:    <ERASED>
+  Avg/scenario: #.###s
+  Time split:   Solver <ERASED>
+                Other  <ERASED>
+Writing simulation outputs...
+Output written to <OUT>/ (#.#s)

@@ -6444,11 +6444,11 @@ mod pumping_water_tests {
         let warnings: Vec<&str> = log.lines().filter(|l| l.contains("WARN")).collect();
         assert_eq!(warnings.len(), 1, "{log}");
         assert!(
-            warnings[0].ends_with(
+            warnings[0].contains(
                 "Hydro \"H20\" (id=20): hydro_bounds lowers min_turbined_m3s below the sum of its \
                  unit groups' min_turbined_m3s at 1 stage(s), first at stage 0; the unit groups' \
                  minima still bind, so the override has no effect — lower them in \
-                 hydro_unit_group_bounds instead"
+                 hydro_unit_group_bounds instead code=\"sddp.lp.inert_plant_floor_override\""
             ),
             "{log}"
         );

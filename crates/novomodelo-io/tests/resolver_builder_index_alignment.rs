@@ -1986,9 +1986,10 @@ fn referential_error_order_survives_the_post_validation_sort() {
     make_hydro_referential_error_case(&dir);
 
     let err = load_case(dir.path()).expect_err("both hydros reference a non-existent bus");
-    let LoadError::ConstraintError { description } = err else {
+    let LoadError::ConstraintError { .. } = err else {
         panic!("expected LoadError::ConstraintError, got {err:?}");
     };
+    let description = err.to_string();
 
     let pos_h1 = description
         .find("(id=1) unit group 0 references non-existent Bus 999")

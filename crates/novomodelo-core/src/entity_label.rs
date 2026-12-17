@@ -35,7 +35,8 @@ impl EntityKind {
 /// The name is always inside double quotes, and a double quote inside the name is
 /// written as `'` to keep that span closed, so the text outside quoted spans and
 /// digits is the same for every entity of a kind. An entity whose name is not known
-/// is cited as `Hydro (id=124)`.
+/// is cited as `Hydro (id=124)`. The label owns its name, so a typed finding, error or
+/// warning can carry it.
 ///
 /// # Examples
 ///
@@ -45,18 +46,22 @@ impl EntityKind {
 /// let label = EntityLabel::hydro("LAJES", EntityId(124));
 /// assert_eq!(label.to_string(), "Hydro \"LAJES\" (id=124)");
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntityLabel<'a> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityLabel {
     kind: EntityKind,
-    name: Option<&'a str>,
+    name: Option<String>,
     id: EntityId,
 }
 
-impl<'a> EntityLabel<'a> {
+impl EntityLabel {
     /// Label of an entity of `kind`, named when `name` is known.
     #[must_use]
-    pub fn new(kind: EntityKind, name: Option<&'a str>, id: EntityId) -> Self {
-        Self { kind, name, id }
+    pub fn new(kind: EntityKind, name: Option<&str>, id: EntityId) -> Self {
+        Self {
+            kind,
+            name: name.map(str::to_owned),
+            id,
+        }
     }
 
     /// Id of the cited entity.
@@ -67,27 +72,27 @@ impl<'a> EntityLabel<'a> {
 
     /// Label of a hydro plant.
     #[must_use]
-    pub fn hydro(name: &'a str, id: EntityId) -> Self {
+    pub fn hydro(name: &str, id: EntityId) -> Self {
         Self::new(EntityKind::Hydro, Some(name), id)
     }
 
     /// Label of a thermal plant.
     #[must_use]
-    pub fn thermal(name: &'a str, id: EntityId) -> Self {
+    pub fn thermal(name: &str, id: EntityId) -> Self {
         Self::new(EntityKind::Thermal, Some(name), id)
     }
 
     /// Label of a bus.
     #[must_use]
-    pub fn bus(name: &'a str, id: EntityId) -> Self {
+    pub fn bus(name: &str, id: EntityId) -> Self {
         Self::new(EntityKind::Bus, Some(name), id)
     }
 }
 
-impl fmt::Display for EntityLabel<'_> {
+impl fmt::Display for EntityLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.kind.word())?;
-        if let Some(name) = self.name {
+        if let Some(name) = &self.name {
             f.write_str(" \"")?;
             for c in name.chars() {
                 fmt::Write::write_char(f, if c == '"' { '\'' } else { c })?;
@@ -101,7 +106,7 @@ impl fmt::Display for EntityLabel<'_> {
 impl Hydro {
     /// How messages cite this plant.
     #[must_use]
-    pub fn label(&self) -> EntityLabel<'_> {
+    pub fn label(&self) -> EntityLabel {
         EntityLabel::hydro(&self.name, self.id)
     }
 }
@@ -109,7 +114,7 @@ impl Hydro {
 impl Thermal {
     /// How messages cite this plant.
     #[must_use]
-    pub fn label(&self) -> EntityLabel<'_> {
+    pub fn label(&self) -> EntityLabel {
         EntityLabel::thermal(&self.name, self.id)
     }
 }
@@ -117,14 +122,14 @@ impl Thermal {
 impl Bus {
     /// How messages cite this bus.
     #[must_use]
-    pub fn label(&self) -> EntityLabel<'_> {
+    pub fn label(&self) -> EntityLabel {
         EntityLabel::bus(&self.name, self.id)
     }
 }
 
 /// Label of the hydro `id` among `hydros`; unnamed when `id` is not among them.
 #[must_use]
-pub fn hydro_label(hydros: &[Hydro], id: EntityId) -> EntityLabel<'_> {
+pub fn hydro_label(hydros: &[Hydro], id: EntityId) -> EntityLabel {
     hydros.iter().find(|h| h.id == id).map_or_else(
         || EntityLabel::new(EntityKind::Hydro, None, id),
         Hydro::label,
@@ -133,7 +138,7 @@ pub fn hydro_label(hydros: &[Hydro], id: EntityId) -> EntityLabel<'_> {
 
 /// Label of the thermal `id` among `thermals`; unnamed when `id` is not among them.
 #[must_use]
-pub fn thermal_label(thermals: &[Thermal], id: EntityId) -> EntityLabel<'_> {
+pub fn thermal_label(thermals: &[Thermal], id: EntityId) -> EntityLabel {
     thermals.iter().find(|t| t.id == id).map_or_else(
         || EntityLabel::new(EntityKind::Thermal, None, id),
         Thermal::label,
@@ -142,7 +147,7 @@ pub fn thermal_label(thermals: &[Thermal], id: EntityId) -> EntityLabel<'_> {
 
 /// Label of the bus `id` among `buses`; unnamed when `id` is not among them.
 #[must_use]
-pub fn bus_label(buses: &[Bus], id: EntityId) -> EntityLabel<'_> {
+pub fn bus_label(buses: &[Bus], id: EntityId) -> EntityLabel {
     buses
         .iter()
         .find(|b| b.id == id)

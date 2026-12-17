@@ -13,6 +13,8 @@ use novomodelo_core::{
 
 use crate::LoadError;
 use crate::boundary::file::{BoundaryConditionsFile, ThermalBoundary};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::boundary::BoundaryReason;
 use crate::stages::{PostStudyCalendarStage, PostStudyCalendars};
 
 /// Builds [`InitialConditions`] and, when a post-study calendar or bound is
@@ -137,11 +139,10 @@ fn assemble_post_study(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("thermals[{k}].post_study_bounds[{i}].stage_id"),
-                    message: format!(
-                        "stage_id {} is not a post_study_thermal_stages id in stages.json \
-                         (declared: {declared:?})",
-                        bound.stage_id
-                    ),
+                    reason: SchemaReason::Boundary(BoundaryReason::UnknownPostStudyStage {
+                        stage_id: bound.stage_id,
+                        declared,
+                    }),
                 }
                 .citing(thermal_label(thermals, EntityId(thermal.thermal_id))));
             };
@@ -428,12 +429,12 @@ mod tests {
 
         let err = assemble(file(vec![], vec![thermal(86, &[99])]), &calendars, &[]).unwrap_err();
 
-        let LoadError::SchemaError { field, message, .. } = err else {
+        let LoadError::SchemaError { field, .. } = &err else {
             panic!("expected SchemaError, got {err:?}");
         };
         assert_eq!(field, "thermals[0].post_study_bounds[0].stage_id");
         assert_eq!(
-            message,
+            err.schema_message().unwrap(),
             "Thermal \"ST.CRUZ NOVA\" (id=86): stage_id 99 is not a post_study_thermal_stages id \
              in stages.json (declared: [121, 122])"
         );

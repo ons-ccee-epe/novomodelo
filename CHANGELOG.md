@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   training iterations it selects (`last`, `every` or `list`) to
   `training/forward_passes/`, in the layout of `simulation/`. It is refused when
   `training.enabled` is false; a failed write stops the run.
+- `cargo build -p novomodelo-cli --release --features pt-br` builds a
+  `novomodelo` binary whose terminal messages, `--help` text included, are
+  in Portuguese. The default build is unchanged.
 
 ### Changed
 

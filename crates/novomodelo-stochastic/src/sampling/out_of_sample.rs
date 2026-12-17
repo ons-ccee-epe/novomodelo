@@ -11,7 +11,7 @@ use rand_distr::StandardNormal;
 #[cfg(test)]
 use crate::{ClassNoiseTables, DecomposedCorrelation, EntityClass};
 use crate::{
-    NoisePointSpec, NoiseTable, StochasticError,
+    InsufficientDataReason, NoisePointSpec, NoiseTable, StochasticError,
     noise::{rng::rng_from_seed, seed::derive_forward_seed_grouped},
     tree::{
         lhs::sample_lhs_point, qmc_halton::scrambled_halton_point, qmc_sobol::scrambled_sobol_point,
@@ -105,34 +105,31 @@ pub(crate) fn fill_uncorrelated(
         NoiseMethod::Saa => fill_saa(spec, output),
         NoiseMethod::Lhs => {
             let NoiseTable::Lhs(ctx) = table else {
-                return Err(StochasticError::InsufficientData {
-                    context: format!(
-                        "fill_uncorrelated: noise_group_id {} expected NoiseTable::Lhs, got {table:?}",
-                        spec.noise_group_id,
-                    ),
-                });
+                return Err(InsufficientDataReason::Internal(format!(
+                    "fill_uncorrelated: noise_group_id {} expected NoiseTable::Lhs, got {table:?}",
+                    spec.noise_group_id,
+                ))
+                .into());
             };
             sample_lhs_point(&point_spec, ctx, output);
         }
         NoiseMethod::QmcSobol => {
             let NoiseTable::Sobol(ctx) = table else {
-                return Err(StochasticError::InsufficientData {
-                    context: format!(
-                        "fill_uncorrelated: noise_group_id {} expected NoiseTable::Sobol, got {table:?}",
-                        spec.noise_group_id,
-                    ),
-                });
+                return Err(InsufficientDataReason::Internal(format!(
+                    "fill_uncorrelated: noise_group_id {} expected NoiseTable::Sobol, got {table:?}",
+                    spec.noise_group_id,
+                ))
+                .into());
             };
             scrambled_sobol_point(&point_spec, ctx, output);
         }
         NoiseMethod::QmcHalton => {
             let NoiseTable::Halton(ctx) = table else {
-                return Err(StochasticError::InsufficientData {
-                    context: format!(
-                        "fill_uncorrelated: noise_group_id {} expected NoiseTable::Halton, got {table:?}",
-                        spec.noise_group_id,
-                    ),
-                });
+                return Err(InsufficientDataReason::Internal(format!(
+                    "fill_uncorrelated: noise_group_id {} expected NoiseTable::Halton, got {table:?}",
+                    spec.noise_group_id,
+                ))
+                .into());
             };
             scrambled_halton_point(&point_spec, ctx, output);
         }

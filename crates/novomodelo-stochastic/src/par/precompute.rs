@@ -51,7 +51,7 @@ use novomodelo_core::{
 };
 
 use crate::{
-    StochasticError,
+    InvalidParParametersReason, StochasticError,
     fnv1a::{FNV1A_OFFSET, fnv1a_fold},
     season_cast::StitchedSeasonMap,
 };
@@ -642,10 +642,12 @@ fn fill_stage_arrays(
                         return Err(StochasticError::InvalidParParameters {
                             hydro_id: hydro_id.0,
                             stage_id,
-                            reason: "stage has AR order > 0 or an annual component \
-                                     but no season_id; cannot perform lag-stage \
-                                     statistics lookup"
-                                .to_string(),
+                            reason: InvalidParParametersReason::Internal(
+                                "stage has AR order > 0 or an annual component \
+                                 but no season_id; cannot perform lag-stage \
+                                 statistics lookup"
+                                    .to_owned(),
+                            ),
                         });
                     }
 

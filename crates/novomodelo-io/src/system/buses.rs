@@ -53,6 +53,9 @@ use std::path::Path;
 use super::parse_operational_start_date;
 use crate::LoadError;
 use crate::deficit_curve::check_deficit_curve;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::penalties::PenaltiesReason;
 
 /// Root object of `buses.json`.
 #[derive(Deserialize)]
@@ -134,8 +137,7 @@ pub fn parse_buses(
 ) -> Result<Vec<Bus>, LoadError> {
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
-    let raw: RawBusFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+    let raw: RawBusFile = serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw_buses(&raw, path)?;
 
@@ -160,7 +162,10 @@ fn validate_no_duplicate_bus_ids(buses: &[RawBus], path: &Path) -> Result<(), Lo
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("buses[{i}].id"),
-                message: format!("duplicate id {} in buses array", bus.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: bus.id,
+                    array: "buses",
+                })),
             }
             .citing(EntityLabel::bus(&bus.name, EntityId(bus.id))));
         }
@@ -177,7 +182,9 @@ fn validate_deficit_segments(
         LoadError::SchemaError {
             path: path.to_path_buf(),
             field: defect.field_path(&format!("buses[{bus_index}].deficit_segments")),
-            message: defect.message,
+            reason: SchemaReason::Penalties(PenaltiesReason::DeficitCurve {
+                defect: defect.defect,
+            }),
         }
     })
 }
@@ -318,7 +325,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("buses[1].id"),
                     "field should contain 'buses[1].id', got: {field}"
@@ -386,7 +394,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(
                     message,
                     r#"Bus "Bad" (id=0): penalty value must be > 0.0, got -100"#
@@ -424,7 +433,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(
                     message,
                     r#"Bus "Bad" (id=0): the last deficit segment must have depth_mw: null (uncapped final segment)"#
@@ -462,7 +472,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(
                     message,
                     r#"Bus "Bad" (id=0): deficit segment costs must be monotonically increasing: segment[1].cost (1000) must be > segment[0].cost (5000)"#
@@ -499,7 +510,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(
                     message,
                     r#"Bus "Bad" (id=0): depth_mw must be >= 0.0, got -5"#
@@ -534,7 +546,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "buses[0].deficit_segments[1].depth_mw");
                 assert_eq!(
                     message,
@@ -621,7 +634,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(
                     message,
                     r#"Bus "Alpha" (id=0): '2030-13-40' is not a valid ISO-8601 date (YYYY-MM-DD)"#

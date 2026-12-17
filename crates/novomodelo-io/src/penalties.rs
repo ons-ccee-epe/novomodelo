@@ -17,6 +17,8 @@ use std::path::Path;
 use crate::LoadError;
 use crate::deficit_curve::check_deficit_curve;
 use crate::penalty_range::PenaltyRange;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::penalties::PenaltiesReason;
 
 /// Root object of `penalties.json`.
 #[derive(Deserialize)]
@@ -230,7 +232,7 @@ pub fn parse_penalties(path: &Path) -> Result<GlobalPenaltyDefaults, LoadError> 
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawPenalties =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw(&raw, path)?;
 
@@ -256,7 +258,9 @@ fn validate_bus(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
         |defect| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: defect.field_path("bus.deficit_segments"),
-            message: defect.message,
+            reason: SchemaReason::Penalties(PenaltiesReason::DeficitCurve {
+                defect: defect.defect,
+            }),
         },
     )
 }
@@ -271,6 +275,7 @@ fn validate_hydro(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
             check_global(path, "hydro", key, value)?;
         }
     }
+
     Ok(())
 }
 
@@ -286,10 +291,10 @@ fn validate_ncs(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
 fn check_global(path: &Path, section: &str, key: &str, value: f64) -> Result<(), LoadError> {
     PenaltyRange::of(key)
         .check(value)
-        .map_err(|message| LoadError::SchemaError {
+        .map_err(|defect| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{section}.{key}"),
-            message,
+            reason: SchemaReason::Penalties(PenaltiesReason::Penalty { defect }),
         })
 }
 
@@ -480,7 +485,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_penalties(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("deficit_segments[1].depth_mw"),
                     "field should name the last segment depth_mw, got: {field}"
@@ -540,7 +546,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_penalties(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("deficit_segments[1].cost"),
                     "field should name the non-monotonic segment, got: {field}"
@@ -714,7 +721,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_penalties(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("turbined_cost"),
                     "field should name turbined_cost, got: {field}"
@@ -765,7 +773,8 @@ mod tests {
         let f = write_json(&penalties_json_with_costs(0.1, -0.0001));
         let err = parse_penalties(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "non_controllable_source.curtailment_cost");
                 assert!(message.contains(">= 0.0"), "got: {message}");
             }
@@ -785,7 +794,8 @@ mod tests {
         let f = write_json(&penalties_json_with_costs(-0.0001, 0.005));
         let err = parse_penalties(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "hydro.diversion_cost");
                 assert!(message.contains(">= 0.0"), "got: {message}");
             }
@@ -822,12 +832,10 @@ mod tests {
             let err = parse_penalties(f.path()).unwrap_err();
             match &err {
                 LoadError::SchemaError {
-                    field: got_field,
-                    message: got_message,
-                    ..
+                    field: got_field, ..
                 } => {
                     assert_eq!(got_field, field);
-                    assert_eq!(got_message, message);
+                    assert_eq!(err.schema_message().unwrap(), message);
                 }
                 other => panic!("{field}: expected SchemaError, got: {other:?}"),
             }
@@ -862,9 +870,15 @@ mod tests {
 
             match (load(0.0), zero_ok) {
                 (Ok(_), true) => {}
-                (Err(LoadError::SchemaError { field, message, .. }), false) => {
-                    assert_eq!(field, format!("hydro.{key}"));
-                    assert_eq!(message, "penalty value must be > 0.0, got 0");
+                (Err(err), false) => {
+                    let LoadError::SchemaError { field, .. } = &err else {
+                        panic!("{key} = 0.0: expected SchemaError, got: {err:?}");
+                    };
+                    assert_eq!(field, &format!("hydro.{key}"));
+                    assert_eq!(
+                        err.schema_message().unwrap(),
+                        "penalty value must be > 0.0, got 0"
+                    );
                 }
                 (other, _) => panic!("{key} = 0.0 (zero_ok = {zero_ok}): got: {other:?}"),
             }
@@ -975,7 +989,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_penalties(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "bus.deficit_segments[0].depth_mw");
                 assert!(
                     message.contains(">= 0.0, got -1"),
@@ -1016,7 +1031,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_penalties(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "bus.deficit_segments[1].depth_mw");
                 assert_eq!(
                     message,

@@ -6,17 +6,290 @@
 //!
 //! Its rules are the `travel_time.*` entries of [`RULES`](crate::validation::rules::RULES).
 
+use std::fmt;
+
 use chrono::NaiveDate;
 use novomodelo_core::{
     BlockMode, EntityId, EntityLabel, Hydro, Stage, hydro_label, window_period_reach_depth,
     window_reaches_any_period,
 };
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use super::super::{
+    ValidationContext,
+    rules::{self, ValidationRule},
+    schema::ParsedData,
+};
 
 /// Below this `max_t(t_v/h_t)` ratio, cross-stage transport carries a
 /// mass-fraction small enough to treat as negligible.
 const NEGLIGIBLE_RATIO_THRESHOLD: f64 = 0.01;
+
+// ── TravelTimeDiagnostic ──────────────────────────────────────────────────────
+
+/// A finding of the water travel-time checks; the variants carry the values its message is
+/// built from, and the `Display` text is the English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TravelTimeDiagnostic {
+    /// A hydro's `travel_time_hours` is not finite or is negative.
+    NotFiniteOrNegative {
+        /// The hydro.
+        hydro: EntityLabel,
+        /// The declared `travel_time_hours`.
+        travel_time_hours: f64,
+    },
+    /// A hydro declares `travel_time_hours` of zero, which creates no arc.
+    ZeroTreatedAsUndeclared {
+        /// The hydro.
+        hydro: EntityLabel,
+    },
+    /// A hydro's `travel_time_hours` is negligible against every study stage length.
+    Negligible {
+        /// The hydro.
+        hydro: EntityLabel,
+        /// The declared `travel_time_hours`.
+        travel_time_hours: f64,
+        /// The largest ratio of `travel_time_hours` to a study stage length.
+        max_ratio: f64,
+        /// The ratio below which the arc is negligible.
+        threshold: f64,
+    },
+    /// A hydro's `travel_time_hours` exceeds the study horizon remaining from a stage.
+    BeyondHorizon {
+        /// The hydro.
+        hydro: EntityLabel,
+        /// The declared `travel_time_hours`.
+        travel_time_hours: f64,
+        /// First stage from which the arc is inert.
+        stage: usize,
+    },
+    /// A declared arc's `past_defluences` windows leave part of its transit span uncovered.
+    DefluencesUncovered {
+        /// The hydro.
+        hydro: EntityLabel,
+        /// The declared `travel_time_hours`.
+        travel_time_hours: f64,
+        /// The first study stage's start date.
+        study_start: NaiveDate,
+        /// Hours before the study start the windows cover.
+        covered_hours: f64,
+    },
+    /// A `past_defluences` window ends after the study start.
+    DefluenceFutureDated {
+        /// The hydro.
+        hydro: EntityLabel,
+        /// Window `start_date`.
+        window_start: NaiveDate,
+        /// Window `end_date`.
+        window_end: NaiveDate,
+        /// The first study stage's start date.
+        study_start: NaiveDate,
+    },
+    /// Arcs with different `travel_time_hours` feed one downstream plant under a
+    /// chronological stage.
+    HeterogeneousConfluence {
+        /// The downstream hydro.
+        downstream: EntityLabel,
+        /// Each arc into the downstream plant: its hydro and `travel_time_hours`.
+        arcs: Vec<(EntityLabel, f64)>,
+    },
+    /// A declared arc releases while its downstream hydro has not reached `Operating`.
+    DownstreamNotOperating {
+        /// The downstream hydro.
+        downstream: EntityLabel,
+        /// The hydro declaring the arc.
+        hydro: EntityLabel,
+        /// The arc's `travel_time_hours`.
+        travel_time_hours: f64,
+        /// Stage at which the release anchors.
+        anchor_stage: usize,
+        /// Last stage of the arrival window.
+        window_end_stage: usize,
+    },
+}
+
+impl TravelTimeDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::NotFiniteOrNegative { .. } => &rules::TRAVEL_TIME_INVALID,
+            Self::ZeroTreatedAsUndeclared { .. } => &rules::TRAVEL_TIME_ZERO,
+            Self::Negligible { .. } => &rules::TRAVEL_TIME_NEGLIGIBLE,
+            Self::BeyondHorizon { .. } => &rules::TRAVEL_TIME_BEYOND_HORIZON,
+            Self::DefluencesUncovered { .. } => &rules::TRAVEL_TIME_DEFLUENCES_UNCOVERED,
+            Self::DefluenceFutureDated { .. } => &rules::TRAVEL_TIME_DEFLUENCE_FUTURE_DATED,
+            Self::HeterogeneousConfluence { .. } => &rules::TRAVEL_TIME_HETEROGENEOUS_CONFLUENCE,
+            Self::DownstreamNotOperating { .. } => &rules::TRAVEL_TIME_DOWNSTREAM_NOT_OPERATING,
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        use crate::test_support::date;
+
+        let furnas = || EntityLabel::hydro("FURNAS", EntityId(3));
+        vec![
+            (
+                "NotFiniteOrNegative",
+                Self::NotFiniteOrNegative {
+                    hydro: furnas(),
+                    travel_time_hours: -1.5,
+                },
+            ),
+            (
+                "ZeroTreatedAsUndeclared",
+                Self::ZeroTreatedAsUndeclared { hydro: furnas() },
+            ),
+            (
+                "Negligible",
+                Self::Negligible {
+                    hydro: furnas(),
+                    travel_time_hours: 2.5,
+                    max_ratio: 0.003_472_222,
+                    threshold: NEGLIGIBLE_RATIO_THRESHOLD,
+                },
+            ),
+            (
+                "BeyondHorizon",
+                Self::BeyondHorizon {
+                    hydro: furnas(),
+                    travel_time_hours: 2000.0,
+                    stage: 1,
+                },
+            ),
+            (
+                "DefluencesUncovered",
+                Self::DefluencesUncovered {
+                    hydro: furnas(),
+                    travel_time_hours: 72.0,
+                    study_start: date(2024, 1, 1),
+                    covered_hours: 48.0,
+                },
+            ),
+            (
+                "DefluenceFutureDated",
+                Self::DefluenceFutureDated {
+                    hydro: furnas(),
+                    window_start: date(2023, 12, 25),
+                    window_end: date(2024, 1, 8),
+                    study_start: date(2024, 1, 1),
+                },
+            ),
+            (
+                "HeterogeneousConfluence",
+                Self::HeterogeneousConfluence {
+                    downstream: EntityLabel::hydro("ITAIPU", EntityId(9)),
+                    arcs: vec![
+                        (furnas(), 24.0),
+                        (EntityLabel::hydro("TUCURUI", EntityId(4)), 48.5),
+                    ],
+                },
+            ),
+            (
+                "DownstreamNotOperating",
+                Self::DownstreamNotOperating {
+                    downstream: EntityLabel::hydro("ITAIPU", EntityId(9)),
+                    hydro: furnas(),
+                    travel_time_hours: 72.0,
+                    anchor_stage: 0,
+                    window_end_stage: 1,
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for TravelTimeDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFiniteOrNegative {
+                hydro,
+                travel_time_hours,
+            } => write!(
+                f,
+                "{hydro}: travel_time_hours must be finite and >= 0.0, got {travel_time_hours}"
+            ),
+            Self::ZeroTreatedAsUndeclared { hydro } => write!(
+                f,
+                "{hydro}: travel_time_hours == 0.0 is treated as undeclared \
+                 (instantaneous transfer); no cross-stage arc is created"
+            ),
+            Self::Negligible {
+                hydro,
+                travel_time_hours,
+                max_ratio,
+                threshold,
+            } => write!(
+                f,
+                "{hydro}: travel_time_hours ({travel_time_hours}) is negligible relative to every study \
+                 stage length (max t_v/h_t = {max_ratio:.4} < {threshold}); \
+                 consider not declaring this arc"
+            ),
+            Self::BeyondHorizon {
+                hydro,
+                travel_time_hours,
+                stage,
+            } => write!(
+                f,
+                "{hydro}: travel_time_hours ({travel_time_hours}) exceeds the remaining study horizon \
+                 from stage {stage}; the arc is economically inert from stage {stage} onward"
+            ),
+            Self::DefluencesUncovered {
+                hydro,
+                travel_time_hours,
+                study_start,
+                covered_hours,
+            } => write!(
+                f,
+                "{hydro}: declared arc (travel_time_hours={travel_time_hours}) requires past_defluences \
+                 windows covering (0, {travel_time_hours}] hours before the study start {study_start}; coverage reaches \
+                 only {covered_hours} hour(s), leaving ({covered_hours}, {travel_time_hours}] uncovered — supply contiguous \
+                 pre-study release windows ending at {study_start} and reaching {travel_time_hours} hours back"
+            ),
+            Self::DefluenceFutureDated {
+                hydro,
+                window_start,
+                window_end,
+                study_start,
+            } => write!(
+                f,
+                "{hydro}: past_defluences window [{window_start}, {window_end}) ends after the study \
+                 start {study_start}; a defluence window must be entirely pre-study"
+            ),
+            Self::HeterogeneousConfluence { downstream, arcs } => {
+                let arc_desc = arcs
+                    .iter()
+                    .map(|(hydro, t)| format!("{hydro} (travel_time_hours={t})"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    f,
+                    "{downstream}: chronological confluence with heterogeneous travel \
+                     times is unsupported in v1 — {} declared arcs feed this downstream plant with \
+                     differing travel_time_hours ({arc_desc}); align the arcs' travel_time_hours or \
+                     keep every study stage in Parallel mode",
+                    arcs.len()
+                )
+            }
+            Self::DownstreamNotOperating {
+                downstream,
+                hydro,
+                travel_time_hours,
+                anchor_stage,
+                window_end_stage,
+            } => write!(
+                f,
+                "{downstream}: declared arc from {hydro} (travel_time_hours={travel_time_hours}) releases at \
+                 stage {anchor_stage} (arrival window [stage {anchor_stage}, stage {window_end_stage}]) while \
+                 {downstream} has not reached Operating status there (PreFilling/Filling, or \
+                 before entry_stage_id); a same-stage short-circuit cannot carry a delayed \
+                 delivery into an absent balance row"
+            ),
+        }
+    }
+}
 
 pub(super) fn validate_travel_time(data: &ParsedData, ctx: &mut ValidationContext) {
     let study_durations = study_stage_durations(data);
@@ -29,30 +302,28 @@ pub(super) fn validate_travel_time(data: &ParsedData, ctx: &mut ValidationContex
         let label = hydro.label();
 
         if !t.is_finite() || t < 0.0 {
-            ctx.emit(
-                &rules::TRAVEL_TIME_INVALID,
+            ctx.record(
                 "system/hydros.json",
                 Some(label.to_string()),
-                format!("{label}: travel_time_hours must be finite and >= 0.0, got {t}"),
+                TravelTimeDiagnostic::NotFiniteOrNegative {
+                    hydro: label,
+                    travel_time_hours: t,
+                },
             );
             continue;
         }
 
         if t == 0.0 {
-            ctx.emit(
-                &rules::TRAVEL_TIME_ZERO,
+            ctx.record(
                 "system/hydros.json",
                 Some(label.to_string()),
-                format!(
-                    "{label}: travel_time_hours == 0.0 is treated as undeclared \
-                     (instantaneous transfer); no cross-stage arc is created"
-                ),
+                TravelTimeDiagnostic::ZeroTreatedAsUndeclared { hydro: label },
             );
             continue;
         }
 
-        check_negligible_ratio(label, t, &study_durations, ctx);
-        check_horizon_inertness(label, t, &study_durations, ctx);
+        check_negligible_ratio(&label, t, &study_durations, ctx);
+        check_horizon_inertness(&label, t, &study_durations, ctx);
         if let Some(start_0) = start_0 {
             check_defluence_coverage(hydro, t, start_0, data, ctx);
         }
@@ -118,20 +389,16 @@ fn check_recourse_downstream_not_operating(
                 continue;
             }
             let window_end = anchor + arrival_depth(t, anchor, study_durations);
-            ctx.emit(
-                &rules::TRAVEL_TIME_DOWNSTREAM_NOT_OPERATING,
+            ctx.record(
                 "system/hydros.json",
                 Some(downstream.label().to_string()),
-                format!(
-                    "{}: declared arc from {} (travel_time_hours={t}) releases at \
-                     stage {anchor} (arrival window [stage {anchor}, stage {window_end}]) while \
-                     {} has not reached Operating status there (PreFilling/Filling, or \
-                     before entry_stage_id); a same-stage short-circuit cannot carry a delayed \
-                     delivery into an absent balance row",
-                    downstream.label(),
-                    hydro.label(),
-                    downstream.label()
-                ),
+                TravelTimeDiagnostic::DownstreamNotOperating {
+                    downstream: downstream.label(),
+                    hydro: hydro.label(),
+                    travel_time_hours: t,
+                    anchor_stage: anchor,
+                    window_end_stage: window_end,
+                },
             );
             break;
         }
@@ -175,7 +442,7 @@ fn check_chronological_confluence_heterogeneous_travel_time(
         }
     }
 
-    for (downstream_id, arcs) in &by_downstream {
+    for (downstream_id, arcs) in by_downstream {
         if arcs.len() < 2 {
             continue;
         }
@@ -183,28 +450,15 @@ fn check_chronological_confluence_heterogeneous_travel_time(
         if arcs.iter().all(|&(_, t)| (t - first_t).abs() < 1e-9) {
             continue;
         }
-        let label = hydro_label(&data.hydros, *downstream_id);
-        let arc_desc = arcs
-            .iter()
-            .map(|(id, t)| {
-                format!(
-                    "{} (travel_time_hours={t})",
-                    hydro_label(&data.hydros, EntityId(*id))
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        ctx.emit(
-            &rules::TRAVEL_TIME_HETEROGENEOUS_CONFLUENCE,
+        let downstream = hydro_label(&data.hydros, downstream_id);
+        let arcs = arcs
+            .into_iter()
+            .map(|(id, t)| (hydro_label(&data.hydros, EntityId(id)), t))
+            .collect();
+        ctx.record(
             "system/hydros.json",
-            Some(label.to_string()),
-            format!(
-                "{label}: chronological confluence with heterogeneous travel \
-                 times is unsupported in v1 — {} declared arcs feed this downstream plant with \
-                 differing travel_time_hours ({arc_desc}); align the arcs' travel_time_hours or \
-                 keep every study stage in Parallel mode",
-                arcs.len()
-            ),
+            Some(downstream.to_string()),
+            TravelTimeDiagnostic::HeterogeneousConfluence { downstream, arcs },
         );
     }
 }
@@ -234,7 +488,7 @@ fn study_start_date(data: &ParsedData) -> Option<NaiveDate> {
 /// A `max_t(t_v/h_t)` below [`NEGLIGIBLE_RATIO_THRESHOLD`] is an advisory
 /// ("consider not declaring"), never a silent fold.
 fn check_negligible_ratio(
-    label: EntityLabel<'_>,
+    label: &EntityLabel,
     t: f64,
     study_durations: &[f64],
     ctx: &mut ValidationContext,
@@ -248,15 +502,15 @@ fn check_negligible_ratio(
     if max_ratio >= NEGLIGIBLE_RATIO_THRESHOLD {
         return;
     }
-    ctx.emit(
-        &rules::TRAVEL_TIME_NEGLIGIBLE,
+    ctx.record(
         "system/hydros.json",
         Some(label.to_string()),
-        format!(
-            "{label}: travel_time_hours ({t}) is negligible relative to every study \
-             stage length (max t_v/h_t = {max_ratio:.4} < {NEGLIGIBLE_RATIO_THRESHOLD}); \
-             consider not declaring this arc"
-        ),
+        TravelTimeDiagnostic::Negligible {
+            hydro: label.clone(),
+            travel_time_hours: t,
+            max_ratio,
+            threshold: NEGLIGIBLE_RATIO_THRESHOLD,
+        },
     );
 }
 
@@ -269,7 +523,7 @@ fn check_negligible_ratio(
 /// rest of the feature. Sizing stays safe (depth is capped by `n_stages -
 /// t`), so this is an advisory, never an error.
 fn check_horizon_inertness(
-    label: EntityLabel<'_>,
+    label: &EntityLabel,
     t: f64,
     study_durations: &[f64],
     ctx: &mut ValidationContext,
@@ -279,14 +533,14 @@ fn check_horizon_inertness(
         if window_reaches_any_period(t, future[0], future) {
             continue;
         }
-        ctx.emit(
-            &rules::TRAVEL_TIME_BEYOND_HORIZON,
+        ctx.record(
             "system/hydros.json",
             Some(label.to_string()),
-            format!(
-                "{label}: travel_time_hours ({t}) exceeds the remaining study horizon \
-                 from stage {stage_t}; the arc is economically inert from stage {stage_t} onward"
-            ),
+            TravelTimeDiagnostic::BeyondHorizon {
+                hydro: label.clone(),
+                travel_time_hours: t,
+                stage: stage_t,
+            },
         );
         return;
     }
@@ -340,15 +594,15 @@ fn check_defluence_coverage(
         .filter(|e| e.hydro_id.0 == hydro_id)
     {
         if w.end_date > start_0 {
-            ctx.emit(
-                &rules::TRAVEL_TIME_DEFLUENCE_FUTURE_DATED,
+            ctx.record(
                 seed_file,
                 Some(label.to_string()),
-                format!(
-                    "{label}: past_defluences window [{}, {}) ends after the study \
-                     start {start_0}; a defluence window must be entirely pre-study",
-                    w.start_date, w.end_date
-                ),
+                TravelTimeDiagnostic::DefluenceFutureDated {
+                    hydro: label,
+                    window_start: w.start_date,
+                    window_end: w.end_date,
+                    study_start: start_0,
+                },
             );
             return;
         }
@@ -372,16 +626,15 @@ fn check_defluence_coverage(
         return;
     }
 
-    ctx.emit(
-        &rules::TRAVEL_TIME_DEFLUENCES_UNCOVERED,
+    ctx.record(
         seed_file,
         Some(label.to_string()),
-        format!(
-            "{label}: declared arc (travel_time_hours={t}) requires past_defluences \
-             windows covering (0, {t}] hours before the study start {start_0}; coverage reaches \
-             only {covered} hour(s), leaving ({covered}, {t}] uncovered — supply contiguous \
-             pre-study release windows ending at {start_0} and reaching {t} hours back"
-        ),
+        TravelTimeDiagnostic::DefluencesUncovered {
+            hydro: label,
+            travel_time_hours: t,
+            study_start: start_0,
+            covered_hours: covered,
+        },
     );
 }
 
@@ -503,9 +756,9 @@ mod tests {
         assert!(ctx.has_errors(), "negative travel_time_hours must error");
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
-                && e.message.contains(r#"Hydro "FURNAS" (id=1)"#)
-                && e.message.contains("travel_time_hours")),
+            errors.iter().any(|e| e.kind() == ErrorKind::InvalidValue
+                && e.message().contains(r#"Hydro "FURNAS" (id=1)"#)
+                && e.message().contains("travel_time_hours")),
             "error must name the offending hydro, got: {errors:?}"
         );
     }
@@ -528,8 +781,8 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::InvalidValue
-                    && e.message.contains(r#"Hydro "FURNAS" (id=3)"#)),
+                .any(|e| e.kind() == ErrorKind::InvalidValue
+                    && e.message().contains(r#"Hydro "FURNAS" (id=3)"#)),
         );
     }
 
@@ -573,9 +826,9 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality
-                    && w.message.contains(r#"Hydro "FURNAS" (id=1)"#)
-                    && w.message.contains("undeclared")),
+                .any(|w| w.kind() == ErrorKind::ModelQuality
+                    && w.message().contains(r#"Hydro "FURNAS" (id=1)"#)
+                    && w.message().contains("undeclared")),
             "expected an advisory naming the hydro, got: {:?}",
             ctx.warnings()
         );
@@ -619,8 +872,8 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("negligible")
-                    && w.message.contains(r#"Hydro "FURNAS" (id=1)"#)),
+                .any(|w| w.message().contains("negligible")
+                    && w.message().contains(r#"Hydro "FURNAS" (id=1)"#)),
             "expected a negligible-ratio advisory, got: {:?}",
             ctx.warnings()
         );
@@ -640,7 +893,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("negligible")),
+                .any(|w| w.message().contains("negligible")),
             "a non-negligible ratio must not advise, got: {:?}",
             ctx.warnings()
         );
@@ -670,7 +923,8 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("economically inert") && w.message.contains("stage 1")),
+                .any(|w| w.message().contains("economically inert")
+                    && w.message().contains("stage 1")),
             "expected the first-onset inert-stage advisory, got: {:?}",
             ctx.warnings()
         );
@@ -689,7 +943,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("economically inert")),
+                .any(|w| w.message().contains("economically inert")),
             "a short travel time within every stage's reach must not advise, got: {:?}",
             ctx.warnings()
         );
@@ -721,7 +975,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("past_defluences")),
+                .any(|w| w.message().contains("past_defluences")),
             "full coverage must not advise, got: {:?}",
             ctx.warnings()
         );
@@ -749,10 +1003,10 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains(r#"Hydro "FURNAS" (id=1)"#)
-                    && e.message.contains("48")
-                    && e.message.contains("uncovered")),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains(r#"Hydro "FURNAS" (id=1)"#)
+                    && e.message().contains("48")
+                    && e.message().contains("uncovered")),
             "error must name the hydro, t_v, and the uncovered span, got: {errors:?}"
         );
     }
@@ -774,9 +1028,9 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains(r#"Hydro "FURNAS" (id=1)"#)
-                    && e.message.contains("uncovered")),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains(r#"Hydro "FURNAS" (id=1)"#)
+                    && e.message().contains("uncovered")),
             "error must name the hydro and the uncovered span, got: {errors:?}"
         );
     }
@@ -801,9 +1055,9 @@ mod tests {
         assert!(ctx.has_errors(), "a future-dated window must hard-error");
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
-                && e.message.contains(r#"Hydro "FURNAS" (id=1)"#)
-                && e.message.contains("after the study start")),
+            errors.iter().any(|e| e.kind() == ErrorKind::InvalidValue
+                && e.message().contains(r#"Hydro "FURNAS" (id=1)"#)
+                && e.message().contains("after the study start")),
             "error must flag the future-dated window naming the hydro, got: {errors:?}"
         );
     }
@@ -831,7 +1085,7 @@ mod tests {
         let errors = uncovered.errors();
         assert_eq!(errors.len(), 1, "got: {errors:?}");
         assert_eq!(errors[0].file.to_string_lossy(), "boundary_conditions.json");
-        assert!(errors[0].message.contains("past_defluences"));
+        assert!(errors[0].message().contains("past_defluences"));
 
         data.initial_conditions.past_defluences = vec![defluence_window(
             1,
@@ -847,7 +1101,7 @@ mod tests {
         let errors = future.errors();
         assert_eq!(errors.len(), 1, "got: {errors:?}");
         assert_eq!(errors[0].file.to_string_lossy(), "boundary_conditions.json");
-        assert!(errors[0].message.contains("past_defluences"));
+        assert!(errors[0].message().contains("past_defluences"));
     }
 
     // ── Row 6: chronological confluence with heterogeneous travel time ───────
@@ -903,9 +1157,9 @@ mod tests {
         );
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::NotImplemented
-                && e.message.contains(r#"Hydro "FURNAS" (id=3)"#)
-                && e.message.contains("chronological confluence")),
+            errors.iter().any(|e| e.kind() == ErrorKind::NotImplemented
+                && e.message().contains(r#"Hydro "FURNAS" (id=3)"#)
+                && e.message().contains("chronological confluence")),
             "error must name the downstream plant and the condition, got: {errors:?}"
         );
     }
@@ -920,7 +1174,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::NotImplemented),
+                .any(|e| e.kind() == ErrorKind::NotImplemented),
             "equal travel_time_hours confluence must not be rejected, got: {:?}",
             ctx.errors()
         );
@@ -936,7 +1190,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::NotImplemented),
+                .any(|e| e.kind() == ErrorKind::NotImplemented),
             "a parallel-mode confluence must not be rejected, got: {:?}",
             ctx.errors()
         );
@@ -973,9 +1227,9 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains(r#"Hydro "ITAIPU" (id=2)"#)
-                    && e.message.contains("stage 0")),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains(r#"Hydro "ITAIPU" (id=2)"#)
+                    && e.message().contains("stage 0")),
             "error must name the downstream plant and the offending stage, got: {errors:?}"
         );
     }
@@ -1023,9 +1277,112 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("exit_stage_id")),
+                .any(|w| w.message().contains("exit_stage_id")),
             "a downstream exit inside the arrival window must not warn, got: {:?}",
             ctx.warnings()
         );
+    }
+
+    #[test]
+    fn travel_time_display_matches_the_pre_migration_text() {
+        use super::TravelTimeDiagnostic as D;
+
+        let furnas = || EntityLabel::hydro("FURNAS", EntityId(3));
+        let itaipu = || EntityLabel::hydro("ITAIPU", EntityId(9));
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                D::NotFiniteOrNegative {
+                    hydro: furnas(),
+                    travel_time_hours: -1.5,
+                },
+                "travel_time.1",
+                r#"Hydro "FURNAS" (id=3): travel_time_hours must be finite and >= 0.0, got -1.5"#,
+            ),
+            (
+                D::NotFiniteOrNegative {
+                    hydro: furnas(),
+                    travel_time_hours: f64::NAN,
+                },
+                "travel_time.1",
+                r#"Hydro "FURNAS" (id=3): travel_time_hours must be finite and >= 0.0, got NaN"#,
+            ),
+            (
+                D::ZeroTreatedAsUndeclared { hydro: furnas() },
+                "travel_time.2",
+                r#"Hydro "FURNAS" (id=3): travel_time_hours == 0.0 is treated as undeclared (instantaneous transfer); no cross-stage arc is created"#,
+            ),
+            (
+                D::Negligible {
+                    hydro: furnas(),
+                    travel_time_hours: 2.5,
+                    max_ratio: 0.003_472_222,
+                    threshold: 0.01,
+                },
+                "travel_time.3",
+                r#"Hydro "FURNAS" (id=3): travel_time_hours (2.5) is negligible relative to every study stage length (max t_v/h_t = 0.0035 < 0.01); consider not declaring this arc"#,
+            ),
+            (
+                D::BeyondHorizon {
+                    hydro: furnas(),
+                    travel_time_hours: 2000.0,
+                    stage: 1,
+                },
+                "travel_time.4",
+                r#"Hydro "FURNAS" (id=3): travel_time_hours (2000) exceeds the remaining study horizon from stage 1; the arc is economically inert from stage 1 onward"#,
+            ),
+            (
+                D::DefluencesUncovered {
+                    hydro: furnas(),
+                    travel_time_hours: 72.0,
+                    study_start: date(2024, 1, 1),
+                    covered_hours: 48.0,
+                },
+                "travel_time.5",
+                r#"Hydro "FURNAS" (id=3): declared arc (travel_time_hours=72) requires past_defluences windows covering (0, 72] hours before the study start 2024-01-01; coverage reaches only 48 hour(s), leaving (48, 72] uncovered — supply contiguous pre-study release windows ending at 2024-01-01 and reaching 72 hours back"#,
+            ),
+            (
+                D::DefluenceFutureDated {
+                    hydro: furnas(),
+                    window_start: date(2023, 12, 25),
+                    window_end: date(2024, 1, 8),
+                    study_start: date(2024, 1, 1),
+                },
+                "travel_time.5b",
+                r#"Hydro "FURNAS" (id=3): past_defluences window [2023-12-25, 2024-01-08) ends after the study start 2024-01-01; a defluence window must be entirely pre-study"#,
+            ),
+            (
+                D::HeterogeneousConfluence {
+                    downstream: itaipu(),
+                    arcs: vec![
+                        (furnas(), 24.0),
+                        (EntityLabel::hydro("TUCURUI", EntityId(4)), 48.5),
+                    ],
+                },
+                "travel_time.6",
+                r#"Hydro "ITAIPU" (id=9): chronological confluence with heterogeneous travel times is unsupported in v1 — 2 declared arcs feed this downstream plant with differing travel_time_hours (Hydro "FURNAS" (id=3) (travel_time_hours=24), Hydro "TUCURUI" (id=4) (travel_time_hours=48.5)); align the arcs' travel_time_hours or keep every study stage in Parallel mode"#,
+            ),
+            (
+                D::DownstreamNotOperating {
+                    downstream: itaipu(),
+                    hydro: furnas(),
+                    travel_time_hours: 72.0,
+                    anchor_stage: 0,
+                    window_end_stage: 1,
+                },
+                "travel_time.12",
+                r#"Hydro "ITAIPU" (id=9): declared arc from Hydro "FURNAS" (id=3) (travel_time_hours=72) releases at stage 0 (arrival window [stage 0, stage 1]) while Hydro "ITAIPU" (id=9) has not reached Operating status there (PreFilling/Filling, or before entry_stage_id); a same-stage short-circuit cannot carry a delayed delivery into an absent balance row"#,
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

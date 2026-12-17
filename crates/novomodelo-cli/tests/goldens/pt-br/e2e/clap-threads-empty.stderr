@@ -1,0 +1,3 @@
+erro: valor '' inválido para '--threads <THREADS>': o valor está vazio
+
+Para mais informações, tente '--help'.

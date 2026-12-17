@@ -44,6 +44,8 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::scenarios::ScenariosReason;
 
 /// A single row from `scenarios/inflow_annual_component.parquet`.
 ///
@@ -88,13 +90,15 @@ fn check_not_null<A: Array>(
     i: usize,
     path: &Path,
     row_idx: usize,
-    field_name: &str,
+    field_name: &'static str,
 ) -> Result<(), LoadError> {
     if col.is_null(i) {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("inflow_annual_component[{row_idx}].{field_name}"),
-            message: format!("null value in non-null column {field_name}"),
+            reason: SchemaReason::Scenarios(ScenariosReason::NullInNonNullColumn {
+                column: field_name,
+            }),
         });
     }
     Ok(())
@@ -110,7 +114,7 @@ fn check_finite(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("inflow_annual_component[{row_idx}].{field_name}"),
-            message: format!("value must be finite (NaN and ±infinity are rejected), got {value}"),
+            reason: SchemaReason::Scenarios(ScenariosReason::ValueNotFiniteStrict { value }),
         });
     }
     Ok(())
@@ -198,9 +202,9 @@ pub fn parse_inflow_annual_component(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("inflow_annual_component[{row_idx}].annual_std_m3s"),
-                    message: format!(
-                        "value must be finite and > 0.0 (sample std must be positive), got {annual_std_m3s}"
-                    ),
+                    reason: SchemaReason::Scenarios(ScenariosReason::AnnualStdNotPositive {
+                        value: annual_std_m3s,
+                    }),
                 });
             }
 
@@ -307,14 +311,14 @@ mod tests {
         let err = parse_inflow_annual_component(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("annual_coefficient"),
                     "field should contain 'annual_coefficient', got: {field}"
                 );
-                assert!(
-                    message.contains("finite"),
-                    "message should contain 'finite', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value must be finite (NaN and ±infinity are rejected), got NaN"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -328,14 +332,14 @@ mod tests {
         let err = parse_inflow_annual_component(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("annual_std_m3s"),
                     "field should contain 'annual_std_m3s', got: {field}"
                 );
-                assert!(
-                    message.contains("positive") || message.contains("> 0"),
-                    "message should mention positivity violation, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value must be finite and > 0.0 (sample std must be positive), got 0"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -353,6 +357,10 @@ mod tests {
                 assert!(
                     field.contains("annual_std_m3s"),
                     "field should contain 'annual_std_m3s', got: {field}"
+                );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value must be finite and > 0.0 (sample std must be positive), got inf"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -381,14 +389,14 @@ mod tests {
         let err = parse_inflow_annual_component(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("annual_mean_m3s"),
                     "field should contain 'annual_mean_m3s', got: {field}"
                 );
-                assert!(
-                    message.contains("missing required column"),
-                    "message should mention missing column, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "missing required column \"annual_mean_m3s\""
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -424,6 +432,10 @@ mod tests {
                     field.contains("annual_coefficient"),
                     "field should contain 'annual_coefficient', got: {field}"
                 );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "null value in non-null column annual_coefficient"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -458,6 +470,10 @@ mod tests {
                     field.contains("hydro_id"),
                     "field should contain 'hydro_id', got: {field}"
                 );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "null value in non-null column hydro_id"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -491,6 +507,10 @@ mod tests {
                 assert!(
                     field.contains("stage_id"),
                     "field should contain 'stage_id', got: {field}"
+                );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "null value in non-null column stage_id"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),

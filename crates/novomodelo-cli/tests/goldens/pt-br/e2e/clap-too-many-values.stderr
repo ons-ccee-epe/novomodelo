@@ -1,0 +1,5 @@
+erro: valor 'yes' inesperado para '--quiet'; nenhum outro era esperado
+
+Uso: novomodelo run --quiet <CASE_DIR>
+
+Para mais informações, tente '--help'.

@@ -148,6 +148,78 @@ impl fmt::Display for PerStageBlockCoverageIssue {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl ResolvedParametersError {
+    /// One error per variant, named by the variant.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "PerStageLengthMismatch",
+                Self::PerStageLengthMismatch {
+                    name: "cost_ramp".to_owned(),
+                    expected: 4,
+                    got: 3,
+                },
+            ),
+            (
+                "MissingSeason",
+                Self::MissingSeason {
+                    name: "seasonal_cost".to_owned(),
+                    season_id: 5,
+                    stage_idx: 2,
+                },
+            ),
+            (
+                "UnknownHydro",
+                Self::UnknownHydro {
+                    name: "rho_eq".to_owned(),
+                    hydro_id: EntityId(9),
+                },
+            ),
+            (
+                "MissingSpecificProductivity",
+                Self::MissingSpecificProductivity {
+                    name: "rho_esp".to_owned(),
+                    hydro_id: EntityId(5),
+                    hydro_name: "Furnas".to_owned(),
+                },
+            ),
+            (
+                "PerStageBlockCoverage",
+                Self::PerStageBlockCoverage {
+                    name: "block_cost".to_owned(),
+                    stage: 1,
+                    block: 2,
+                    issue: PerStageBlockCoverageIssue::Missing,
+                },
+            ),
+            (
+                "UnknownExpressionLeaf",
+                Self::UnknownExpressionLeaf {
+                    name: "ratio".to_owned(),
+                    id: EntityId(12),
+                },
+            ),
+            (
+                "NonFiniteExpression",
+                Self::NonFiniteExpression {
+                    name: "ratio".to_owned(),
+                    stage: 3,
+                    block: 0,
+                    value: f64::INFINITY,
+                },
+            ),
+            (
+                "ExpressionCycle",
+                Self::ExpressionCycle {
+                    names: vec!["a".to_owned(), "b".to_owned()],
+                },
+            ),
+        ]
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ResolvedParameters
 // ---------------------------------------------------------------------------
@@ -2460,5 +2532,18 @@ mod tests {
             (normalized_integrated - expected).abs() <= rel_tol,
             "normalized bound on the integrated grid: got {normalized_integrated}, expected {expected}"
         );
+    }
+
+    #[test]
+    fn every_resolved_parameters_error_variant_has_a_sample() {
+        let declared = crate::validation_reason::variant_names(
+            include_str!("resolved_parameters.rs"),
+            "ResolvedParametersError",
+        );
+        let sampled: Vec<&str> = ResolvedParametersError::samples()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(declared, sampled);
     }
 }

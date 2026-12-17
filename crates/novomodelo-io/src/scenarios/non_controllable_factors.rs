@@ -10,6 +10,8 @@ use std::path::Path;
 use crate::LoadError;
 use crate::scenarios::BlockFactor;
 use crate::scenarios::load_factors::{RawBlockFactor, validate_block_factors};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::scenarios::ScenariosReason;
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
 
@@ -103,7 +105,7 @@ pub fn parse_non_controllable_factors(path: &Path) -> Result<Vec<NcsFactorEntry>
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawNcsFactorsFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw(&raw, path)?;
 
@@ -131,10 +133,12 @@ fn validate_no_duplicate_entries(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("non_controllable_factors[{i}]"),
-                message: format!(
-                    "duplicate (ncs_id={}, stage_id={}) in non_controllable_factors",
-                    entry.ncs_id, entry.stage_id
-                ),
+                reason: SchemaReason::Scenarios(ScenariosReason::DuplicateFactorEntry {
+                    entity_key: "ncs_id",
+                    entity_id: entry.ncs_id,
+                    stage_id: entry.stage_id,
+                    array: "non_controllable_factors",
+                }),
             });
         }
     }
@@ -282,6 +286,10 @@ mod tests {
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "factor must be finite, >= 0.0 and not -0.0, got -0.5"
+        );
     }
 
     #[test]
@@ -294,12 +302,11 @@ mod tests {
 }"#;
         let tmp = write_json(json);
         let err = parse_non_controllable_factors(tmp.path()).unwrap_err();
-        match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(message.contains("duplicate"), "message: {message}");
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
+        assert!(matches!(err, LoadError::SchemaError { .. }));
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "duplicate (ncs_id=0, stage_id=0) in non_controllable_factors"
+        );
     }
 
     #[test]

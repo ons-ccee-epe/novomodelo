@@ -74,7 +74,8 @@ use novomodelo_stochastic::{
 
 use crate::LoadError::ConstraintError;
 use crate::{
-    CaseArtifacts, Config, FileManifest, InputFile, LoadError, OrderSelectionMethod,
+    CaseArtifacts, Config, ConstraintReason, FileManifest, InputFile, LoadError,
+    OrderSelectionMethod,
     config::HistoricalYearRange,
     scenarios::{
         InflowAnnualComponentRow, InflowArCoefficientRow, InflowHistoryRow, InflowSeasonalStatsRow,
@@ -376,10 +377,7 @@ fn run_partial_estimation(
 
     if system.inflow_models().is_empty() {
         return Err(EstimationError::Load(ConstraintError {
-            description: "manifest indicates inflow_seasonal_stats.parquet is present \
-                          but system.inflow_models() is empty; \
-                          no user stats available for partial estimation"
-                .to_string(),
+            reason: ConstraintReason::EstimationStatsMissing,
         }));
     }
 
@@ -696,14 +694,10 @@ fn validate_partial_estimation_coverage(
         .collect();
     missing_stats.sort();
     if !missing_stats.is_empty() {
-        let ids: Vec<String> = missing_stats.iter().map(|id| id.0.to_string()).collect();
         return Err(EstimationError::Load(ConstraintError {
-            description: format!(
-                "partial estimation: AR coefficients were estimated for hydro(s) \
-                     [{ids}] but inflow_seasonal_stats.parquet has no entry for them; \
-                     all hydros with estimated AR must have user-provided stats",
-                ids = ids.join(", ")
-            ),
+            reason: ConstraintReason::EstimationStatsUncovered {
+                hydro_ids: missing_stats,
+            },
         }));
     }
 
@@ -716,7 +710,17 @@ fn validate_partial_estimation_coverage(
 
     let std_ratio_warnings = check_std_ratio_divergence(system, fitting_stats, stages);
     for w in &std_ratio_warnings {
-        tracing::warn!("{}", std_ratio_divergence_warning(system.hydros(), w));
+        tracing::warn!(
+            code = "io.estimation.std_ratio_diverges",
+            arg.hydro = %hydro_label(system.hydros(), w.hydro_id),
+            arg.season_a = w.season_a,
+            arg.season_b = w.season_b,
+            arg.divergence = w.divergence,
+            arg.user_ratio = w.user_ratio,
+            arg.estimated_ratio = w.estimated_ratio,
+            "{}",
+            std_ratio_divergence_warning(system.hydros(), w)
+        );
     }
 
     Ok((white_noise_fallbacks, std_ratio_warnings))

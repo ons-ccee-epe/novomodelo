@@ -31,6 +31,8 @@ use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 
 use std::io::Error;
 
+use crate::i18n::{Active as T, ErrorText, PayloadText};
+
 /// Every way a command ends, with the code the process exits with. The exit
 /// code table of the crate README lists the same codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,22 +168,20 @@ impl CliError {
     /// The error a rank returns for a failure code agreed from rank 0's writes;
     /// the inverse of [`CliError::exit_code`], so every rank exits with that code.
     pub(crate) fn for_peer_failure(exit_code: i32) -> Self {
-        const MESSAGE: &str =
-            "rank 0 failed to write the run outputs; failing on every rank in lockstep";
         match ExitCode::from_code(exit_code) {
             Some(ExitCode::Validation) => Self::Validation {
-                report: MESSAGE.to_string(),
+                report: T::PEER_FAILURE_MESSAGE.to_string(),
                 already_rendered: false,
             },
             Some(ExitCode::Io) => Self::Io {
-                source: Error::other(MESSAGE),
-                context: "rank 0".into(),
+                source: Error::other(T::PEER_FAILURE_MESSAGE),
+                context: T::PEER_FAILURE_CONTEXT.into(),
             },
             Some(ExitCode::Solver) => Self::Solver {
-                message: MESSAGE.to_string(),
+                message: T::PEER_FAILURE_MESSAGE.to_string(),
             },
             _ => Self::Internal {
-                message: MESSAGE.to_string(),
+                message: T::PEER_FAILURE_MESSAGE.to_string(),
             },
         }
     }
@@ -212,13 +212,11 @@ impl CliError {
         if already_rendered {
             return Vec::new();
         }
-        let label = console::style("error:").red().bold();
+        let label = console::style(T::ERROR_LABEL).red().bold();
         let hint_arrow = console::style("->").yellow();
         vec![
             format!("{label} {report}"),
-            format!(
-                "  {hint_arrow} run `novomodelo validate <CASE_DIR>` for a full diagnostic report"
-            ),
+            format!("  {hint_arrow} {}", T::VALIDATE_HINT),
         ]
     }
 
@@ -235,42 +233,34 @@ impl CliError {
     /// err.format_error(&stderr);
     /// ```
     pub fn format_error(&self, stderr: &Term) {
-        let label = console::style("error:").red().bold();
+        for line in self.error_lines() {
+            let _ = stderr.write_line(&line);
+        }
+    }
+
+    pub(crate) fn error_lines(&self) -> Vec<String> {
+        let label = console::style(T::ERROR_LABEL).red().bold();
         let hint_arrow = console::style("->").yellow();
 
         match self {
             Self::Validation {
                 report,
                 already_rendered,
-            } => {
-                for line in Self::validation_lines(report, *already_rendered) {
-                    let _ = stderr.write_line(&line);
-                }
-            }
-            Self::Io { source, context } => {
-                let _ = stderr.write_line(&format!("{label} I/O error in {context}: {source}"));
-                let _ = stderr.write_line(&format!(
-                    "  {hint_arrow} check that the path exists and you have read/write permissions"
-                ));
-            }
-            Self::Solver { message } => {
-                let _ = stderr.write_line(&format!("{label} {message}"));
-                let _ = stderr.write_line(&format!(
-                    "  {hint_arrow} check constraint bounds (hydros may have conflicting min/max storage)"
-                ));
-                let _ = stderr.write_line(&format!(
-                    "  {hint_arrow} run `novomodelo validate <CASE_DIR>` for a full diagnostic report"
-                ));
-            }
-            Self::Internal { message } => {
-                let _ = stderr.write_line(&format!("{label} {message}"));
-                let _ = stderr.write_line(&format!(
-                    "  {hint_arrow} this may indicate a software or environment problem"
-                ));
-                let _ = stderr.write_line(&format!(
-                    "  {hint_arrow} report this at https://github.com/ons-ccee-epe/novomodelo/issues"
-                ));
-            }
+            } => Self::validation_lines(report, *already_rendered),
+            Self::Io { source, context } => vec![
+                format!("{label} {}", T.io_error(context, source)),
+                format!("  {hint_arrow} {}", T::IO_HINT),
+            ],
+            Self::Solver { message } => vec![
+                format!("{label} {message}"),
+                format!("  {hint_arrow} {}", T::SOLVER_HINT),
+                format!("  {hint_arrow} {}", T::VALIDATE_HINT),
+            ],
+            Self::Internal { message } => vec![
+                format!("{label} {message}"),
+                format!("  {hint_arrow} {}", T::INTERNAL_HINT),
+                format!("  {hint_arrow} {}", T::REPORT_HINT),
+            ],
         }
     }
 }
@@ -283,7 +273,7 @@ impl From<novomodelo_io::LoadError> for CliError {
                 context: path.display().to_string(),
             },
             other => Self::Validation {
-                report: other.to_string(),
+                report: T.load_error(&other),
                 already_rendered: false,
             },
         }
@@ -298,11 +288,11 @@ impl From<novomodelo_io::OutputError> for CliError {
                 context: path.display().to_string(),
             },
             refusal @ OutputError::ForeignEntry { .. } => Self::Validation {
-                report: refusal.to_string(),
+                report: T.output_error(&refusal),
                 already_rendered: false,
             },
             other => Self::Internal {
-                message: other.to_string(),
+                message: T.output_error(&other),
             },
         }
     }
@@ -311,7 +301,7 @@ impl From<novomodelo_io::OutputError> for CliError {
 impl From<novomodelo_comm::BackendError> for CliError {
     fn from(err: BackendError) -> Self {
         Self::Internal {
-            message: format!("communication backend error: {err}"),
+            message: T.backend_error(&err),
         }
     }
 }
@@ -322,33 +312,28 @@ impl From<novomodelo_sddp::SddpError> for CliError {
         let message = match err {
             Io(load_err) => return Self::from(load_err),
             CheckpointWrite { iteration, source } => {
-                return Self::from(source)
-                    .prefixed(&format!("checkpoint write at iteration {iteration}"));
+                return Self::from(source).prefixed(&T.checkpoint_write_prefix(iteration));
             }
             ForwardPassExport(ForwardPassExportError::WriteFailed { iteration, source }) => {
-                return Self::from(source).prefixed(&format!(
-                    "forward-pass export write failed at iteration {iteration}"
-                ));
+                return Self::from(source).prefixed(&T.forward_pass_export_write_prefix(iteration));
             }
             Infeasible {
                 stage,
                 iteration,
                 scenario,
-            } => format!(
-                "LP infeasible at stage {stage}, iteration {iteration}, scenario {scenario}"
-            ),
+            } => T.lp_infeasible(stage, iteration, scenario),
             Solver(solver_err) => solver_err.to_string(),
-            Communication(comm_err) => comm_err.to_string(),
-            Validation(msg) => msg,
-            Simulation(sim) => sim.to_string(),
+            Communication(comm_err) => T.comm_error(&comm_err),
+            Validation(reason) => T.validation_reason(&reason),
+            Simulation(sim) => T.simulation_error(&sim),
             other @ (Stochastic(_)
-            | WireVersionMismatch { .. }
             | BasisShapeMismatch { .. }
+            | WireVersionMismatch { .. }
             | PolicySoftwareMismatch { .. }
             | LpIndexOverflow { .. }
             | NonFiniteGenericConstraint { .. }
             | UnresolvedGenericCapacity { .. }
-            | ForwardPassExport(_)) => other.to_string(),
+            | ForwardPassExport(_)) => T.sddp_error(&other),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -371,7 +356,7 @@ impl From<FullFcfLoadError> for CliError {
                 return Self::from(source);
             }
             other @ (FullFcfLoadError::MissingPolicyDirectory { .. }
-            | FullFcfLoadError::Read { .. }) => other.to_string(),
+            | FullFcfLoadError::Read { .. }) => T.policy_load_error(&other),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -394,10 +379,28 @@ impl From<novomodelo_sddp::SimulationError> for CliError {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::golden::render_cases;
+    use crate::i18n::en::En;
     use novomodelo_comm::CommError;
+    use novomodelo_io::schema_reason::common::CommonReason;
+    use novomodelo_io::validation::ValidationContext;
+    use novomodelo_io::validation::diagnostic::StructuralDiagnostic;
+    use novomodelo_io::{ConstraintReason, SchemaReason};
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
-    use novomodelo_stochastic::StochasticError;
+    use novomodelo_sddp::ValidationReason;
+    use novomodelo_stochastic::{InsufficientDataReason, StochasticError};
     use std::collections::BTreeSet;
+
+    fn non_positive_voltage() -> LoadError {
+        LoadError::SchemaError {
+            path: std::path::PathBuf::from("system/buses.json"),
+            field: "voltage".to_string(),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeFinitePositive {
+                name: "voltage",
+                value: -1.0,
+            })),
+        }
+    }
 
     fn expected_exit_code(class: ErrorClass) -> i32 {
         match class {
@@ -445,9 +448,94 @@ mod tests {
             "expected the report in the rendered lines, got: {joined}"
         );
         assert!(
-            joined.contains("run `novomodelo validate <CASE_DIR>`"),
+            joined.contains(T::VALIDATE_HINT),
             "expected the validate hint in the rendered lines, got: {joined}"
         );
+    }
+
+    #[test]
+    fn golden_error_validation_lines() {
+        let cases = [
+            (
+                "not-rendered",
+                CliError::validation_lines("hydro cascade contains a cycle", false),
+            ),
+            (
+                "already-rendered",
+                CliError::validation_lines("hydro cascade contains a cycle", true),
+            ),
+        ];
+        crate::golden::assert_golden("unit/error-validation-lines.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_error_lines() {
+        let validation = |already_rendered| CliError::Validation {
+            report: "hydro cascade contains a cycle".to_string(),
+            already_rendered,
+        };
+        let cases = [
+            ("validation", validation(false)),
+            ("validation-already-rendered", validation(true)),
+            (
+                "io",
+                CliError::Io {
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),
+                    context: "system/hydros.json".to_string(),
+                },
+            ),
+            (
+                "solver",
+                CliError::Solver {
+                    message: "LP infeasible at stage 12".to_string(),
+                },
+            ),
+            (
+                "internal",
+                CliError::Internal {
+                    message: "channel closed unexpectedly".to_string(),
+                },
+            ),
+            ("peer-failure-1", CliError::for_peer_failure(1)),
+            ("peer-failure-2", CliError::for_peer_failure(2)),
+            ("peer-failure-3", CliError::for_peer_failure(3)),
+            ("peer-failure-4", CliError::for_peer_failure(4)),
+            (
+                "backend-error",
+                CliError::from(BackendError::InvalidBackend {
+                    requested: "foobar".to_string(),
+                    available: vec!["local".to_string()],
+                }),
+            ),
+            (
+                "sddp-infeasible",
+                CliError::from(Infeasible {
+                    stage: 5,
+                    iteration: 3,
+                    scenario: 47,
+                }),
+            ),
+            (
+                "checkpoint-write",
+                CliError::from(CheckpointWrite {
+                    iteration: 2,
+                    source: OutputError::IoError {
+                        path: std::path::PathBuf::from("out/policy.staging"),
+                        source: std::io::Error::other("no space left on device"),
+                    },
+                }),
+            ),
+        ];
+        let rendered = cases
+            .iter()
+            .map(|(name, err)| (*name, err.error_lines()))
+            .collect::<Vec<_>>();
+        crate::golden::assert_golden("unit/error-lines.txt", &render_cases(&rendered));
+    }
+
+    #[test]
+    fn en_warning_label_matches_base_literal() {
+        assert_eq!(En::WARNING_LABEL, "warning:");
     }
 
     #[test]
@@ -580,7 +668,7 @@ mod tests {
     #[test]
     fn from_load_error_constraint_maps_to_validation() {
         let load_err = LoadError::ConstraintError {
-            description: "hydro cascade contains a cycle".to_string(),
+            reason: ConstraintReason::SchemaPhaseIncomplete,
         };
         let cli_err = CliError::from(load_err);
         assert!(
@@ -592,14 +680,7 @@ mod tests {
 
     #[test]
     fn from_load_error_schema_maps_to_validation() {
-        use std::path::PathBuf;
-
-        let load_err = LoadError::SchemaError {
-            path: PathBuf::from("system/buses.json"),
-            field: "voltage".to_string(),
-            message: "must be positive".to_string(),
-        };
-        let cli_err = CliError::from(load_err);
+        let cli_err = CliError::from(non_positive_voltage());
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
             "LoadError::SchemaError must map to CliError::Validation, got: {cli_err:?}"
@@ -609,13 +690,49 @@ mod tests {
 
     #[test]
     fn from_load_error_parse_maps_to_validation() {
-        let load_err = LoadError::parse("stages.json", "unexpected end of input");
+        let load_err = LoadError::json(
+            "stages.json",
+            &serde::de::Error::custom("unexpected end of input"),
+        );
         let cli_err = CliError::from(load_err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
             "LoadError::ParseError must map to CliError::Validation, got: {cli_err:?}"
         );
         assert_eq!(cli_err.exit_code(), 1);
+    }
+
+    #[test]
+    fn run_constraint_render_ends_with_the_validate_render() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/hydros.json",
+            Some("hydro_042"),
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
+        );
+        ctx.record(
+            "system/buses.json",
+            None::<&str>,
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/buses.json",
+            },
+        );
+        let Err(err) = ctx.into_result() else {
+            unreachable!("an error finding fails the context");
+        };
+        let LoadError::ConstraintError { reason } = &err else {
+            unreachable!("an error finding fails with a constraint error");
+        };
+        let validate_render = T.constraint_reason(reason);
+
+        let cli_err = CliError::from(err);
+
+        let CliError::Validation { report, .. } = cli_err else {
+            unreachable!("a constraint violation maps to CliError::Validation");
+        };
+        assert!(report.ends_with(&validate_render), "{report}");
     }
 
     #[test]
@@ -663,7 +780,9 @@ mod tests {
 
     #[test]
     fn from_sddp_error_validation_maps_to_validation() {
-        let sddp_err = Validation("forward_passes must be > 0".to_string());
+        let sddp_err = Validation(ValidationReason::Internal(
+            "forward_passes must be > 0".to_owned(),
+        ));
         let cli_err = CliError::from(sddp_err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
@@ -708,10 +827,11 @@ mod tests {
 
     #[test]
     fn from_sddp_error_stochastic_maps_to_validation() {
-        let stoch_err = StochasticError::InsufficientData {
-            context: "hydro 7 has only 2 observations".to_string(),
-        };
+        let stoch_err = StochasticError::from(InsufficientDataReason::Internal(
+            "hydro 7 has only 2 observations".to_owned(),
+        ));
         let sddp_err = Stochastic(stoch_err);
+        let text = T.sddp_error(&sddp_err);
         let cli_err = CliError::from(sddp_err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
@@ -721,8 +841,9 @@ mod tests {
         let CliError::Validation { report, .. } = cli_err else {
             unreachable!("checked above")
         };
+        assert_eq!(report, text);
         assert!(
-            report.contains("stochastic error: insufficient data: hydro 7 has only 2 observations"),
+            report.contains("hydro 7 has only 2 observations"),
             "{report}"
         );
     }
@@ -732,23 +853,22 @@ mod tests {
         use std::path::PathBuf;
 
         let errors = vec![
-            Stochastic(StochasticError::InsufficientData {
-                context: "no data".to_string(),
-            }),
-            Validation("bad config".to_string()),
+            Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                "no data".to_owned(),
+            ))),
+            Validation(ValidationReason::Internal("bad config".to_owned())),
             LpIndexOverflow {
                 stage_id: 0,
                 dimension: "row index",
                 value: i32::MAX as usize + 1,
             },
-            Io(LoadError::parse("config.json", "unexpected end of input")),
-            Io(LoadError::SchemaError {
-                path: PathBuf::from("system/buses.json"),
-                field: "voltage".to_string(),
-                message: "must be positive".to_string(),
-            }),
+            Io(LoadError::json(
+                "config.json",
+                &serde::de::Error::custom("unexpected end of input"),
+            )),
+            Io(non_positive_voltage()),
             Io(LoadError::ConstraintError {
-                description: "cycle".to_string(),
+                reason: ConstraintReason::SchemaPhaseIncomplete,
             }),
             PolicySoftwareMismatch {
                 policy_software: None,
@@ -826,7 +946,9 @@ mod tests {
         use std::path::PathBuf;
 
         let mut policy_load_errors = vec![
-            FullFcfLoadError::Refused(Validation("state_dimension mismatch".to_string())),
+            FullFcfLoadError::Refused(Validation(ValidationReason::Internal(
+                "state_dimension mismatch".to_owned(),
+            ))),
             FullFcfLoadError::Refused(PolicySoftwareMismatch {
                 policy_software: None,
                 policy_version: "0.0.1".to_string(),
@@ -880,7 +1002,9 @@ mod tests {
             });
             policy_load_errors.push(FullFcfLoadError::FcfConstruction {
                 kind,
-                source: Validation("stage_results is empty".to_string()),
+                source: Validation(ValidationReason::Internal(
+                    "stage_results is empty".to_owned(),
+                )),
             });
         }
         for err in policy_load_errors {
@@ -907,14 +1031,17 @@ mod tests {
         };
         assert_eq!(
             context,
-            "checkpoint write at iteration 2: /proc/novomodelo-unwritable-policy.staging"
+            format!(
+                "{}: /proc/novomodelo-unwritable-policy.staging",
+                T.checkpoint_write_prefix(2)
+            )
         );
 
         let refusal = OutputError::ForeignEntry {
             dir: std::path::PathBuf::from("out/policy"),
             entry: std::path::PathBuf::from("out/policy/notes.txt"),
         };
-        let display = refusal.to_string();
+        let display = T.output_error(&refusal);
         let cli_err = CliError::from(CheckpointWrite {
             iteration: 2,
             source: refusal,
@@ -928,7 +1055,7 @@ mod tests {
         };
         assert_eq!(
             report,
-            format!("checkpoint write at iteration 2: {display}")
+            format!("{}: {display}", T.checkpoint_write_prefix(2))
         );
     }
 
@@ -938,7 +1065,7 @@ mod tests {
             dir: std::path::PathBuf::from("out/policy"),
             entry: std::path::PathBuf::from("out/policy/notes.txt"),
         };
-        let display = err.to_string();
+        let display = T.output_error(&err);
         let cli_err = CliError::from(err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
@@ -953,8 +1080,9 @@ mod tests {
 
     #[test]
     fn full_fcf_load_refusals_keep_the_run_message() {
-        let err =
-            FullFcfLoadError::Refused(Validation("entity manifest length mismatch: x".to_string()));
+        let err = FullFcfLoadError::Refused(Validation(ValidationReason::Internal(
+            "entity manifest length mismatch: x".to_owned(),
+        )));
         let cli_err = CliError::from(err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
@@ -979,11 +1107,13 @@ mod tests {
 
     #[test]
     fn from_sddp_error_forward_pass_export_maps_to_internal() {
-        let sddp_err = ForwardPassExport(ForwardPassExportError::ReceiverClosed {
-            iteration: 3,
-            forward_pass: 1,
-        });
-        let cli_err = CliError::from(sddp_err);
+        let closed = || {
+            ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+                iteration: 3,
+                forward_pass: 1,
+            })
+        };
+        let cli_err = CliError::from(closed());
         assert!(
             matches!(cli_err, CliError::Internal { .. }),
             "SddpError::ForwardPassExport must map to CliError::Internal, got: {cli_err:?}"
@@ -992,7 +1122,7 @@ mod tests {
         let CliError::Internal { message } = cli_err else {
             unreachable!("checked above")
         };
-        assert!(message.contains("forward-pass export"), "{message}");
+        assert_eq!(message, T.sddp_error(&closed()));
     }
 
     #[test]
@@ -1014,7 +1144,7 @@ mod tests {
         for source in sources {
             let detail = match &source {
                 OutputError::IoError { path, .. } => path.display().to_string(),
-                other => other.to_string(),
+                other => T.output_error(other),
             };
             let err = ForwardPassExport(ForwardPassExportError::WriteFailed {
                 iteration: 7,
@@ -1032,7 +1162,7 @@ mod tests {
                 }
             };
             assert!(
-                rendered.starts_with("forward-pass export write failed at iteration 7: "),
+                rendered.starts_with(&format!("{}: ", T.forward_pass_export_write_prefix(7))),
                 "{rendered}"
             );
             assert!(rendered.contains(&detail), "{rendered}");
@@ -1046,6 +1176,7 @@ mod tests {
             stage_id: 3,
             solver_message: "primal infeasible".to_string(),
         };
+        let text = T.simulation_error(&sim_err);
         let cli_err = CliError::from(sim_err);
         assert!(
             matches!(cli_err, CliError::Solver { .. }),
@@ -1055,10 +1186,7 @@ mod tests {
         let CliError::Solver { message } = cli_err else {
             unreachable!("checked above")
         };
-        assert_eq!(
-            message,
-            "LP infeasible at scenario 5, stage 3: primal infeasible"
-        );
+        assert_eq!(message, text);
     }
 
     #[test]
@@ -1130,5 +1258,45 @@ mod tests {
         let cli_err = CliError::from(err);
         assert!(matches!(cli_err, CliError::Internal { .. }));
         assert_eq!(cli_err.exit_code(), 4);
+    }
+
+    #[test]
+    fn cli_error_renders_typed_errors_through_active() {
+        fn message(err: CliError) -> String {
+            match err {
+                CliError::Validation {
+                    report: message, ..
+                }
+                | CliError::Solver { message }
+                | CliError::Internal { message } => message,
+                other @ CliError::Io { .. } => {
+                    unreachable!("typed library errors never map to CliError::Io: {other:?}")
+                }
+            }
+        }
+        let wire = || WireVersionMismatch {
+            encoded: 3,
+            expected: 4,
+        };
+        let infeasible = || LpInfeasible {
+            scenario_id: 5,
+            stage_id: 3,
+            solver_message: "primal infeasible".to_string(),
+        };
+        let solver = || SolverError {
+            scenario_id: 10,
+            stage_id: 7,
+            solver_message: "numerical difficulties".to_string(),
+        };
+        let infeasible_text = T.simulation_error(&infeasible());
+        let solver_text = T.simulation_error(&solver());
+        assert_eq!(message(CliError::from(wire())), T.sddp_error(&wire()));
+        assert_eq!(
+            message(CliError::from(Simulation(infeasible()))),
+            infeasible_text
+        );
+        assert_eq!(message(CliError::from(Simulation(solver()))), solver_text);
+        assert_eq!(message(CliError::from(infeasible())), infeasible_text);
+        assert_eq!(message(CliError::from(solver())), solver_text);
     }
 }

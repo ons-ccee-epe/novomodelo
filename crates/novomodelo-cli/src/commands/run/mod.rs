@@ -34,17 +34,17 @@ use console::Term;
 use novomodelo_comm::{BackendKind, Communicator, ExecutionTopology};
 
 use crate::error::{CliError, ExitCode};
+use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
 
 /// Communication backend selected by `--comm-backend`.
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum CommBackendArg {
-    /// Auto-detect (default): the MPI backend when launched under an MPI
-    /// launcher (`mpiexec`/`mpirun`/`srun`), otherwise the local backend.
+    #[value(help = <T as HelpText>::COMM_BACKEND_AUTO_HELP)]
     #[default]
     Auto,
-    /// Single-process local backend.
+    #[value(help = <T as HelpText>::COMM_BACKEND_LOCAL_HELP)]
     Local,
-    /// MPI backend; requires the binary to be built with the `mpi` feature.
+    #[value(help = <T as HelpText>::COMM_BACKEND_MPI_HELP)]
     Mpi,
 }
 
@@ -67,30 +67,49 @@ use training::run_training_phase;
 
 /// Arguments for the `novomodelo run` subcommand.
 #[derive(Debug, Args)]
-#[command(about = "Load a case directory, train an SDDP policy, and run simulation")]
+#[command(
+    disable_help_flag = true,
+    next_help_heading = <T as HelpText>::OPTIONS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct RunArgs {
-    /// Path to the case directory containing the input data files.
+    #[arg(
+        help = <T as HelpText>::RUN_CASE_DIR_HELP,
+        help_heading = <T as HelpText>::ARGUMENTS_HEADING
+    )]
     pub case_dir: PathBuf,
 
-    /// Output directory for results (defaults to `<CASE_DIR>/output/`).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", help = <T as HelpText>::RUN_OUTPUT_HELP)]
     pub output: Option<PathBuf>,
 
-    /// Suppress the banner and progress bars. Errors still go to stderr.
-    #[arg(long)]
+    #[arg(long, help = <T as HelpText>::RUN_QUIET_HELP)]
     pub quiet: bool,
 
-    /// Worker threads per MPI rank for parallel scenario processing.
-    /// Defaults to 1 when omitted.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(
+        long,
+        value_parser = parse_threads,
+        help = <T as HelpText>::RUN_THREADS_HELP
+    )]
     pub threads: Option<u32>,
 
-    /// Communication backend. `auto` (default) selects `mpi` when launched under
-    /// an MPI launcher (`mpiexec`/`mpirun`/`srun`) and `local` otherwise; `local`
-    /// forces single-process; `mpi` forces the MPI backend (requires the binary
-    /// to be built with the `mpi` feature and launched under an MPI launcher).
-    #[arg(long, value_enum, default_value_t = CommBackendArg::Auto)]
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = CommBackendArg::Auto,
+        hide_default_value = <T as HelpText>::WRITES_VALUE_LISTS,
+        hide_possible_values = <T as HelpText>::WRITES_VALUE_LISTS,
+        help = <T as HelpText>::RUN_COMM_BACKEND_HELP,
+        long_help = <T as HelpText>::RUN_COMM_BACKEND_LONG_HELP
+    )]
     pub comm_backend: CommBackendArg,
+}
+
+fn parse_threads(value: &str) -> Result<u32, String> {
+    let parsed: i64 = value.parse().map_err(|err| T.parse_integer_error(&err))?;
+    u32::try_from(parsed)
+        .ok()
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| T.parse_out_of_range(parsed, 1, i64::from(u32::MAX)))
 }
 
 /// Shared context for execute phases (communicator, output, topology, etc.).
@@ -150,10 +169,7 @@ pub fn execute(args: &RunArgs) -> Result<RunOutcome, CliError> {
         // A rank that unwound would finalize and exit while its peers wait in a
         // collective forever; the panic hook has already printed the message.
         Err(_) if ctx.comm.size() > 1 => {
-            let _ = ctx.stderr.write_line(&format!(
-                "rank {}: panicked; aborting the MPI job",
-                ctx.comm.rank()
-            ));
+            let _ = ctx.stderr.write_line(&T.rank_panicked(ctx.comm.rank()));
             ctx.comm.abort(ExitCode::Panic.code());
         }
         Err(payload) => panic::resume_unwind(payload),
@@ -163,7 +179,7 @@ pub fn execute(args: &RunArgs) -> Result<RunOutcome, CliError> {
     {
         // `abort` diverges, so `main` never reaches its own `format_error`:
         // render here or the failing rank's diagnostic is lost to the launcher.
-        let _ = ctx.stderr.write_line(&format!("rank {}:", ctx.comm.rank()));
+        let _ = ctx.stderr.write_line(&T.rank_prefix(ctx.comm.rank()));
         e.format_error(&ctx.stderr);
         ctx.comm.abort(e.exit_code());
     }
@@ -218,9 +234,7 @@ fn execute_inner<C: Communicator>(
         }
         RunPhasePlan::Nothing => {
             if ctx.is_root && !ctx.quiet {
-                let _ = ctx
-                    .stdout
-                    .write_line("Training disabled, simulation disabled — nothing to do.");
+                let _ = ctx.stdout.write_line(T::RUN_NOTHING_TO_DO);
             }
             Ok(RunOutcome::Completed)
         }
@@ -257,7 +271,7 @@ fn train_then_simulate<C: Communicator>(
         root_config
             .take()
             .ok_or_else(|| CliError::Internal {
-                message: "root_config was None on rank 0 — internal invariant violated".to_string(),
+                message: T::ROOT_CONFIG_MISSING.to_string(),
             })
             .and_then(|config| {
                 let training_ctx = OutputContext {
@@ -305,16 +319,14 @@ fn train_then_simulate<C: Communicator>(
     if let Some(training_error) = training.error {
         if ctx.is_root {
             tracing::error!(
-                "training failed after {} iterations: {training_error}",
-                training.result.iterations
+                "{}",
+                T.training_failed_trace(training.result.iterations, T.sddp_error(&training_error))
             );
             if let Some(policy_dir) = policy_dir.filter(|_| !ctx.quiet) {
-                let _ = ctx.stderr.write_line(&format!(
-                    "Training failed after {} iterations. Partial outputs written to {}; the \
-                     partial policy is in {}.",
+                let _ = ctx.stderr.write_line(&T.training_failed_partial_outputs(
                     training.result.iterations,
                     ctx.output_dir.display(),
-                    policy_dir.display()
+                    policy_dir.display(),
                 ));
             }
         }
@@ -373,12 +385,7 @@ pub(super) fn check_stats_overflow(delta: &SolverStatsDelta) -> Result<(), CliEr
     ] {
         if value > F64_INTEGER_LIMIT {
             return Err(CliError::Internal {
-                message: format!(
-                    "solver stats counter '{label}' = {value} \
-                     exceeds 2^53 (f64 integer-precision limit). MPI \
-                     allreduce(Sum) packing would lose precision. \
-                     Reduce iteration count or split the run."
-                ),
+                message: T.solver_stats_counter_overflow(label, value),
             });
         }
     }
@@ -440,7 +447,9 @@ fn host_layouts(topology: &ExecutionTopology) -> Vec<HostLayout> {
 )]
 mod tests {
     use super::setup::resolve_thread_count;
-    use super::{RunOutcome, check_stats_overflow, host_layouts};
+    use super::{RunOutcome, check_stats_overflow, host_layouts, parse_threads};
+    use crate::i18n::en::En;
+    use crate::i18n::{Active as T, CommandText, ErrorText};
     use novomodelo_comm::{BackendKind, ExecutionTopology, HostInfo};
     use novomodelo_sddp::{SolverStatsDelta, delta_to_stats_row};
 
@@ -512,6 +521,65 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "pt-br", ignore = "compares against clap's English")]
+    fn threads_parser_matches_clap_ranged_parser() {
+        fn command(parser: impl Into<clap::builder::ValueParser>) -> clap::Command {
+            clap::Command::new("x")
+                .color(clap::ColorChoice::Always)
+                .arg(
+                    clap::Arg::new("threads")
+                        .long("threads")
+                        .value_name("THREADS")
+                        .value_parser(parser),
+                )
+        }
+
+        let inputs = [
+            "",
+            "abc",
+            "0",
+            "1",
+            "+5",
+            "-0",
+            "-5",
+            "4294967295",
+            "4294967296",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            " 5",
+            "٣",
+        ];
+        for input in inputs {
+            let argv = ["x".to_string(), format!("--threads={input}")];
+            let clap_result =
+                command(clap::value_parser!(u32).range(1..)).try_get_matches_from(&argv);
+            let ours = command(parse_threads).try_get_matches_from(&argv);
+            match (clap_result, ours) {
+                (Ok(clap_matches), Ok(our_matches)) => assert_eq!(
+                    our_matches.get_one::<u32>("threads"),
+                    clap_matches.get_one::<u32>("threads"),
+                    "{input:?}"
+                ),
+                (Err(clap_err), Err(our_err)) => {
+                    assert_eq!(
+                        our_err.render().to_string(),
+                        clap_err.render().to_string(),
+                        "{input:?} plain"
+                    );
+                    assert_eq!(
+                        our_err.render().ansi().to_string(),
+                        clap_err.render().ansi().to_string(),
+                        "{input:?} ansi"
+                    );
+                }
+                (clap_result, ours) => panic!("{input:?}: clap {clap_result:?}, ours {ours:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn test_delta_to_stats_row_backward_carries_opening_rank_worker() {
         let delta = make_delta(10);
         let row = delta_to_stats_row(
@@ -564,8 +632,6 @@ mod tests {
         assert_eq!(row.iteration, None);
     }
 
-    // ── overflow guard tests ──────────────────────────────────────────────────
-
     fn delta_with_field(field: &str, value: u64) -> SolverStatsDelta {
         let mut d = SolverStatsDelta::default();
         match field {
@@ -606,7 +672,7 @@ mod tests {
             let err = check_stats_overflow(&delta).unwrap_err();
             let msg = err.to_string();
             assert!(
-                msg.contains("exceeds 2^53"),
+                msg.contains(&T.solver_stats_counter_overflow(field, over_limit)),
                 "field '{field}': message was: {msg}"
             );
             assert!(
@@ -614,6 +680,38 @@ mod tests {
                 "field '{field}': label missing in message: {msg}"
             );
         }
+    }
+
+    #[test]
+    fn en_run_messages_match_base_literals() {
+        assert_eq!(
+            En.rank_panicked(3),
+            "rank 3: panicked; aborting the MPI job"
+        );
+        assert_eq!(En.rank_prefix(3), "rank 3:");
+        assert_eq!(
+            En::RUN_NOTHING_TO_DO,
+            "Training disabled, simulation disabled — nothing to do."
+        );
+        assert_eq!(
+            En::ROOT_CONFIG_MISSING,
+            "root_config was None on rank 0 — internal invariant violated"
+        );
+        assert_eq!(
+            En.training_failed_trace(7, "solver failed"),
+            "training failed after 7 iterations: solver failed"
+        );
+        assert_eq!(
+            En.training_failed_partial_outputs(7, "out", "out/policy"),
+            "Training failed after 7 iterations. Partial outputs written to out; the partial \
+             policy is in out/policy."
+        );
+        assert_eq!(
+            En.solver_stats_counter_overflow("lp_solves", (1u64 << 53) + 1),
+            "solver stats counter 'lp_solves' = 9007199254740993 exceeds 2^53 (f64 \
+             integer-precision limit). MPI allreduce(Sum) packing would lose precision. Reduce \
+             iteration count or split the run."
+        );
     }
 
     /// `2^53` is the largest integer exactly representable as `f64`, so it must

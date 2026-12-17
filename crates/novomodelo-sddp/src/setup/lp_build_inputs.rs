@@ -32,6 +32,8 @@ use crate::resolved_parameters::ResolvedParameters;
 use crate::time_value::TimeValue;
 #[cfg(any(test, feature = "test-support"))]
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
+#[cfg(any(test, feature = "test-support"))]
+use crate::validation_reason::ValidationReason;
 
 use super::filling_seeds_hm3;
 
@@ -286,7 +288,7 @@ pub fn build_stage_templates_resolving_layout(
         &study_stage_ids,
         &stage_block_counts,
     )
-    .map_err(|e| SddpError::Validation(e.to_string()))?;
+    .map_err(|e| SddpError::from(ValidationReason::Internal(e.to_string())))?;
     let inputs = resolve_lp_build_inputs(
         system,
         &resolve_in_sample_load_bus_ids(system),

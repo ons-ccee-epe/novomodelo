@@ -1872,10 +1872,22 @@ mod anticipated_generic_constraint_e2e {
             "validate_case should fail when anticipated_decision references a non-anticipated thermal"
         );
 
-        let err_msg = format!("{:?}", result.unwrap_err());
+        let err = result.expect_err("validate_case must fail");
+        let novomodelo_io::LoadError::ConstraintError {
+            reason: novomodelo_io::ConstraintReason::Findings(entries),
+        } = &err
+        else {
+            panic!("expected ConstraintError with Findings reason, got: {err:?}");
+        };
         assert!(
-            err_msg.contains("not an anticipated thermal"),
-            "error message must contain 'not an anticipated thermal', got: {err_msg}"
+            entries
+                .iter()
+                .any(|e| e.message().contains("not an anticipated thermal")),
+            "a finding must contain 'not an anticipated thermal', got: {entries:?}"
+        );
+        assert!(
+            err.to_string().contains("not an anticipated thermal"),
+            "Display must contain 'not an anticipated thermal', got: {err}"
         );
     }
 

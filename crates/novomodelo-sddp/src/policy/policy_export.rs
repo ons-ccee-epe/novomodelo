@@ -35,6 +35,7 @@ use crate::lp::indexer::{
 use crate::setup::{NodeGraph, bucket_arrival, extended_delivery_stages, stage_interval};
 use crate::time_value::DeliveryCalendar;
 use crate::training::training::CheckpointBasisStore;
+use crate::validation_reason::ValidationReason;
 use crate::workspace::CapturedBasis;
 
 /// The manifest's `(interval_start, interval_end)` pair for a resolved delivery
@@ -371,18 +372,18 @@ pub fn reserve_boundary_inflow_lag_slots<S: std::hash::BuildHasher>(
     inflow_lag_depth: u32,
 ) -> Result<ReservedInflowLagLayout, SddpError> {
     if inflow_lag_depth == 0 {
-        return Err(SddpError::Validation(
+        return Err(SddpError::from(ValidationReason::Internal(
             "reserve_boundary_inflow_lag_slots called with inflow_lag_depth == 0; reserve lag \
              slots only for a positive declared depth"
                 .to_string(),
-        ));
+        )));
     }
     if cut_coefficients.len() != cut_inflow_lag_coefficients.len() {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "cut coefficient count {} does not match keyed inflow-lag count {}",
             cut_coefficients.len(),
             cut_inflow_lag_coefficients.len()
-        )));
+        ))));
     }
     let n = inflow_lag_depth as usize;
 
@@ -393,21 +394,21 @@ pub fn reserve_boundary_inflow_lag_slots<S: std::hash::BuildHasher>(
         .take_while(|s| s.entity_type == StateFamily::HydroStorage.code())
         .count();
     if storage_count == 0 {
-        return Err(SddpError::Validation(
+        return Err(SddpError::from(ValidationReason::Internal(
             "boundary manifest carries no leading HydroStorage slot; cannot reserve inflow-lag \
              slots without the storage hydros to key them on"
                 .to_string(),
-        ));
+        )));
     }
     if manifest[storage_count..]
         .iter()
         .any(|s| s.entity_type == StateFamily::HydroStorage.code())
     {
-        return Err(SddpError::Validation(
+        return Err(SddpError::from(ValidationReason::Internal(
             "boundary manifest interleaves HydroStorage slots with other entity types; the \
              canonical layout emits storage as a leading contiguous block"
                 .to_string(),
-        ));
+        )));
     }
     let storage_slots = &manifest[..storage_count];
     let storage_ids: HashSet<i32> = storage_slots.iter().map(|s| s.entity_id).collect();
@@ -417,17 +418,17 @@ pub fn reserve_boundary_inflow_lag_slots<S: std::hash::BuildHasher>(
     for (c, keyed) in cut_inflow_lag_coefficients.iter().enumerate() {
         for (&hydro_id, coeffs) in keyed {
             if !storage_ids.contains(&hydro_id) {
-                return Err(SddpError::Validation(format!(
+                return Err(SddpError::from(ValidationReason::Internal(format!(
                     "cut {c} carries an inflow-lag coefficient for hydro {hydro_id}, which has no \
                      HydroStorage slot in the boundary manifest"
-                )));
+                ))));
             }
             if coeffs.len() > n {
-                return Err(SddpError::Validation(format!(
+                return Err(SddpError::from(ValidationReason::Internal(format!(
                     "cut {c} inflow-lag coefficient for hydro {hydro_id} has depth {} exceeding \
                      the reserved inflow_lag_depth {n}",
                     coeffs.len()
-                )));
+                ))));
             }
         }
     }
@@ -502,12 +503,12 @@ fn splice_reserved_state_block(
     let mut new_coefficients = Vec::with_capacity(cut_coefficients.len());
     for (coeffs, reserved) in cut_coefficients.iter().zip(reserved_cut_coefficients) {
         if coeffs.len() != manifest.len() {
-            return Err(SddpError::Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "cut has {} coefficients but the boundary manifest has {} slots; the two must be \
                  positionally aligned before reserving state slots",
                 coeffs.len(),
                 manifest.len()
-            )));
+            ))));
         }
         let mut extended = Vec::with_capacity(coeffs.len() + reserved_slots.len());
         extended.extend_from_slice(&coeffs[..anchor_count]);

@@ -1,0 +1,6 @@
+erro: valor 'alwys' inválido para '--color <COLOR>'
+  [valores possíveis: auto, always, never]
+
+  dica: existe um valor semelhante: 'always'
+
+Para mais informações, tente '--help'.

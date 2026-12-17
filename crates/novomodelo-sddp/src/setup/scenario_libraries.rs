@@ -1000,10 +1000,11 @@ mod tests {
         let result = build_historical_inflow_library(&system, &par, empty_derived_seed(), None, 1);
 
         match result {
-            Err(SddpError::Stochastic(StochasticError::InsufficientData { context })) => {
+            Err(SddpError::Stochastic(err @ StochasticError::InsufficientData { .. })) => {
+                let message = err.to_string();
                 assert!(
-                    context.starts_with("V2.1: stage 1 (index 1)"),
-                    "expected a V2.1 rejection naming stage 1, got: {context}"
+                    message.starts_with("insufficient data: V2.1: stage 1 (index 1)"),
+                    "expected a V2.1 rejection naming stage 1, got: {message}"
                 );
             }
             other => panic!("expected a V2.1 rejection, got: {other:?}"),

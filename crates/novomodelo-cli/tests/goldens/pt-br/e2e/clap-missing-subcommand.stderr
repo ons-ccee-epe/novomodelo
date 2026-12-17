@@ -1,0 +1,6 @@
+erro: 'novomodelo' requer um subcomando, mas nenhum foi informado
+  [subcomandos: init, run, validate, schema, version, help]
+
+Uso: novomodelo [OPTIONS] <COMMAND>
+
+Para mais informações, tente '--help'.

@@ -432,7 +432,8 @@ mod tests {
         let err = parse_fpha_hyperplanes(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, reason, .. } => {
+                let message = reason.to_string();
                 assert_eq!(field, "gamma_0", "field should be 'gamma_0', got: {field}");
                 assert!(
                     message.contains("missing required column"),

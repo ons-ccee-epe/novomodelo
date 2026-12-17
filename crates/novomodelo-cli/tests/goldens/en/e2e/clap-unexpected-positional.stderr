@@ -1,0 +1,5 @@
+error: unexpected argument 'b' found
+
+Usage: novomodelo validate [OPTIONS] <CASE_DIR>
+
+For more information, try '--help'.

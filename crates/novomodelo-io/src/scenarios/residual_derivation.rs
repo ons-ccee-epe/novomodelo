@@ -25,7 +25,7 @@ use novomodelo_stochastic::par::{
     AnnualParams, derive_residual_std_ratios, derive_residual_std_ratios_annual,
 };
 
-use crate::LoadError;
+use crate::{ConstraintReason, LoadError, ResidualDerivationReason};
 
 /// Overwrites every model's `residual_std_ratio` with the closure-derived value for
 /// its `(hydro_id, season)`.
@@ -116,12 +116,11 @@ pub fn populate_derived_residual_ratios(
                 }
                 None if model.ar_order() > 0 || model.annual.is_some() => {
                     return Err(LoadError::ConstraintError {
-                        description: format!(
-                            "{} stage_id={} has AR order > 0 or an \
-                             annual component but no resolvable season; cannot \
-                             derive residual_std_ratio",
-                            hydro_label(hydros, hydro_id),
-                            model.stage_id
+                        reason: ConstraintReason::ResidualDerivation(
+                            ResidualDerivationReason::NoResolvableSeason {
+                                hydro: hydro_label(hydros, hydro_id),
+                                stage_id: model.stage_id,
+                            },
                         ),
                     });
                 }
@@ -142,19 +141,20 @@ pub fn populate_derived_residual_ratios(
             derive_residual_std_ratios(&psi_by_season, &orders, n_seasons)
         }
         .ok_or_else(|| LoadError::ConstraintError {
-            description: format!(
-                "residual_std_ratio closure is singular for {}",
-                hydro_label(hydros, hydro_id)
+            reason: ConstraintReason::ResidualDerivation(
+                ResidualDerivationReason::SingularClosure {
+                    hydro: hydro_label(hydros, hydro_id),
+                },
             ),
         })?;
 
         if let Some(season) = derived.iter().position(|r| !r.is_finite()) {
             return Err(LoadError::ConstraintError {
-                description: format!(
-                    "derived residual_std_ratio is non-finite for {} \
-                     season={season}: the coefficients imply a non-stationary process \
-                     (implied residual variance 1 - sum(psi*rho) is negative)",
-                    hydro_label(hydros, hydro_id)
+                reason: ConstraintReason::ResidualDerivation(
+                    ResidualDerivationReason::NonFiniteResidualRatio {
+                        hydro: hydro_label(hydros, hydro_id),
+                        season,
+                    },
                 ),
             });
         }
@@ -501,9 +501,9 @@ mod tests {
         let err = populate_derived_residual_ratios(&mut models, &[plant], &stage_to_season, 1)
             .unwrap_err();
         match err {
-            LoadError::ConstraintError { description } => {
+            LoadError::ConstraintError { reason, .. } => {
                 assert_eq!(
-                    description,
+                    reason.to_string(),
                     "derived residual_std_ratio is non-finite for Hydro \"D'OESTE\" (id=9) \
                      season=0: the coefficients imply a non-stationary process (implied \
                      residual variance 1 - sum(psi*rho) is negative)"
@@ -529,9 +529,9 @@ mod tests {
         let err =
             populate_derived_residual_ratios(&mut models, &[], &stage_to_season, 1).unwrap_err();
         match err {
-            LoadError::ConstraintError { description } => {
+            LoadError::ConstraintError { reason, .. } => {
                 assert_eq!(
-                    description,
+                    reason.to_string(),
                     "Hydro (id=7) stage_id=0 has AR order > 0 or an annual component but no \
                      resolvable season; cannot derive residual_std_ratio"
                 );

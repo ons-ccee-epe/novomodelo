@@ -6,6 +6,7 @@
 //! `StageTemplates`.
 
 use crate::SddpError;
+use crate::validation_reason::{HorizonReason, ValidationReason};
 
 /// Horizon mode controlling stage traversal and terminal conditions.
 ///
@@ -79,8 +80,10 @@ impl HorizonMode {
         match self {
             HorizonMode::Finite { num_stages } => {
                 if *num_stages < 2 {
-                    return Err(SddpError::Validation(format!(
-                        "HorizonMode::Finite requires at least 2 stages, got {num_stages}"
+                    return Err(SddpError::from(ValidationReason::Horizon(
+                        HorizonReason::TooFewStages {
+                            num_stages: *num_stages,
+                        },
                     )));
                 }
                 Ok(())

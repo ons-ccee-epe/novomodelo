@@ -110,9 +110,10 @@ fn test_load_case_rejects_conflict() {
     write_productivity_parquet(&dir, &[(1, Some(0), Some(1.1))]);
 
     let err = load_case(dir.path()).expect_err("expected conflict to be rejected");
-    let LoadError::ConstraintError { description } = err else {
+    let LoadError::ConstraintError { .. } = err else {
         panic!("expected LoadError::ConstraintError, got {err}");
     };
+    let description = err.to_string();
     assert!(
         description.contains("conflict for Hydro \"HYDRO_1\" (id=1) at stage_id=0"),
         "description should identify the offending pair, got: {description}"
@@ -140,9 +141,10 @@ fn test_load_case_rejects_gap() {
     .unwrap();
 
     let err = load_case(dir.path()).expect_err("expected coverage gap to be rejected");
-    let LoadError::ConstraintError { description } = err else {
+    let LoadError::ConstraintError { .. } = err else {
         panic!("expected LoadError::ConstraintError, got {err}");
     };
+    let description = err.to_string();
     assert!(
         description.contains(
             "no productivity_mw_per_m3s available for Hydro \"HYDRO_1\" (id=1) at stage_id=0"

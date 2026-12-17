@@ -104,15 +104,9 @@ impl TailraceSegments {
     /// | `rows` empty | [`FphaFittingError::InsufficientPoints`] |
     /// | A gap or overlap between consecutive segments | [`FphaFittingError::TailraceGap`] |
     /// | A C0 break at an interior boundary | [`FphaFittingError::TailraceDiscontinuity`] |
-    fn from_rows(
-        rows: &[TailraceCurveRow],
-        hydro: EntityLabel<'_>,
-    ) -> Result<Self, FphaFittingError> {
+    fn from_rows(rows: &[TailraceCurveRow], hydro: EntityLabel) -> Result<Self, FphaFittingError> {
         if rows.is_empty() {
-            return Err(FphaFittingError::InsufficientPoints {
-                hydro: hydro.to_string(),
-                count: 0,
-            });
+            return Err(FphaFittingError::InsufficientPoints { hydro, count: 0 });
         }
 
         let segments: Vec<QuarticSegment> = rows
@@ -137,7 +131,7 @@ impl TailraceSegments {
             // Both a gap and an overlap fail the same `<= CONTIG_EPS` test.
             if (curr.outflow_min - prev.outflow_max).abs() > CONTIG_EPS {
                 return Err(FphaFittingError::TailraceGap {
-                    hydro: hydro.to_string(),
+                    hydro,
                     outflow_max_prev: prev.outflow_max,
                     outflow_min_curr: curr.outflow_min,
                 });
@@ -149,7 +143,7 @@ impl TailraceSegments {
             let c0_tolerance = (C0_EPS_REL * h_left.abs().max(h_right.abs())).max(C0_EPS_ABS);
             if (h_left - h_right).abs() > c0_tolerance {
                 return Err(FphaFittingError::TailraceDiscontinuity {
-                    hydro: hydro.to_string(),
+                    hydro,
                     boundary,
                     h_left,
                     h_right,
@@ -241,13 +235,10 @@ impl TailraceFamilies {
     /// | Multiple families with any `None` `downstream_reference_level_m` | [`FphaFittingError::TailraceFamilyKeyMissing`] |
     pub(crate) fn from_rows(
         rows: &[TailraceCurveRow],
-        hydro: EntityLabel<'_>,
+        hydro: EntityLabel,
     ) -> Result<Self, FphaFittingError> {
         if rows.is_empty() {
-            return Err(FphaFittingError::InsufficientPoints {
-                hydro: hydro.to_string(),
-                count: 0,
-            });
+            return Err(FphaFittingError::InsufficientPoints { hydro, count: 0 });
         }
 
         // Pre-sorted by `(hydro_id, family_id, segment_id)`, so equal `family_id`
@@ -260,7 +251,7 @@ impl TailraceFamilies {
                 let group = &rows[group_start..k];
                 let family_id = group[0].family_id;
                 let downstream_reference_level_m = group[0].downstream_reference_level_m;
-                let segments = TailraceSegments::from_rows(group, hydro)?;
+                let segments = TailraceSegments::from_rows(group, hydro.clone())?;
                 families.push((
                     family_id,
                     TailraceFamily {
@@ -279,7 +270,7 @@ impl TailraceFamilies {
                 .any(|(_, f)| f.downstream_reference_level_m.is_none())
         {
             return Err(FphaFittingError::TailraceFamilyKeyMissing {
-                hydro: hydro.to_string(),
+                hydro,
                 family_count: families.len(),
             });
         }

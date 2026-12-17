@@ -22,6 +22,7 @@ use crate::{
     solver_stats::SolverStatsLogEntry,
     stopping_rule::StopDecision,
     training_session::TrainingSession,
+    validation_reason::{BasisPayload, TrainingReason, ValidationReason},
     workspace::{BasisStore, CapturedBasis},
 };
 
@@ -260,8 +261,11 @@ fn broadcast_len<C: Communicator>(
     comm.broadcast(&mut buf, 0)?;
     own?;
     usize::try_from(buf[0]).map_err(|_| {
-        SddpError::Validation(format!(
-            "{operation}: rank 0's payload does not fit an i32 count"
+        SddpError::from(ValidationReason::Training(
+            TrainingReason::BasisPayloadExceedsMpiCount {
+                operation,
+                payload: BasisPayload::RootBroadcast,
+            },
         ))
     })
 }
@@ -458,8 +462,11 @@ fn segment_layout(
         .enumerate()
     {
         *count = usize::try_from(length).map_err(|_| {
-            SddpError::Validation(format!(
-                "{operation}: rank {rank}'s basis payload at node {node} does not fit an i32 count"
+            SddpError::from(ValidationReason::Training(
+                TrainingReason::BasisPayloadExceedsMpiCount {
+                    operation,
+                    payload: BasisPayload::Gathered { rank, node },
+                },
             ))
         })?;
         *displ = total;
@@ -488,9 +495,9 @@ fn decode_rank_segment(
     let mut row = 0_usize;
     while pos < segment.len() {
         if row == passes {
-            return Err(SddpError::Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "gather_basis_store: rank {rank} sent more than its {passes} rows at node {node}"
-            )));
+            ))));
         }
         if let Some(captured) = CapturedBasis::try_from_broadcast_payload(node, segment, &mut pos)?
         {

@@ -33,6 +33,7 @@ use crate::{
         BracketSource, LoadedCutRows, NoiseTermSource, PartialSumSource, StageSolvePrep,
         StateSource,
     },
+    validation_reason::{LowerBoundReason, ValidationReason},
     workspace::ScratchBuffers,
 };
 
@@ -305,15 +306,14 @@ fn find_root_position(node_graph: &NodeGraph) -> Result<NodePos, SddpError> {
         .filter(|(_, n)| n.stage == StageIdx(0))
         .map(|(pos, _)| pos);
     let root_pos = stage_0.next().ok_or_else(|| {
-        SddpError::Validation("lower bound: stage 0 has no node in the node graph".to_string())
+        SddpError::from(ValidationReason::Internal(
+            "lower bound: stage 0 has no node in the node graph".to_string(),
+        ))
     })?;
     if stage_0.next().is_some() {
-        return Err(SddpError::Validation(
-            "lower bound: stage 0 holds more than one node; evaluating the root \
-             requires a reserved root source for P(root→n) across siblings, not \
-             yet built"
-                .to_string(),
-        ));
+        return Err(SddpError::from(ValidationReason::LowerBound(
+            LowerBoundReason::SeveralRootNodes,
+        )));
     }
     Ok(root_pos)
 }
@@ -362,12 +362,12 @@ fn lb_aggregate_and_broadcast<C: Communicator>(
     // against the generated stage-0 tree), not a programmer slip — reject it rather
     // than silently pairing a truncated vector.
     if objectives.len() != weights.len() {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "lower bound: root evaluated {} openings but the root outcome set has {} weights; \
              the root's Ω and its weights must be the same set in canonical order",
             objectives.len(),
             weights.len()
-        )));
+        ))));
     }
     let mut lb =
         risk_measure.evaluate_risk_into(objectives, weights, risk_scratch) * cost_scale_factor;
@@ -2880,7 +2880,7 @@ mod tests {
         match result {
             Err(SddpError::Validation(msg)) => {
                 assert!(
-                    msg.contains("stage 0"),
+                    msg.to_string().contains("stage 0"),
                     "validation error must name stage 0, got: {msg}"
                 );
             }

@@ -55,6 +55,8 @@ use std::path::Path;
 use super::parse_operational_start_date;
 use crate::LoadError;
 use crate::penalty_range::{OwnerKind, PenaltyOwner};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// Default for [`RawNcs::allow_curtailment`] when omitted: sources are
 /// curtailable unless the operator opts out.
@@ -153,8 +155,7 @@ pub fn parse_non_controllable_sources(
 ) -> Result<Vec<NonControllableSource>, LoadError> {
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
-    let raw: RawNcsFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+    let raw: RawNcsFile = serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw_ncs(&raw, path)?;
 
@@ -177,7 +178,10 @@ fn validate_no_duplicate_ncs_ids(sources: &[RawNcs], path: &Path) -> Result<(), 
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("non_controllable_sources[{i}].id"),
-                message: format!("duplicate id {} in non_controllable_sources array", ncs.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: ncs.id,
+                    array: "non_controllable_sources",
+                })),
             });
         }
     }
@@ -193,7 +197,10 @@ fn validate_ncs_generation(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("non_controllable_sources[{ncs_index}].max_generation_mw"),
-            message: format!("max_generation_mw must be >= 0.0, got {max_generation_mw}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "max_generation_mw".to_owned(),
+                value: max_generation_mw,
+            })),
         });
     }
     Ok(())
@@ -210,10 +217,10 @@ fn validate_ncs_curtailment_cost(
     };
     PenaltyOwner::entity(OwnerKind::Ncs, EntityId(ncs_id))
         .check("curtailment_cost", value)
-        .map_err(|message| LoadError::SchemaError {
+        .map_err(|reason| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("non_controllable_sources[{ncs_index}].curtailment_cost"),
-            message,
+            reason: SchemaReason::Penalties(reason),
         })
 }
 
@@ -372,7 +379,8 @@ mod tests {
         let global = make_global();
         let err = parse_non_controllable_sources(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("non_controllable_sources[1].id"),
                     "field should contain 'non_controllable_sources[1].id', got: {field}"
@@ -399,7 +407,8 @@ mod tests {
         let global = make_global();
         let err = parse_non_controllable_sources(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("max_generation_mw"),
                     "field should contain 'max_generation_mw', got: {field}"
@@ -438,7 +447,8 @@ mod tests {
         let global = make_global();
         let err = parse_non_controllable_sources(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "non_controllable_sources[0].curtailment_cost");
                 assert!(message.contains(">= 0.0"), "got: {message}");
             }
@@ -458,7 +468,8 @@ mod tests {
         let global = make_global();
         let err = parse_non_controllable_sources(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "non_controllable_sources[0].curtailment_cost");
                 assert_eq!(message, "penalty value must be >= 0.0, got -1 (ncs 3)");
             }

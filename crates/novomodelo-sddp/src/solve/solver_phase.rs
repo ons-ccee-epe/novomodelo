@@ -32,6 +32,7 @@ use novomodelo_solver::{ClpAlgorithm, ClpProfile};
 use novomodelo_solver::{HighsProfile, PresolveKind};
 
 use crate::SddpError;
+use crate::validation_reason::{SolverProfileReason, ValidationReason};
 
 /// The three algorithmic phases of the SDDP algorithm.
 ///
@@ -287,43 +288,65 @@ fn validate_backend_support(
     if let Some(tolerance) = config.primal_feasibility_tolerance
         && !tolerance.is_finite()
     {
-        return Err(SddpError::Validation(format!(
-            "unsupported primal_feasibility_tolerance {tolerance} for backend \"highs\" in phase \"{phase_key}\": value must be finite"
+        return Err(SddpError::from(ValidationReason::SolverProfile(
+            SolverProfileReason::PrimalFeasibilityToleranceNotFinite {
+                tolerance,
+                phase_key: phase_key.to_owned(),
+            },
         )));
     }
     if let Some(tolerance) = config.dual_feasibility_tolerance
         && (!tolerance.is_finite() || tolerance < MIN_DUAL_FEASIBILITY_TOLERANCE)
     {
-        return Err(SddpError::Validation(format!(
-            "unsupported dual_feasibility_tolerance {tolerance} for backend \"highs\" in phase \"{phase_key}\": value must be finite and >= {MIN_DUAL_FEASIBILITY_TOLERANCE}"
+        return Err(SddpError::from(ValidationReason::SolverProfile(
+            SolverProfileReason::DualFeasibilityToleranceOutOfRange {
+                tolerance,
+                phase_key: phase_key.to_owned(),
+                minimum: MIN_DUAL_FEASIBILITY_TOLERANCE,
+            },
         )));
     }
     if let Some(limit) = config.simplex_update_limit
         && limit > MAX_SIMPLEX_UPDATE_LIMIT
     {
-        return Err(SddpError::Validation(format!(
-            "unsupported simplex_update_limit {limit} for backend \"highs\" in phase \"{phase_key}\": value must be <= {MAX_SIMPLEX_UPDATE_LIMIT}"
+        return Err(SddpError::from(ValidationReason::SolverProfile(
+            SolverProfileReason::SimplexUpdateLimitTooLarge {
+                limit,
+                phase_key: phase_key.to_owned(),
+                maximum: MAX_SIMPLEX_UPDATE_LIMIT,
+            },
         )));
     }
     if let Some(value) = config.cost_perturbation
         && (!value.is_finite() || value < 0.0)
     {
-        return Err(SddpError::Validation(format!(
-            "unsupported cost_perturbation {value} for backend \"highs\" in phase \"{phase_key}\": value must be finite and >= 0"
+        return Err(SddpError::from(ValidationReason::SolverProfile(
+            SolverProfileReason::CostPerturbationOutOfRange {
+                value,
+                phase_key: phase_key.to_owned(),
+            },
         )));
     }
     if let Some(value) = config.factor_pivot_threshold
         && !(MIN_FACTOR_PIVOT_THRESHOLD..=MAX_FACTOR_PIVOT_THRESHOLD).contains(&value)
     {
-        return Err(SddpError::Validation(format!(
-            "unsupported factor_pivot_threshold {value} for backend \"highs\" in phase \"{phase_key}\": value must be in [{MIN_FACTOR_PIVOT_THRESHOLD}, {MAX_FACTOR_PIVOT_THRESHOLD}]"
+        return Err(SddpError::from(ValidationReason::SolverProfile(
+            SolverProfileReason::FactorPivotThresholdOutOfRange {
+                value,
+                phase_key: phase_key.to_owned(),
+                minimum: MIN_FACTOR_PIVOT_THRESHOLD,
+                maximum: MAX_FACTOR_PIVOT_THRESHOLD,
+            },
         )));
     }
     if let Some(value) = config.steepest_edge_devex_fallback_threshold
         && (!value.is_finite() || value < 1.0)
     {
-        return Err(SddpError::Validation(format!(
-            "unsupported steepest_edge_devex_fallback_threshold {value} for backend \"highs\" in phase \"{phase_key}\": value must be finite and >= 1.0"
+        return Err(SddpError::from(ValidationReason::SolverProfile(
+            SolverProfileReason::DevexFallbackThresholdOutOfRange {
+                value,
+                phase_key: phase_key.to_owned(),
+            },
         )));
     }
     Ok(())
@@ -390,18 +413,19 @@ fn validate_backend_support(
     };
     if field == "primal_feasibility_tolerance" {
         let tolerance = config.primal_feasibility_tolerance.unwrap_or_default();
-        return Err(clp_unsupported(
-            format!("field \"primal_feasibility_tolerance\" ({tolerance})"),
-            phase_key,
-        ));
+        return Err(clp_unsupported(field, Some(tolerance), phase_key));
     }
-    Err(clp_unsupported(format!("field \"{field}\""), phase_key))
+    Err(clp_unsupported(field, None, phase_key))
 }
 
 #[cfg(feature = "clp")]
-fn clp_unsupported(item: impl std::fmt::Display, phase_key: &str) -> SddpError {
-    SddpError::Validation(format!(
-        "solver profile {item} for phase \"{phase_key}\" is unsupported on backend \"clp\": rejected until CLP is re-measured"
+fn clp_unsupported(field: &'static str, value: Option<f64>, phase_key: &str) -> SddpError {
+    SddpError::from(ValidationReason::SolverProfile(
+        SolverProfileReason::ClpOverrideUnsupported {
+            field,
+            value,
+            phase_key: phase_key.to_owned(),
+        },
     ))
 }
 

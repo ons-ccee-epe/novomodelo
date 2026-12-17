@@ -1,0 +1,6 @@
+error: 'novomodelo schema' requires a subcommand but one was not provided
+  [subcommands: export, help]
+
+Usage: novomodelo schema [OPTIONS] <COMMAND>
+
+For more information, try '--help'.

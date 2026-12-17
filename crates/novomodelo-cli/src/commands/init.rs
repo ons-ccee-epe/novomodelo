@@ -10,37 +10,39 @@ use console::{Term, style};
 
 use crate::banner::print_banner;
 use crate::error::CliError;
+use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
 use crate::templates;
 
 /// Arguments for the `novomodelo init` subcommand.
 #[derive(Debug, Args)]
 #[command(
-    about = "Scaffold a new case directory from an embedded template",
-    long_about = "Scaffold a new case directory from an embedded template.\n\n\
-        Use --list to see all available templates, or --template <NAME> <DIRECTORY> \
-        to create a new case directory from a template."
+    disable_help_flag = true,
+    next_help_heading = <T as HelpText>::OPTIONS_HEADING,
+    help_template = crate::help::template()
 )]
 pub struct InitArgs {
-    /// Template name to scaffold (e.g. `1dtoy`).
+    #[arg(
+        required_unless_present = "list",
+        conflicts_with = "list",
+        help = <T as HelpText>::INIT_DIRECTORY_HELP,
+        help_heading = <T as HelpText>::ARGUMENTS_HEADING
+    )]
+    pub directory: Option<PathBuf>,
+
     #[arg(
         long,
         value_name = "NAME",
         required_unless_present = "list",
-        conflicts_with = "list"
+        conflicts_with = "list",
+        help = <T as HelpText>::INIT_TEMPLATE_HELP
     )]
     pub template: Option<String>,
 
-    /// List all available templates and exit.
-    #[arg(long, conflicts_with = "template")]
+    #[arg(long, conflicts_with = "template", help = <T as HelpText>::INIT_LIST_HELP)]
     pub list: bool,
 
-    /// Overwrite existing files in the target directory.
-    #[arg(long)]
+    #[arg(long, help = <T as HelpText>::INIT_FORCE_HELP)]
     pub force: bool,
-
-    /// Target directory where template files will be written.
-    #[arg(required_unless_present = "list", conflicts_with = "list")]
-    pub directory: Option<PathBuf>,
 }
 
 /// Execute the `init` subcommand.
@@ -61,10 +63,10 @@ pub fn execute(args: InitArgs) -> Result<(), CliError> {
     }
 
     let template_name = args.template.ok_or_else(|| CliError::Internal {
-        message: "template argument missing despite clap contract".to_string(),
+        message: T::INIT_TEMPLATE_ARG_MISSING.to_string(),
     })?;
     let directory = args.directory.ok_or_else(|| CliError::Internal {
-        message: "directory argument missing despite clap contract".to_string(),
+        message: T::INIT_DIRECTORY_ARG_MISSING.to_string(),
     })?;
 
     execute_scaffold(&template_name, &directory, args.force)
@@ -83,11 +85,7 @@ fn execute_scaffold(
             .map(|t| t.name)
             .collect();
         CliError::Validation {
-            report: format!(
-                "unknown template '{}'. Available templates: {}",
-                template_name,
-                available.join(", ")
-            ),
+            report: T.init_unknown_template(template_name, available.join(", ")),
             // Nothing rendered yet, so the caller still owns the stderr render + hint.
             already_rendered: false,
         }
@@ -100,22 +98,16 @@ fn execute_scaffold(
             return Err(CliError::Io {
                 source: std::io::Error::new(
                     std::io::ErrorKind::AlreadyExists,
-                    format!(
-                        "directory '{}' already exists and is not empty",
-                        directory.display()
-                    ),
+                    T.init_directory_not_empty(directory.display()),
                 ),
-                context: format!(
-                    "use --force to overwrite existing files in '{}'",
-                    directory.display()
-                ),
+                context: T.init_directory_not_empty_context(directory.display()),
             });
         }
     }
 
     std::fs::create_dir_all(directory).map_err(|source| CliError::Io {
         source,
-        context: format!("creating directory '{}'", directory.display()),
+        context: T.init_creating_directory(directory.display()),
     })?;
 
     for file in template.files {
@@ -124,7 +116,7 @@ fn execute_scaffold(
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|source| CliError::Io {
                 source,
-                context: format!("creating directory '{}'", parent.display()),
+                context: T.init_creating_directory(parent.display()),
             })?;
         }
 
@@ -166,19 +158,20 @@ fn pin_schema_urls(content: &str) -> String {
     )
 }
 
-fn print_summary(stderr: &Term, template: &templates::Template, directory: &std::path::Path) {
+fn init_summary_lines(template: &templates::Template, directory: &std::path::Path) -> Vec<String> {
     let check = style("✔").green().bold();
     let dim_arrow = style("->").yellow();
 
-    let _ = stderr.write_line(&format!(
-        "Created {} case directory from template '{}':",
-        style(directory.display().to_string()).bold(),
-        style(template.name).cyan()
-    ));
-    let _ = stderr.write_line("");
+    let mut lines = vec![
+        T.init_created(
+            style(directory.display().to_string()).bold(),
+            style(template.name).cyan(),
+        ),
+        String::new(),
+    ];
 
     for file in template.files {
-        let _ = stderr.write_line(&format!(
+        lines.push(format!(
             "  {} {}  {}",
             check,
             style(file.relative_path).bold(),
@@ -186,19 +179,26 @@ fn print_summary(stderr: &Term, template: &templates::Template, directory: &std:
         ));
     }
 
-    let _ = stderr.write_line("");
-    let _ = stderr.write_line("Next steps:");
-    let _ = stderr.write_line(&format!(
+    lines.push(String::new());
+    lines.push(T::INIT_NEXT_STEPS.to_string());
+    lines.push(format!(
         "  {} novomodelo validate {}",
         dim_arrow,
         directory.display()
     ));
-    let _ = stderr.write_line(&format!(
+    lines.push(format!(
         "  {} novomodelo run {} --output {}/results",
         dim_arrow,
         directory.display(),
         directory.display()
     ));
+    lines
+}
+
+fn print_summary(stderr: &Term, template: &templates::Template, directory: &std::path::Path) {
+    for line in init_summary_lines(template, directory) {
+        let _ = stderr.write_line(&line);
+    }
 }
 
 #[cfg(test)]
@@ -207,6 +207,35 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::i18n::en::En;
+
+    #[test]
+    fn en_init_error_messages_match_base_literals() {
+        assert_eq!(
+            En::INIT_TEMPLATE_ARG_MISSING,
+            "template argument missing despite clap contract"
+        );
+        assert_eq!(
+            En::INIT_DIRECTORY_ARG_MISSING,
+            "directory argument missing despite clap contract"
+        );
+        assert_eq!(
+            En.init_unknown_template("bogus", "1dtoy, other"),
+            "unknown template 'bogus'. Available templates: 1dtoy, other"
+        );
+        assert_eq!(
+            En.init_directory_not_empty("case"),
+            "directory 'case' already exists and is not empty"
+        );
+        assert_eq!(
+            En.init_directory_not_empty_context("case"),
+            "use --force to overwrite existing files in 'case'"
+        );
+        assert_eq!(
+            En.init_creating_directory("case"),
+            "creating directory 'case'"
+        );
+    }
 
     #[test]
     fn test_init_list_prints_template_names() {
@@ -372,5 +401,13 @@ mod tests {
         assert!(execute(args).is_ok());
         assert!(pre_existing.exists());
         assert!(tmp.path().join("config.json").exists());
+    }
+
+    #[test]
+    fn golden_init_summary_lines() {
+        let template = templates::find_template("1dtoy").unwrap();
+        let lines = init_summary_lines(template, std::path::Path::new("case"));
+        let text = crate::golden::render_cases(&[("1dtoy", lines)]);
+        crate::golden::assert_golden("unit/init-summary-lines.txt", &text);
     }
 }

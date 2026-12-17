@@ -39,6 +39,8 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// A single row from `constraints/generic_constraint_bounds.parquet`.
 ///
@@ -151,7 +153,9 @@ pub fn parse_generic_constraint_bounds(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("generic_constraint_bounds[{row_idx}].bound_lower"),
-                    message: format!("value must be finite, got {bl}"),
+                    reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite {
+                        value: bl,
+                    })),
                 });
             }
 
@@ -161,7 +165,9 @@ pub fn parse_generic_constraint_bounds(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("generic_constraint_bounds[{row_idx}].bound_upper"),
-                    message: format!("value must be finite, got {bu}"),
+                    reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite {
+                        value: bu,
+                    })),
                 });
             }
 
@@ -317,7 +323,8 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_generic_constraint_bounds(tmp.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "generic_constraint_bounds[0].bound_lower");
                 assert!(
                     message.contains("finite"),
@@ -361,7 +368,8 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_generic_constraint_bounds(tmp.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "generic_constraint_bounds[0].bound_upper");
                 assert!(
                     message.contains("finite"),

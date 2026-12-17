@@ -58,6 +58,8 @@ use std::path::Path;
 use super::parse_operational_start_date;
 use crate::LoadError;
 use crate::penalty_range::{OwnerKind, PenaltyOwner};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// Root object of `lines.json`.
 #[derive(Deserialize)]
@@ -155,7 +157,7 @@ pub fn parse_lines(
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawLineFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw_lines(&raw, path)?;
 
@@ -179,7 +181,10 @@ fn validate_no_duplicate_line_ids(lines: &[RawLine], path: &Path) -> Result<(), 
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("lines[{i}].id"),
-                message: format!("duplicate id {} in lines array", line.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: line.id,
+                    array: "lines",
+                })),
             });
         }
     }
@@ -195,14 +200,20 @@ fn validate_line_capacity(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("lines[{line_index}].capacity.direct_mw"),
-            message: format!("direct_mw must be >= 0.0, got {}", capacity.direct_mw),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "direct_mw".to_owned(),
+                value: capacity.direct_mw,
+            })),
         });
     }
     if capacity.reverse_mw < 0.0 {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("lines[{line_index}].capacity.reverse_mw"),
-            message: format!("reverse_mw must be >= 0.0, got {}", capacity.reverse_mw),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "reverse_mw".to_owned(),
+                value: capacity.reverse_mw,
+            })),
         });
     }
     Ok(())
@@ -217,7 +228,10 @@ fn validate_losses_percent(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("lines[{line_index}].losses_percent"),
-            message: format!("losses_percent must be >= 0.0, got {losses_percent}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "losses_percent".to_owned(),
+                value: losses_percent,
+            })),
         });
     }
     Ok(())
@@ -234,10 +248,10 @@ fn validate_exchange_cost(
     };
     PenaltyOwner::entity(OwnerKind::Line, EntityId(line_id))
         .check("exchange_cost", value)
-        .map_err(|message| LoadError::SchemaError {
+        .map_err(|reason| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("lines[{line_index}].exchange_cost"),
-            message,
+            reason: SchemaReason::Penalties(reason),
         })
 }
 
@@ -378,14 +392,14 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("lines[1].id"),
                     "field should contain 'lines[1].id', got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "duplicate id 5 in lines array"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -409,14 +423,14 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("direct_mw"),
                     "field should contain 'direct_mw', got: {field}"
                 );
-                assert!(
-                    message.contains(">= 0.0"),
-                    "message should mention >= 0.0, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "direct_mw must be >= 0.0, got -100"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -438,14 +452,14 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("reverse_mw"),
                     "field should contain 'reverse_mw', got: {field}"
                 );
-                assert!(
-                    message.contains(">= 0.0"),
-                    "message should mention >= 0.0, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "reverse_mw must be >= 0.0, got -50"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -468,14 +482,14 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("losses_percent"),
                     "field should contain 'losses_percent', got: {field}"
                 );
-                assert!(
-                    message.contains(">= 0.0"),
-                    "message should mention >= 0.0, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "losses_percent must be >= 0.0, got -1"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -497,7 +511,8 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "lines[0].exchange_cost");
                 assert_eq!(message, "penalty value must be > 0.0, got 0 (line 7)");
             }
@@ -520,7 +535,8 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "lines[0].exchange_cost");
                 assert!(
                     message.contains("> 0.0, got -1"),

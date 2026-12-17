@@ -2163,10 +2163,11 @@ mod tests {
             None,
         );
         match result {
-            Err(SddpError::Stochastic(StochasticError::InsufficientData { context })) => {
+            Err(SddpError::Stochastic(err @ StochasticError::InsufficientData { .. })) => {
+                let message = err.to_string();
                 assert!(
-                    context.starts_with("no valid historical windows found"),
-                    "got: {context}"
+                    message.starts_with("insufficient data: no valid historical windows found"),
+                    "got: {message}"
                 );
             }
             Err(other) => panic!("expected the no-windows refusal, got: {other:?}"),

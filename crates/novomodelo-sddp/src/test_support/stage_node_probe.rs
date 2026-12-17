@@ -9,7 +9,7 @@ use novomodelo_stochastic::{ForwardNoiseTables, ForwardSamplerConfig, build_forw
 
 use super::empty_row_batch;
 use crate::{
-    SddpError, StudySetup,
+    SddpError, StudySetup, ValidationReason,
     context::SampleDraw,
     cut::{CutSet, row::build_cut_set_row_batch_into},
     setup::node_graph::StageIdx,
@@ -94,8 +94,11 @@ pub fn walk_trajectory(
     let frozen = frozen_templates(setup, cut_set);
 
     let total_scenarios = setup.fcf.forward_passes;
-    let scenario_id = u32::try_from(scenario)
-        .map_err(|_| SddpError::Validation(format!("scenario {scenario} does not fit a u32")))?;
+    let scenario_id = u32::try_from(scenario).map_err(|_| {
+        SddpError::Validation(ValidationReason::Internal(format!(
+            "scenario {scenario} does not fit a u32"
+        )))
+    })?;
     let sampler = build_forward_sampler(ForwardSamplerConfig {
         class_schemes: ClassSchemes {
             inflow: Some(training_ctx.inflow_scheme),
@@ -123,7 +126,9 @@ pub fn walk_trajectory(
 
     let node_at = |t: StageIdx| {
         node_graph.frontier_node(t).ok_or_else(|| {
-            SddpError::Validation(format!("node graph: stage {t} carries no alive node"))
+            SddpError::Validation(ValidationReason::Internal(format!(
+                "node graph: stage {t} carries no alive node"
+            )))
         })
     };
     let mut workspaces = setup
@@ -219,10 +224,10 @@ fn train(setup: &mut StudySetup, iterations: u32) -> Result<(), SddpError> {
         return Err(error);
     }
     if outcome.result.iterations != u64::from(iterations) {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::Validation(ValidationReason::Internal(format!(
             "training ran {} iterations, the probe needs {iterations}",
             outcome.result.iterations
-        )));
+        ))));
     }
     Ok(())
 }

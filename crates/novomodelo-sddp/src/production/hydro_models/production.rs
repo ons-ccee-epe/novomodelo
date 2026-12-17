@@ -39,6 +39,7 @@ use crate::fpha_fitting::{
     ProductionFunction, TailraceFamilies, TailraceSource, build_tailrace_families_map,
     fit_fpha_planes,
 };
+use crate::validation_reason::{ComputedPrerequisite, ProductionModelReason, ValidationReason};
 // ── FPHA production model resolution ─────────────────────────────────────────
 
 /// Return type for [`resolve_production_models_from_artifacts`]. Export rows are non-empty only
@@ -76,14 +77,22 @@ type ResolveProductionResult = (
 /// | `kappa` not in `(0, 1]` for precomputed hyperplane              | [`SddpError::Validation`]  |
 /// | Zero hyperplanes for an FPHA hydro at any stage                 | [`SddpError::Validation`]  |
 /// | No precomputed hyperplane with `gamma_q > 0` for an FPHA hydro at a stage | [`SddpError::Validation`]  |
+// RATIONALE: the lookup tables, the parallel per-hydro fit and the sequential flatten share one
+// canonical-order determinism contract, so splitting would scatter it.
+#[allow(clippy::too_many_lines)]
 pub fn resolve_production_models_from_artifacts(
     system: &System,
     artifacts: &CaseArtifacts,
     collect_deviation_points: bool,
 ) -> Result<ResolveProductionResult, SddpError> {
-    let override_table =
-        build_hydro_energy_productivity_override(&artifacts.hydro_energy_productivity)
-            .map_err(|e| SddpError::Validation(e.to_string()))?;
+    let override_table = build_hydro_energy_productivity_override(
+        &artifacts.hydro_energy_productivity,
+    )
+    .map_err(|e| {
+        SddpError::from(ValidationReason::ProductionModel(
+            ProductionModelReason::ProductivityOverride(Box::new(e)),
+        ))
+    })?;
 
     let prod_configs: &[ProductionModelConfig] = &artifacts.production_models;
 
@@ -199,6 +208,11 @@ pub fn resolve_production_models_from_artifacts(
     for (hydro, fit) in system.hydros().iter().zip(fits) {
         if fit.provenance.1 == ProductionModelSource::NoTurbineCapacity {
             tracing::warn!(
+                code = "sddp.production.fpha_no_turbine_capacity",
+                arg.hydro_name = %hydro.name,
+                arg.hydro_id = hydro.id.0,
+                arg.max_turbined_m3s = hydro.max_turbined_m3s,
+                arg.max_generation_mw = hydro.max_generation_mw,
                 "{} requests FPHA but has no turbine capacity \
                  (max_turbined_m3s = {}, max_generation_mw = {}); modeling it with zero \
                  productivity",
@@ -223,8 +237,15 @@ pub fn resolve_production_models_from_artifacts(
             });
             if diag.deviation.exceeds_warn_threshold() {
                 tracing::warn!(
+                    code = "sddp.production.fpha_fit_deviation",
+                    arg.hydro_name = %hydro.name,
+                    arg.hydro_id = hydro.id.0,
+                    arg.stage_id = diag.stage_id,
+                    arg.deviation_percent = diag.deviation.relative * 100.0,
+                    arg.mean_abs_mw = diag.deviation.mean_abs_mw,
+                    arg.max_abs_mw = diag.deviation.max_abs_mw,
                     "{}",
-                    poor_fit_warning(hydro.label(), diag.stage_id, &diag.deviation)
+                    poor_fit_warning(&hydro.label(), diag.stage_id, &diag.deviation)
                 );
             }
         }
@@ -250,7 +271,7 @@ struct FphaDeviationDiagnostic {
     deviation: FphaFitDeviation,
 }
 
-fn poor_fit_warning(hydro: EntityLabel<'_>, stage_id: i32, deviation: &FphaFitDeviation) -> String {
+fn poor_fit_warning(hydro: &EntityLabel, stage_id: i32, deviation: &FphaFitDeviation) -> String {
     format!(
         "FPHA fit for {hydro} (stage {stage_id}) deviates {:.1}% from the exact \
          production function (mean |Δ| {:.1} MW, max {:.1} MW); the \
@@ -476,9 +497,11 @@ fn resolve_downstream_level(
         return Ok(None);
     };
     let forebay = forebay.as_ref().map_err(|err| {
-        SddpError::Validation(format!(
-            "{} cannot read its downstream forebay: {err}",
-            hydro.label()
+        SddpError::from(ValidationReason::ProductionModel(
+            ProductionModelReason::DownstreamForebayUnreadable {
+                hydro: hydro.label(),
+                source: err.clone(),
+            },
         ))
     })?;
 
@@ -631,11 +654,11 @@ fn fit_computed_planes_per_stage(
             continue;
         }
         let config = resolution.and_then(|r| r.fpha_config).ok_or_else(|| {
-            SddpError::Validation(format!(
-                "{} has source: \"computed\" but no FphaColumnLayout \
-                     covers stage {} in hydro_production_models.json",
-                hydro.label(),
-                stage.id
+            SddpError::from(ValidationReason::ProductionModel(
+                ProductionModelReason::ComputedStageUncovered {
+                    hydro: hydro.label(),
+                    stage: stage.id,
+                },
             ))
         })?;
 
@@ -778,24 +801,23 @@ fn validate_computed_prerequisites(
     geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
 ) -> Result<(), SddpError> {
     let missing = if hydro.tailrace.is_none() {
-        Some("tailrace")
+        Some(ComputedPrerequisite::Tailrace)
     } else if hydro.hydraulic_losses.is_none() {
-        Some("hydraulic_losses")
+        Some(ComputedPrerequisite::HydraulicLosses)
     } else if hydro.efficiency.is_none() {
-        Some("efficiency")
+        Some(ComputedPrerequisite::Efficiency)
     } else if geometry_map.get(&hydro.id).is_none_or(Vec::is_empty) {
-        Some("geometry data")
+        Some(ComputedPrerequisite::GeometryData)
     } else {
         None
     };
 
     if let Some(missing_item) = missing {
-        return Err(SddpError::Validation(format!(
-            "{} has source: \"computed\" but is missing {}. \
-             Computed FPHA fitting requires tailrace, hydraulic_losses, \
-             efficiency, and geometry data.",
-            hydro.label(),
-            missing_item
+        return Err(SddpError::from(ValidationReason::ProductionModel(
+            ProductionModelReason::ComputedPrerequisiteMissing {
+                hydro: hydro.label(),
+                missing: missing_item,
+            },
         )));
     }
 
@@ -822,11 +844,10 @@ fn determine_source(
             HydroGenerationModel::ConstantProductivity => {
                 Ok(ProductionModelSource::DefaultConstant)
             }
-            HydroGenerationModel::Fpha => Err(SddpError::Validation(format!(
-                "{} has generation_model: \"fpha\" in hydros.json \
-                 but no entry in hydro_production_models.json. \
-                 Add an entry with source: \"precomputed\" to specify the hyperplane source.",
-                hydro.label()
+            HydroGenerationModel::Fpha => Err(SddpError::from(ValidationReason::ProductionModel(
+                ProductionModelReason::FphaWithoutConfigEntry {
+                    hydro: hydro.label(),
+                },
             ))),
         }
     }
@@ -858,11 +879,11 @@ fn resolve_stage_model(
             if source == ProductionModelSource::ComputedFromGeometry {
                 let planes = cached_computed_planes
                     .ok_or_else(|| {
-                        SddpError::Validation(format!(
+                        SddpError::from(ValidationReason::Internal(format!(
                             "{} is ComputedFromGeometry but no cached planes \
                              were provided to resolve_stage_model",
                             hydro.label()
-                        ))
+                        )))
                     })?
                     .to_vec();
                 Ok(ResolvedProductionModel::Fpha { planes })
@@ -917,20 +938,20 @@ fn build_fpha_model(
         .get(&(hydro.id, Some(stage.id)))
         .or_else(|| hyperplane_map.get(&(hydro.id, None)))
         .ok_or_else(|| {
-            SddpError::Validation(format!(
-                "{} is configured as FPHA but has no hyperplane rows \
-             in fpha_hyperplanes.parquet for stage {} (and no global all-stage rows).",
-                hydro.label(),
-                stage.id
+            SddpError::from(ValidationReason::ProductionModel(
+                ProductionModelReason::NoHyperplaneRowsForStage {
+                    hydro: hydro.label(),
+                    stage: stage.id,
+                },
             ))
         })?;
 
     if rows.is_empty() {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "{} has zero hyperplane rows for stage {}.",
             hydro.label(),
             stage.id
-        )));
+        ))));
     }
 
     let mut planes: Vec<FphaPlane> = Vec::with_capacity(rows.len());
@@ -945,11 +966,11 @@ fn build_fpha_model(
     }
 
     if !rows.iter().any(|row| row.gamma_q > 0.0) {
-        return Err(SddpError::Validation(format!(
-            "{} stage {}: no hyperplane has gamma_q > 0, so generation \
-             would not depend on turbined flow",
-            hydro.label(),
-            stage.id
+        return Err(SddpError::from(ValidationReason::ProductionModel(
+            ProductionModelReason::NoPositiveTurbinedCoefficient {
+                hydro: hydro.label(),
+                stage: stage.id,
+            },
         )));
     }
 
@@ -981,34 +1002,40 @@ fn validate_hyperplane_row(
     );
 
     if row.gamma_v < 0.0 {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "{ctx}: gamma_v must be >= 0 (higher storage must not decrease generation; \
              zero is valid for constant-head plants), got gamma_v = {}",
             row.gamma_v
-        )));
+        ))));
     }
 
     if row.gamma_s > 0.0 {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "{ctx}: gamma_s must be <= 0 (spillage reduces generation), \
              got gamma_s = {}",
             row.gamma_s
-        )));
+        ))));
     }
 
     if row.gamma_q < 0.0 {
-        return Err(SddpError::Validation(format!(
-            "{ctx}: gamma_q must be >= 0 (more turbined flow must not decrease generation), \
-             got gamma_q = {}",
-            row.gamma_q
+        return Err(SddpError::from(ValidationReason::ProductionModel(
+            ProductionModelReason::TurbinedCoefficientNegative {
+                hydro: hydro.label(),
+                plane: row.plane_id,
+                stage: stage.id,
+                gamma_q: row.gamma_q,
+            },
         )));
     }
 
     if row.kappa <= 0.0 || row.kappa > 1.0 {
-        return Err(SddpError::Validation(format!(
-            "{ctx}: kappa must be in (0, 1] (correction factor range), \
-             got kappa = {}",
-            row.kappa
+        return Err(SddpError::from(ValidationReason::ProductionModel(
+            ProductionModelReason::CorrectionFactorOutOfRange {
+                hydro: hydro.label(),
+                plane: row.plane_id,
+                stage: stage.id,
+                kappa: row.kappa,
+            },
         )));
     }
 

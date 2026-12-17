@@ -40,6 +40,8 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 use super::bounds::{optional_f64, optional_i32};
 
@@ -147,7 +149,7 @@ pub fn parse_penalty_overrides_bus_deficit(
                     return Err(LoadError::SchemaError {
                         path: path.to_path_buf(),
                         field: format!("penalty_overrides_bus_deficit[{row_idx}].{column}"),
-                        message: "value must not be null".to_string(),
+                        reason: SchemaReason::Common(Box::new(CommonReason::ValueNull)),
                     });
                 }
             }
@@ -209,9 +211,9 @@ mod tests {
 
     fn assert_null_key_refused(err: &LoadError, expected_field: &str) {
         match err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert_eq!(field, expected_field);
-                assert_eq!(message, "value must not be null");
+                assert_eq!(err.schema_message().unwrap(), "value must not be null");
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }

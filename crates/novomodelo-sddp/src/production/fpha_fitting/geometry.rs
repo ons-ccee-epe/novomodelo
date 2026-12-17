@@ -89,14 +89,14 @@ pub(crate) fn resolve_fitting_bounds(
         hydro.max_storage_hm3,
     )
     .map_err(|e| FphaFittingError::EmptyFittingWindow {
-        hydro: label.to_string(),
+        hydro: label.clone(),
         v_min: e.v_min_hm3,
         v_max: e.v_max_hm3,
     })?;
 
     if !range_covers(forebay.v_min(), forebay.v_max(), v_min, v_max) {
         return Err(FphaFittingError::UncoveredFittingWindow {
-            hydro: label.to_string(),
+            hydro: label.clone(),
             window_min: v_min,
             window_max: v_max,
             geometry_min: forebay.v_min(),
@@ -117,7 +117,7 @@ pub(crate) fn resolve_fitting_bounds(
         let useful = (hydro.max_storage_hm3 - hydro.min_storage_hm3).max(0.0);
         let half_width = (0.005 * useful).max(V_SYNTH_ABS);
 
-        check_turbine_discretization(label, n_flow_points)?;
+        check_turbine_discretization(&label, n_flow_points)?;
 
         let bounds = FittingBounds {
             v_min: v0 - half_width,
@@ -132,12 +132,12 @@ pub(crate) fn resolve_fitting_bounds(
     let n_volume_points = requested_volume_points;
     if n_volume_points < 2 {
         return Err(FphaFittingError::InsufficientDiscretization {
-            hydro: label.to_string(),
+            hydro: label,
             dimension: "volume".to_owned(),
             value: n_volume_points,
         });
     }
-    check_turbine_discretization(label, n_flow_points)?;
+    check_turbine_discretization(&label, n_flow_points)?;
 
     let bounds = FittingBounds {
         v_min,
@@ -150,12 +150,12 @@ pub(crate) fn resolve_fitting_bounds(
 }
 
 fn check_turbine_discretization(
-    hydro: EntityLabel<'_>,
+    hydro: &EntityLabel,
     n_flow_points: usize,
 ) -> Result<(), FphaFittingError> {
     if n_flow_points < 2 {
         return Err(FphaFittingError::InsufficientDiscretization {
-            hydro: hydro.to_string(),
+            hydro: hydro.clone(),
             dimension: "turbine".to_owned(),
             value: n_flow_points,
         });
@@ -224,11 +224,11 @@ impl ForebayTable {
     /// so `height` never decreases.
     pub(crate) fn new(
         rows: &[HydroGeometryRow],
-        hydro: EntityLabel<'_>,
+        hydro: EntityLabel,
     ) -> Result<Self, FphaFittingError> {
         if rows.is_empty() {
             return Err(FphaFittingError::InsufficientPoints {
-                hydro: hydro.to_string(),
+                hydro,
                 count: rows.len(),
             });
         }
@@ -247,7 +247,7 @@ impl ForebayTable {
 
             if v_curr <= v_prev {
                 return Err(FphaFittingError::NonMonotonicVolume {
-                    hydro: hydro.to_string(),
+                    hydro,
                     index: i,
                     v_prev,
                     v_curr,
@@ -256,7 +256,7 @@ impl ForebayTable {
 
             if h_curr < h_prev - envelope_tolerance(h_prev) {
                 return Err(FphaFittingError::NonMonotonicHeight {
-                    hydro: hydro.to_string(),
+                    hydro,
                     index: i,
                     h_prev,
                     h_curr,

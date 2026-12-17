@@ -1,0 +1,15 @@
+# case: typical
+Preparação
+  Carga de dados:       1.2s
+  Ajuste estocástico:   500ms
+  Ajuste da produção:   2.0s
+  Ajuste da evaporação: 0ms
+  Difusão (broadcast):  100ms
+
+# case: all-duration-shapes
+Preparação
+  Carga de dados:       850ms
+  Ajuste estocástico:   1.2s
+  Ajuste da produção:   1m 3s
+  Ajuste da evaporação: 1h 2m
+  Difusão (broadcast):  0ms

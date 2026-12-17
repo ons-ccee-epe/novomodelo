@@ -156,7 +156,7 @@ fn fpha_entity_without_config_entry_returns_validation_error() {
     );
     assert!(
         matches!(err, SddpError::Validation(ref msg) if
-                msg.contains("fpha") || msg.contains("no entry") || msg.contains("hydro_production_models")),
+                msg.to_string().contains("fpha") || msg.to_string().contains("no entry") || msg.to_string().contains("hydro_production_models")),
         "expected Validation error mentioning missing config entry, got {err:?}"
     );
 }
@@ -566,7 +566,7 @@ fn precomputed_stage_needs_a_flow_dependent_plane() {
     );
     assert!(
         matches!(&err, SddpError::Validation(msg)
-            if msg.contains("no hyperplane has gamma_q > 0") && msg.contains("stage 0")),
+            if msg.to_string().contains("no hyperplane has gamma_q > 0") && msg.to_string().contains("stage 0")),
         "got: {err}"
     );
 }
@@ -1593,7 +1593,7 @@ fn coverage_gap_returns_validation_error() {
         r#"configuration validation error: Hydro "Sobradinho0" (id=0) has source: "computed" but no FphaColumnLayout covers stage 2 in hydro_production_models.json"#
     );
     assert!(
-        matches!(err, SddpError::Validation(ref msg) if msg.contains("stage 2")),
+        matches!(err, SddpError::Validation(ref msg) if msg.to_string().contains("stage 2")),
         "expected Validation naming the uncovered stage, got {err:?}"
     );
 }
@@ -2686,9 +2686,10 @@ fn zero_generation_capacity_fallback_warns_with_both_limits() {
     let warnings: Vec<&str> = log.lines().filter(|l| l.contains("WARN")).collect();
     assert_eq!(warnings.len(), 1, "{log}");
     assert!(
-        warnings[0].ends_with(&format!(
+        warnings[0].contains(&format!(
             "Hydro \"Sobradinho0\" (id=0) requests FPHA but has no turbine capacity \
-             ({declared_turbined}, max_generation_mw = 0); modeling it with zero productivity"
+             ({declared_turbined}, max_generation_mw = 0); modeling it with zero productivity \
+             code=\"sddp.production.fpha_no_turbine_capacity\""
         )),
         "{log}"
     );
@@ -2823,7 +2824,7 @@ fn precomputed_fpha_without_planes_is_exempt_only_for_zero_capacity() {
         r#"configuration validation error: Hydro "Hydro0" (id=0) is configured as FPHA but has no hyperplane rows in fpha_hyperplanes.parquet for stage 0 (and no global all-stage rows)."#
     );
     assert!(
-        matches!(&err, SddpError::Validation(msg) if msg.contains("no hyperplane rows")),
+        matches!(&err, SddpError::Validation(msg) if msg.to_string().contains("no hyperplane rows")),
         "got: {err}"
     );
 
@@ -2945,7 +2946,7 @@ fn poor_fit_warning_cites_the_plant_by_name_and_id() {
     };
 
     assert_eq!(
-        super::poor_fit_warning(EntityLabel::hydro("D'OESTE", EntityId(6)), 3, &deviation),
+        super::poor_fit_warning(&EntityLabel::hydro("D'OESTE", EntityId(6)), 3, &deviation),
         "FPHA fit for Hydro \"D'OESTE\" (id=6) (stage 3) deviates 5.1% from the exact production \
          function (mean |Δ| 12.3 MW, max 56.8 MW); the convex-hull approximation is poor here — \
          typically a strongly non-concave production surface that no single α correction can track"

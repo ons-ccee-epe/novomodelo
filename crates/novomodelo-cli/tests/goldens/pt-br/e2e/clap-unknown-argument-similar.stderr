@@ -1,0 +1,7 @@
+erro: argumento '--outpt' inesperado
+
+  dica: existe um argumento semelhante: '--output'
+
+Uso: novomodelo run --output <DIR> <CASE_DIR>
+
+Para mais informações, tente '--help'.
