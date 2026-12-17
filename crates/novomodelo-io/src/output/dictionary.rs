@@ -749,7 +749,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "hydros",
         "storage_bounds_dual",
-        "Reduced cost of the storage column at the end of the block (of the stage on a parallel stage): the price of the active storage bound; null when the storage_bounds family is not exported",
+        "Reduced cost of the storage column at the end of the block on a chronological stage, not the stage's final storage, and at the end of the stage on a parallel stage: the price of the active storage bound; null when the storage_bounds family is not exported",
     ),
     ("hydro_bus_generation", "stage_id", "Stage index"),
     (
@@ -1078,34 +1078,38 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "other_duals",
         "entity_id",
-        "The entity the row belongs to, such as the generic constraint identifier; NULL \
-         where the family has no entity",
+        "The entity the row belongs to, such as the generic constraint identifier; on a \
+         travel_time row, the downstream hydro that receives the water. NULL where the \
+         family has no entity",
     ),
     (
         "other_duals",
         "cell",
-        "Index of the entity's cell the row belongs to, such as a hydro cell of an fpha \
-         plane; NULL where the family has no cell",
+        "Bus identifier of the entity's cell the row belongs to, such as the bus of a \
+         hydro cell on an fpha plane row; NULL where the family has no cell",
     ),
     (
         "other_duals",
         "element",
-        "The row's element within its entity or cell, such as a plane or a cut; NULL where \
-         the family has no element",
+        "The row's element within its entity or cell, such as a plane or a cut slot; on a \
+         travel_time row, the lag; on an anticipated_carry row, the 0-based position of the \
+         delivery stage, past the last study stage when delivery falls after the horizon. \
+         NULL where the family has no element",
     ),
     (
         "other_duals",
         "dual",
-        "Dual of the LP row times the cost scale factor, in the raw solver sign; divided by \
-         the row's hours on a rate row. Its unit is currency per unit of the row: the unit \
-         column, or on a generic_constraint row, whose unit column is NULL, the unit of the \
-         constraint, divided by hours when its slack is priced per hour, by family",
+        "Dual of the LP row times the cost scale factor, in the sign the solver returns; \
+         divided by the row's hours on a rate row. Its unit is currency per unit of the row: \
+         the unit column, or on a generic_constraint row, whose unit column is NULL, the \
+         unit of the constraint, divided by hours only when its slack is priced per_hour, by \
+         family. A cuts row's dual is a pure number, without the cost scale factor",
     ),
     (
         "other_duals",
         "unit",
         "Unit of the LP row; NULL on a generic_constraint row, whose unit is that of the \
-         constraint",
+         constraint, and on a cuts row, whose dual has no unit",
     ),
     (
         "scenario_summary",
