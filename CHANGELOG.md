@@ -39,10 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `stochastic/inflow_seasonal_stats.parquet` repeated the input statistics, or
-  was empty, under the `external` inflow scheme since Cobre 0.15.0. For hydros
-  of AR order zero it now holds the mean and standard deviation the run used;
-  export it again before reusing it in an `in_sample` study.
+- Under the `external` scheme, `stochastic/inflow_seasonal_stats.parquet` and
+  `stochastic/load_seasonal_stats.parquet` repeated the input statistics, or
+  were empty or missing. They now hold the models the run used; export them
+  again before reusing them in an `in_sample` study.
 
 ## [0.23.2] - 2026-12-08
 

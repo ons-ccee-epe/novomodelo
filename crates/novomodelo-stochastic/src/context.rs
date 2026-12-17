@@ -275,6 +275,7 @@ pub fn noise_entity_order(system: &System, schemes: &ClassSchemes) -> NoiseEntit
 pub struct StochasticContext {
     par_lp: PrecomputedPar,
     inflow_models: Box<[InflowModel]>,
+    load_models: Box<[LoadModel]>,
     correlation: DecomposedCorrelation,
     opening_tree: OpeningTree,
     normal_lp: PrecomputedNormal,
@@ -303,6 +304,14 @@ impl StochasticContext {
     #[must_use]
     pub fn inflow_models(&self) -> &[InflowModel] {
         &self.inflow_models
+    }
+
+    /// Returns the load models the load [`PrecomputedNormal`] was built from, in
+    /// (bus ID, stage ID) order: the sample moments of the external load scenarios
+    /// under [`SamplingScheme::External`], the declared models otherwise.
+    #[must_use]
+    pub fn load_models(&self) -> &[LoadModel] {
+        &self.load_models
     }
 
     /// Returns a reference to the pre-decomposed spatial correlation.
@@ -782,30 +791,26 @@ pub fn build_stochastic_context(
         .max()
         .unwrap_or(0);
 
-    let normal_lp = if schemes.load == Some(SamplingScheme::External) {
-        let external_models = external_derived_load_models(
+    let load_models = if schemes.load == Some(SamplingScheme::External) {
+        let mut models = external_derived_load_models(
             system.external_load_scenarios(),
             &load_bus_ids,
             &study_stages,
             &stage_index,
             |row: &ExternalLoadRow| (row.bus_id, row.stage_id, row.scenario_id, row.value_mw),
         );
-        PrecomputedNormal::build(
-            &external_models,
-            load_factors,
-            &study_stages,
-            &load_bus_ids,
-            max_blocks,
-        )?
+        models.sort_by_key(|model| (model.bus_id, model.stage_id));
+        Cow::Owned(models)
     } else {
-        PrecomputedNormal::build(
-            system.load_models(),
-            load_factors,
-            &study_stages,
-            &load_bus_ids,
-            max_blocks,
-        )?
+        Cow::Borrowed(system.load_models())
     };
+    let normal_lp = PrecomputedNormal::build(
+        &load_models,
+        load_factors,
+        &study_stages,
+        &load_bus_ids,
+        max_blocks,
+    )?;
 
     // The `mean_mw`/`std_mw` carried here are dimensionless availability factors,
     // not MW; the NCS noise transform applies the `max_gen` scaling.
@@ -844,6 +849,7 @@ pub fn build_stochastic_context(
     Ok(StochasticContext {
         par_lp,
         inflow_models: inflow_models.into_owned().into_boxed_slice(),
+        load_models: load_models.into_owned().into_boxed_slice(),
         correlation,
         opening_tree,
         normal_lp,
@@ -2420,5 +2426,98 @@ mod tests {
             (ctx.normal().mean(1, 0) - 456.0).abs() < 1e-10,
             "gapped id 5 must resolve to position 1"
         );
+    }
+
+    /// Buses 1 to 3 over stages 0 and 1, with external samples `{10 b, 30 b}` at
+    /// stage 0 and `{40 b, 60 b}` at stage 1 for bus `b`.
+    fn external_load_system(load_models: Vec<LoadModel>) -> System {
+        let external_rows = [(0, [10.0, 30.0]), (1, [40.0, 60.0])]
+            .into_iter()
+            .flat_map(|(stage_id, samples)| {
+                (1..=3).flat_map(move |bus_id| {
+                    (0..)
+                        .zip(samples)
+                        .map(move |(scenario_id, sample)| ExternalLoadRow {
+                            stage_id,
+                            scenario_id,
+                            bus_id: EntityId(bus_id),
+                            value_mw: sample * f64::from(bus_id),
+                        })
+                })
+            })
+            .collect();
+        SystemBuilder::new()
+            .buses((0..=3).map(deficit_bus).collect())
+            .hydros(vec![sized_hydro(1)])
+            .stages(vec![saa_stage(0, 0, 1), saa_stage(1, 1, 1)])
+            .inflow_models(vec![
+                make_inflow_model(1, 0, 30.0, vec![]),
+                make_inflow_model(1, 1, 30.0, vec![]),
+            ])
+            .load_models(load_models)
+            .correlation(identity_correlation(&[1]))
+            .external_load_scenarios(external_rows)
+            .build()
+            .unwrap()
+    }
+
+    fn load_context(
+        system: &System,
+        load_scheme: Option<SamplingScheme>,
+    ) -> super::StochasticContext {
+        build_stochastic_context(
+            system,
+            42,
+            None,
+            &[],
+            &[],
+            OpeningTreeInputs::default(),
+            ClassSchemes {
+                inflow: None,
+                load: load_scheme,
+                ncs: None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn load_models_under_external_are_the_sample_moments_the_normal_was_built_from() {
+        let system = external_load_system(vec![make_load_model(1, 0, 999.0, 0.0)]);
+
+        let ctx = load_context(&system, Some(SamplingScheme::External));
+
+        let models = [
+            make_load_model(1, 0, 20.0, 10.0),
+            make_load_model(1, 1, 50.0, 10.0),
+            make_load_model(2, 0, 40.0, 20.0),
+            make_load_model(2, 1, 100.0, 20.0),
+            make_load_model(3, 0, 60.0, 30.0),
+            make_load_model(3, 1, 150.0, 30.0),
+        ];
+        assert_eq!(ctx.load_models(), models);
+        for (position, model) in models.iter().enumerate() {
+            let (bus_idx, stage_idx) = (position / 2, position % 2);
+            assert!((ctx.normal().mean(stage_idx, bus_idx) - model.mean_mw).abs() < 1e-10);
+            assert!((ctx.normal().std(stage_idx, bus_idx) - model.std_mw).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn load_models_outside_external_are_the_declared_models() {
+        let system = external_load_system(vec![
+            make_load_model(1, 0, 999.0, 5.0),
+            make_load_model(2, 1, 111.0, 0.0),
+        ]);
+
+        for scheme in [
+            None,
+            Some(SamplingScheme::InSample),
+            Some(SamplingScheme::OutOfSample),
+            Some(SamplingScheme::Historical),
+        ] {
+            let ctx = load_context(&system, scheme);
+            assert_eq!(ctx.load_models(), system.load_models(), "{scheme:?}");
+        }
     }
 }
