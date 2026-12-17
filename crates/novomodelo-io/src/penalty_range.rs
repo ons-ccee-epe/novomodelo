@@ -1,5 +1,7 @@
 //! Single owner of the range each penalty cost must lie in.
 
+use novomodelo_core::{EntityId, EntityLabel, entity_label::EntityKind};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PenaltyRange {
     NonNegative,
@@ -32,16 +34,32 @@ impl PenaltyRange {
     }
 }
 
-/// Names the entity a refused cost belongs to; `kind` is the stem of its id column.
+#[derive(Clone, Copy)]
+pub(crate) enum OwnerKind {
+    Line,
+    Ncs,
+}
+
+impl OwnerKind {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Line => "line",
+            Self::Ncs => "ncs",
+        }
+    }
+}
+
+/// Names the line or non-controllable source a refused cost belongs to; every
+/// entity with an [`EntityKind`] is cited by [`EntityLabel`] instead.
 #[derive(Clone, Copy)]
 pub(crate) struct PenaltyOwner {
-    kind: &'static str,
-    id: i32,
+    kind: OwnerKind,
+    id: EntityId,
     stage: Option<i32>,
 }
 
 impl PenaltyOwner {
-    pub(crate) fn entity(kind: &'static str, id: i32) -> Self {
+    pub(crate) fn entity(kind: OwnerKind, id: EntityId) -> Self {
         Self {
             kind,
             id,
@@ -49,7 +67,7 @@ impl PenaltyOwner {
         }
     }
 
-    pub(crate) fn stage_row(kind: &'static str, id: i32, stage: i32) -> Self {
+    pub(crate) fn stage_row(kind: OwnerKind, id: EntityId, stage: i32) -> Self {
         Self {
             kind,
             id,
@@ -58,20 +76,36 @@ impl PenaltyOwner {
     }
 
     pub(crate) fn check(self, key: &str, value: f64) -> Result<(), String> {
+        let kind = self.kind.word();
+        let id = self.id;
         PenaltyRange::of(key)
             .check(value)
             .map_err(|body| match self.stage {
-                None => format!("{body} ({} {})", self.kind, self.id),
-                Some(stage) => format!("{body} ({} {}, stage {stage})", self.kind, self.id),
+                None => format!("{body} ({kind} {id})"),
+                Some(stage) => format!("{body} ({kind} {id}, stage {stage})"),
             })
     }
+}
+
+pub(crate) fn check_stage_row(
+    kind: EntityKind,
+    id: EntityId,
+    stage: i32,
+    key: &str,
+    value: f64,
+) -> Result<(), String> {
+    let label = EntityLabel::new(kind, None, id);
+    PenaltyRange::of(key)
+        .check(value)
+        .map_err(|body| format!("{label}, stage {stage}: {body}"))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{PenaltyOwner, PenaltyRange};
+    use super::{OwnerKind, PenaltyOwner, PenaltyRange};
     use crate::test_support::PENALTY_RANGE_ORACLE;
+    use novomodelo_core::EntityId;
 
     const BOTH: [PenaltyRange; 2] = [PenaltyRange::NonNegative, PenaltyRange::Positive];
 
@@ -140,11 +174,16 @@ mod tests {
 
     #[test]
     fn owner_appends_the_entity() {
-        let owner = PenaltyOwner::entity("hydro", 1037);
+        let line = PenaltyOwner::entity(OwnerKind::Line, EntityId(7));
         assert_eq!(
-            owner.check("fpha_violation_cost", 0.0),
-            Err("penalty value must be > 0.0, got 0 (hydro 1037)".to_string())
+            line.check("exchange_cost", 0.0),
+            Err("penalty value must be > 0.0, got 0 (line 7)".to_string())
         );
-        assert_eq!(owner.check("spillage_cost", 0.0), Ok(()));
+        let ncs_row = PenaltyOwner::stage_row(OwnerKind::Ncs, EntityId(3), 4);
+        assert_eq!(
+            ncs_row.check("curtailment_cost", -1.0),
+            Err("penalty value must be >= 0.0, got -1 (ncs 3, stage 4)".to_string())
+        );
+        assert_eq!(ncs_row.check("curtailment_cost", 0.0), Ok(()));
     }
 }

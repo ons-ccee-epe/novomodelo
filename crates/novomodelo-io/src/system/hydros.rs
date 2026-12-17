@@ -481,6 +481,62 @@ pub(crate) struct RawHydroPenaltyOverrides {
     inflow_nonnegativity_cost: Option<f64>,
 }
 
+impl RawHydroPenaltyOverrides {
+    fn costs(&self) -> [(&'static str, Option<f64>); 13] {
+        let Self {
+            spillage_cost,
+            diversion_cost,
+            turbined_cost,
+            storage_violation_below_cost,
+            filling_target_violation_cost,
+            turbined_violation_below_cost,
+            outflow_violation_below_cost,
+            outflow_violation_above_cost,
+            generation_violation_below_cost,
+            fpha_violation_cost,
+            evaporation_violation_cost,
+            water_withdrawal_violation_cost,
+            inflow_nonnegativity_cost,
+        } = self;
+        [
+            ("spillage_cost", *spillage_cost),
+            ("diversion_cost", *diversion_cost),
+            ("turbined_cost", *turbined_cost),
+            (
+                "storage_violation_below_cost",
+                *storage_violation_below_cost,
+            ),
+            (
+                "filling_target_violation_cost",
+                *filling_target_violation_cost,
+            ),
+            (
+                "turbined_violation_below_cost",
+                *turbined_violation_below_cost,
+            ),
+            (
+                "outflow_violation_below_cost",
+                *outflow_violation_below_cost,
+            ),
+            (
+                "outflow_violation_above_cost",
+                *outflow_violation_above_cost,
+            ),
+            (
+                "generation_violation_below_cost",
+                *generation_violation_below_cost,
+            ),
+            ("fpha_violation_cost", *fpha_violation_cost),
+            ("evaporation_violation_cost", *evaporation_violation_cost),
+            (
+                "water_withdrawal_violation_cost",
+                *water_withdrawal_violation_cost,
+            ),
+            ("inflow_nonnegativity_cost", *inflow_nonnegativity_cost),
+        ]
+    }
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /// Load and validate `system/hydros.json` from `path`.
@@ -760,51 +816,10 @@ fn validate_penalty_overrides(
     hydro_index: usize,
     path: &Path,
 ) -> Result<(), LoadError> {
-    let Some(&RawHydroPenaltyOverrides {
-        spillage_cost,
-        diversion_cost,
-        turbined_cost,
-        storage_violation_below_cost,
-        filling_target_violation_cost,
-        turbined_violation_below_cost,
-        outflow_violation_below_cost,
-        outflow_violation_above_cost,
-        generation_violation_below_cost,
-        fpha_violation_cost,
-        evaporation_violation_cost,
-        water_withdrawal_violation_cost,
-        inflow_nonnegativity_cost,
-    }) = penalties
-    else {
+    let Some(penalties) = penalties else {
         return Ok(());
     };
-    for (key, value) in [
-        ("spillage_cost", spillage_cost),
-        ("diversion_cost", diversion_cost),
-        ("turbined_cost", turbined_cost),
-        ("storage_violation_below_cost", storage_violation_below_cost),
-        (
-            "filling_target_violation_cost",
-            filling_target_violation_cost,
-        ),
-        (
-            "turbined_violation_below_cost",
-            turbined_violation_below_cost,
-        ),
-        ("outflow_violation_below_cost", outflow_violation_below_cost),
-        ("outflow_violation_above_cost", outflow_violation_above_cost),
-        (
-            "generation_violation_below_cost",
-            generation_violation_below_cost,
-        ),
-        ("fpha_violation_cost", fpha_violation_cost),
-        ("evaporation_violation_cost", evaporation_violation_cost),
-        (
-            "water_withdrawal_violation_cost",
-            water_withdrawal_violation_cost,
-        ),
-        ("inflow_nonnegativity_cost", inflow_nonnegativity_cost),
-    ] {
+    for (key, value) in penalties.costs() {
         if let Some(value) = value {
             PenaltyRange::of(key)
                 .check(value)

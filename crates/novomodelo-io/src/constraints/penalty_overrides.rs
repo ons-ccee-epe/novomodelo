@@ -77,12 +77,12 @@
 //! - Semantic cross-validation (e.g., penalty ordering constraints) — deferred.
 
 use arrow::array::{Array, Float64Array};
-use novomodelo_core::EntityId;
+use novomodelo_core::{EntityId, entity_label::EntityKind};
 use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
-use crate::penalty_range::PenaltyOwner;
+use crate::penalty_range::{OwnerKind, PenaltyOwner, check_stage_row};
 
 fn optional_value(col: Option<&Float64Array>, row: usize) -> Option<f64> {
     col.filter(|c| !c.is_null(row)).map(|c| c.value(row))
@@ -344,20 +344,18 @@ impl HydroPenaltyOverrideRow {
 
 fn check_row_costs(
     costs: &[(&str, Option<f64>)],
-    owner: PenaltyOwner,
+    check: impl Fn(&str, f64) -> Result<(), String>,
     file_label: &str,
     row_idx: usize,
     path: &Path,
 ) -> Result<(), LoadError> {
     for &(column, value) in costs {
         if let Some(value) = value {
-            owner
-                .check(column, value)
-                .map_err(|message| LoadError::SchemaError {
-                    path: path.to_path_buf(),
-                    field: format!("{file_label}[{row_idx}].{column}"),
-                    message,
-                })?;
+            check(column, value).map_err(|message| LoadError::SchemaError {
+                path: path.to_path_buf(),
+                field: format!("{file_label}[{row_idx}].{column}"),
+                message,
+            })?;
         }
     }
     Ok(())
@@ -421,7 +419,7 @@ pub fn parse_penalty_overrides_bus(path: &Path) -> Result<Vec<BusPenaltyOverride
 
             check_row_costs(
                 &[("excess_cost", excess_cost)],
-                PenaltyOwner::stage_row("bus", bus_id.0, stage_id),
+                |key, value| check_stage_row(EntityKind::Bus, bus_id, stage_id, key, value),
                 "penalty_overrides_bus",
                 row_idx,
                 path,
@@ -499,9 +497,10 @@ pub fn parse_penalty_overrides_line(path: &Path) -> Result<Vec<LinePenaltyOverri
 
             let exchange_cost = optional_value(exchange_cost_col, i);
 
+            let owner = PenaltyOwner::stage_row(OwnerKind::Line, line_id, stage_id);
             check_row_costs(
                 &[("exchange_cost", exchange_cost)],
-                PenaltyOwner::stage_row("line", line_id.0, stage_id),
+                |key, value| owner.check(key, value),
                 "penalty_overrides_line",
                 row_idx,
                 path,
@@ -677,7 +676,7 @@ pub fn parse_penalty_overrides_hydro(
             };
             check_row_costs(
                 &row.costs(),
-                PenaltyOwner::stage_row("hydro", row.hydro_id.0, row.stage_id),
+                |key, value| check_stage_row(EntityKind::Hydro, hydro_id, stage_id, key, value),
                 "penalty_overrides_hydro",
                 row_idx,
                 path,
@@ -750,9 +749,10 @@ pub fn parse_penalty_overrides_ncs(path: &Path) -> Result<Vec<NcsPenaltyOverride
 
             let curtailment_cost = optional_value(curtailment_cost_col, i);
 
+            let owner = PenaltyOwner::stage_row(OwnerKind::Ncs, source_id, stage_id);
             check_row_costs(
                 &[("curtailment_cost", curtailment_cost)],
-                PenaltyOwner::stage_row("ncs", source_id.0, stage_id),
+                |key, value| owner.check(key, value),
                 "penalty_overrides_ncs",
                 row_idx,
                 path,
@@ -873,50 +873,6 @@ mod tests {
         }
     }
 
-    /// Negative penalty value -> SchemaError with "must be > 0.0".
-    #[test]
-    fn test_bus_negative_excess_cost() {
-        let batch = make_bus_batch(&[1], &[0], vec![Some(-5.0)]);
-        let tmp = write_parquet(&batch);
-        let err = parse_penalty_overrides_bus(tmp.path()).unwrap_err();
-
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("excess_cost"),
-                    "field should contain 'excess_cost', got: {field}"
-                );
-                assert!(
-                    message.contains("must be > 0.0"),
-                    "message should contain 'must be > 0.0', got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
-
-    /// NaN penalty value -> SchemaError mentioning "finite".
-    #[test]
-    fn test_bus_nan_excess_cost() {
-        let batch = make_bus_batch(&[1], &[0], vec![Some(f64::NAN)]);
-        let tmp = write_parquet(&batch);
-        let err = parse_penalty_overrides_bus(tmp.path()).unwrap_err();
-
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("excess_cost"),
-                    "field should contain 'excess_cost', got: {field}"
-                );
-                assert!(
-                    message.contains("finite"),
-                    "message should contain 'finite', got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
-
     /// Empty file (0 rows) -> Ok(Vec::new()).
     #[test]
     fn test_bus_empty_parquet() {
@@ -999,28 +955,6 @@ mod tests {
                 assert!(
                     field.contains("line_id"),
                     "field should contain 'line_id', got: {field}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
-
-    /// Negative penalty in exchange_cost -> SchemaError with "must be > 0.0".
-    #[test]
-    fn test_line_negative_exchange_cost() {
-        let batch = make_line_batch(&[1], &[0], vec![Some(-5.0)]);
-        let tmp = write_parquet(&batch);
-        let err = parse_penalty_overrides_line(tmp.path()).unwrap_err();
-
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("exchange_cost"),
-                    "field should contain 'exchange_cost', got: {field}"
-                );
-                assert!(
-                    message.contains("must be > 0.0"),
-                    "message should contain 'must be > 0.0', got: {message}"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -1624,36 +1558,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_ncs_negative_curtailment_cost() {
-        let batch = make_ncs_batch(&[1], &[0], vec![Some(-1.0)]);
-        let tmp = write_parquet(&batch);
-        let err = parse_penalty_overrides_ncs(tmp.path()).unwrap_err();
-
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("curtailment_cost"),
-                    "field should contain 'curtailment_cost', got: {field}"
-                );
-                assert!(
-                    message.contains("must be >= 0.0"),
-                    "message should contain 'must be >= 0.0', got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_ncs_zero_curtailment_cost_accepted() {
-        let batch = make_ncs_batch(&[1], &[0], vec![Some(0.0)]);
-        let tmp = write_parquet(&batch);
-        let rows = parse_penalty_overrides_ncs(tmp.path()).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].curtailment_cost, Some(0.0));
-    }
-
     fn make_hydro_column_batch(
         hydro_id: i32,
         stage_id: i32,
@@ -1728,21 +1632,6 @@ mod tests {
     }
 
     #[test]
-    fn test_hydro_infinite_penalty_rejected() {
-        for value in [f64::INFINITY, f64::NEG_INFINITY] {
-            let tmp = write_parquet(&make_single_hydro_column_batch("spillage_cost", value));
-            let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
-            match &err {
-                LoadError::SchemaError { message, .. } => assert!(
-                    message.starts_with("penalty value must be finite, got"),
-                    "{value}: got {message}"
-                ),
-                other => panic!("expected SchemaError, got: {other:?}"),
-            }
-        }
-    }
-
-    #[test]
     fn test_override_refusal_names_entity_and_stage() {
         let tmp = write_parquet(&make_hydro_column_batch(5, 4, "fpha_violation_cost", 0.0));
         match parse_penalty_overrides_hydro(tmp.path()).unwrap_err() {
@@ -1750,7 +1639,7 @@ mod tests {
                 assert_eq!(field, "penalty_overrides_hydro[0].fpha_violation_cost");
                 assert_eq!(
                     message,
-                    "penalty value must be > 0.0, got 0 (hydro 5, stage 4)"
+                    "Hydro (id=5), stage 4: penalty value must be > 0.0, got 0"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -1762,7 +1651,7 @@ mod tests {
                 assert_eq!(field, "penalty_overrides_bus[0].excess_cost");
                 assert_eq!(
                     message,
-                    "penalty value must be finite, got NaN (bus 2, stage 4)"
+                    "Bus (id=2), stage 4: penalty value must be finite, got NaN"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),

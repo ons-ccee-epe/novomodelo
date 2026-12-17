@@ -57,7 +57,7 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::LoadError;
-use crate::penalty_range::PenaltyOwner;
+use crate::penalty_range::{OwnerKind, PenaltyOwner};
 
 /// Root object of `lines.json`.
 #[derive(Deserialize)]
@@ -232,7 +232,7 @@ fn validate_exchange_cost(
     let Some(value) = exchange_cost else {
         return Ok(());
     };
-    PenaltyOwner::entity("line", line_id)
+    PenaltyOwner::entity(OwnerKind::Line, EntityId(line_id))
         .check("exchange_cost", value)
         .map_err(|message| LoadError::SchemaError {
             path: path.to_path_buf(),

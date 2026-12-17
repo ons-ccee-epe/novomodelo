@@ -357,91 +357,13 @@ mod tests {
     use super::*;
     use crate::test_support::{PENALTY_RANGE_ORACLE, VALID_PENALTIES_JSON, write_json};
 
-    const VALID_JSON: &str = r#"{
-      "$schema": "https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/penalties.schema.json",
-      "bus": {
-        "deficit_segments": [
-          { "depth_mw": 500.0, "cost": 1000.0 },
-          { "depth_mw": null, "cost": 5000.0 }
-        ],
-        "excess_cost": 100.0
-      },
-      "line": {
-        "exchange_cost": 2.0
-      },
-      "hydro": {
-        "spillage_cost": 0.01,
-        "turbined_cost": 0.05,
-        "diversion_cost": 0.1,
-        "storage_violation_below_cost": 10000.0,
-        "filling_target_violation_cost": 50000.0,
-        "turbined_violation_below_cost": 500.0,
-        "outflow_violation_below_cost": 500.0,
-        "outflow_violation_above_cost": 500.0,
-        "generation_violation_below_cost": 1000.0,
-        "fpha_violation_cost": 60000.0,
-        "evaporation_violation_cost": 5000.0,
-        "water_withdrawal_violation_cost": 1000.0
-      },
-      "non_controllable_source": {
-        "curtailment_cost": 0.005
-      }
-    }"#;
-
     // ── parse valid penalties — all fields match ───────────────────────────────
-
-    /// Given a valid `penalties.json` with 2 deficit segments and all penalty
-    /// fields, `parse_penalties` returns `Ok(defaults)` with correct field mapping.
-    #[test]
-    fn test_parse_valid_penalties() {
-        let f = write_json(VALID_JSON);
-        let defaults = parse_penalties(f.path()).unwrap();
-
-        // Bus
-        assert_eq!(defaults.bus_deficit_segments.len(), 2);
-        assert_eq!(defaults.bus_deficit_segments[0].depth_mw, Some(500.0));
-        assert!(
-            (defaults.bus_deficit_segments[0].cost_per_mwh - 1000.0).abs() < f64::EPSILON,
-            "expected 1000.0, got {}",
-            defaults.bus_deficit_segments[0].cost_per_mwh
-        );
-        assert!(defaults.bus_deficit_segments[1].depth_mw.is_none());
-        assert!(
-            (defaults.bus_deficit_segments[1].cost_per_mwh - 5000.0).abs() < f64::EPSILON,
-            "expected 5000.0, got {}",
-            defaults.bus_deficit_segments[1].cost_per_mwh
-        );
-        assert!((defaults.bus_excess_cost - 100.0).abs() < f64::EPSILON);
-
-        // Line
-        assert!((defaults.line_exchange_cost - 2.0).abs() < f64::EPSILON);
-
-        // Hydro
-        assert!((defaults.hydro.spillage_cost - 0.01).abs() < f64::EPSILON);
-        assert!((defaults.hydro.turbined_cost - 0.05).abs() < f64::EPSILON);
-        assert!((defaults.hydro.diversion_cost - 0.1).abs() < f64::EPSILON);
-        assert!((defaults.hydro.storage_violation_below_cost - 10_000.0).abs() < f64::EPSILON);
-        assert!((defaults.hydro.filling_target_violation_cost - 50_000.0).abs() < f64::EPSILON);
-        assert!((defaults.hydro.turbined_violation_below_cost - 500.0).abs() < f64::EPSILON);
-        assert!((defaults.hydro.outflow_violation_below_cost - 500.0).abs() < f64::EPSILON);
-        assert!((defaults.hydro.outflow_violation_above_cost - 500.0).abs() < f64::EPSILON);
-        assert!((defaults.hydro.generation_violation_below_cost - 1000.0).abs() < f64::EPSILON);
-        assert_eq!(
-            defaults.hydro.fpha_violation_cost.to_bits(),
-            60_000.0_f64.to_bits()
-        );
-        assert!((defaults.hydro.evaporation_violation_cost - 5000.0).abs() < f64::EPSILON);
-        assert!((defaults.hydro.water_withdrawal_violation_cost - 1000.0).abs() < f64::EPSILON);
-
-        // Non-controllable source
-        assert!((defaults.ncs_curtailment_cost - 0.005).abs() < f64::EPSILON);
-    }
 
     /// Given a valid `penalties.json`, when parsed and compared with a manually
     /// constructed `GlobalPenaltyDefaults`, all 15+ fields match.
     #[test]
     fn test_parse_penalties_matches_manual_construction() {
-        let f = write_json(VALID_JSON);
+        let f = write_json(VALID_PENALTIES_JSON);
         let defaults = parse_penalties(f.path()).unwrap();
 
         let expected = GlobalPenaltyDefaults {
@@ -483,48 +405,6 @@ mod tests {
     }
 
     // ── negative penalty values → SchemaError ─────────────────────────────────
-
-    /// Given a `penalties.json` with a negative penalty value, `parse_penalties`
-    /// returns `Err(LoadError::SchemaError)` with the offending field name.
-    #[test]
-    fn test_parse_penalties_negative_value() {
-        let json = r#"{
-          "bus": {
-            "deficit_segments": [{ "depth_mw": null, "cost": 1000.0 }],
-            "excess_cost": -1.0
-          },
-          "line": { "exchange_cost": 2.0 },
-          "hydro": {
-            "spillage_cost": 0.01, "turbined_cost": 0.05,
-            "diversion_cost": 0.1, "storage_violation_below_cost": 10000.0,
-            "filling_target_violation_cost": 50000.0,
-            "turbined_violation_below_cost": 500.0,
-            "outflow_violation_below_cost": 500.0,
-            "outflow_violation_above_cost": 500.0,
-            "generation_violation_below_cost": 1000.0,
-            "fpha_violation_cost": 20000.0,
-            "evaporation_violation_cost": 5000.0,
-            "water_withdrawal_violation_cost": 1000.0
-          },
-          "non_controllable_source": { "curtailment_cost": 0.005 }
-        }"#;
-
-        let f = write_json(json);
-        let err = parse_penalties(f.path()).unwrap_err();
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("excess_cost"),
-                    "field should name excess_cost, got: {field}"
-                );
-                assert!(
-                    message.contains("-1"),
-                    "message should contain the offending value, got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
 
     /// Negative cost in a deficit segment — `SchemaError` mentioning the segment field.
     #[test]
@@ -618,7 +498,7 @@ mod tests {
     /// `parse_penalties` returns `Ok`.
     #[test]
     fn test_parse_penalties_uncapped_last_segment() {
-        let f = write_json(VALID_JSON);
+        let f = write_json(VALID_PENALTIES_JSON);
         let result = parse_penalties(f.path());
         assert!(
             result.is_ok(),
@@ -699,8 +579,11 @@ mod tests {
 
     #[test]
     fn test_missing_fpha_violation_cost_is_refused() {
-        let json = VALID_JSON.replace("\"fpha_violation_cost\": 60000.0,\n", "");
-        assert_ne!(json, VALID_JSON, "the fixture must carry the key to remove");
+        let json = VALID_PENALTIES_JSON.replace("\"fpha_violation_cost\": 60000.0,\n", "");
+        assert_ne!(
+            json, VALID_PENALTIES_JSON,
+            "the fixture must carry the key to remove"
+        );
 
         let f = write_json(&json);
         let err = parse_penalties(f.path()).unwrap_err();
@@ -712,33 +595,6 @@ mod tests {
             err.to_string().contains("fpha_violation_cost"),
             "error should name fpha_violation_cost, got: {err}"
         );
-    }
-
-    #[test]
-    fn test_fpha_violation_cost_must_be_positive() {
-        for value in ["0.0", "-1.0"] {
-            let json = VALID_JSON.replace(
-                "\"fpha_violation_cost\": 60000.0,",
-                &format!("\"fpha_violation_cost\": {value},"),
-            );
-            assert_ne!(
-                json, VALID_JSON,
-                "the fixture must carry the key to replace"
-            );
-
-            let f = write_json(&json);
-            let err = parse_penalties(f.path()).unwrap_err();
-            match &err {
-                LoadError::SchemaError { field, message, .. } => {
-                    assert_eq!(field, "hydro.fpha_violation_cost", "value {value}");
-                    assert!(
-                        message.contains("must be > 0.0"),
-                        "value {value}: message should state the > 0.0 bound, got: {message}"
-                    );
-                }
-                other => panic!("value {value}: expected SchemaError, got: {other:?}"),
-            }
-        }
     }
 
     // ── file not found → IoError ─────────────────────────────────────────────
@@ -1015,16 +871,6 @@ mod tests {
 
             load(1e-6).unwrap_or_else(|e| panic!("{key} = 1e-6 should load, got: {e:?}"));
         }
-    }
-
-    #[test]
-    fn test_parse_penalties_absent_optional_costs_load() {
-        let f = write_json(VALID_PENALTIES_JSON);
-        let defaults = parse_penalties(f.path()).unwrap();
-        assert_eq!(
-            defaults.hydro.inflow_nonnegativity_cost.to_bits(),
-            1000.0_f64.to_bits()
-        );
     }
 
     // ── unknown fields → ParseError ──────────────────────────────────────────

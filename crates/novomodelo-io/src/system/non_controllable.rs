@@ -54,7 +54,7 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::LoadError;
-use crate::penalty_range::PenaltyOwner;
+use crate::penalty_range::{OwnerKind, PenaltyOwner};
 
 /// Default for [`RawNcs::allow_curtailment`] when omitted: sources are
 /// curtailable unless the operator opts out.
@@ -208,7 +208,7 @@ fn validate_ncs_curtailment_cost(
     let Some(value) = curtailment_cost else {
         return Ok(());
     };
-    PenaltyOwner::entity("ncs", ncs_id)
+    PenaltyOwner::entity(OwnerKind::Ncs, EntityId(ncs_id))
         .check("curtailment_cost", value)
         .map_err(|message| LoadError::SchemaError {
             path: path.to_path_buf(),
