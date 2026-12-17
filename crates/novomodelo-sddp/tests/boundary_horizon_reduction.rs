@@ -36,10 +36,11 @@ use novomodelo_core::{
     SystemBuilder, WaterBucketStages,
 };
 use novomodelo_io::config::{
-    BoundaryPolicy, Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-    InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, ParallelismConfig,
-    PolicyConfig, RowSelectionConfig, SimulationConfig, StoppingMode, StoppingRuleConfig,
-    TrainingConfig, TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
+    BoundaryPolicy, BoundaryRowSet, Config, EstimationConfig, ExportsConfig,
+    InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig,
+    ParallelismConfig, PolicyConfig, RowSelectionConfig, SimulationConfig, StoppingMode,
+    StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+    UpperBoundEvaluationConfig,
 };
 use novomodelo_io::{SEASON_CYCLE_CODE_MONTHLY, encode_slot_date, read_policy_checkpoint};
 use novomodelo_sddp::policy::orchestration::{
@@ -356,6 +357,7 @@ fn truncated_config() -> Config {
     config.policy.boundary = Some(BoundaryPolicy {
         path: "unused-boundary-checkpoint".to_string(),
         strict: false,
+        cut_set: BoundaryRowSet::Active,
     });
     config
 }

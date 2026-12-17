@@ -149,7 +149,7 @@ pub(crate) fn fit_fpha_planes(
     entry_level_bits: u64,
     collect_deviation_points: bool,
 ) -> Result<FphaFitResult, FphaFittingError> {
-    let forebay = ForebayTable::new(forebay_rows, &hydro.name)?;
+    let forebay = ForebayTable::new(forebay_rows, hydro.label())?;
     let (bounds, forebay) = resolve_fitting_bounds(config, hydro, forebay)?;
 
     let pf = ProductionFunction::new(
@@ -170,7 +170,7 @@ pub(crate) fn fit_fpha_planes(
     // is a degenerate (collinear/coplanar) cloud.
     let hull_planes = fit_hull_planes(&pf, &bounds).map_err(|_err| {
         FphaFittingError::DegenerateProductionCloud {
-            hydro_name: hydro.name.clone(),
+            hydro: hydro.label().to_string(),
         }
     })?;
 
@@ -191,14 +191,14 @@ pub(crate) fn fit_fpha_planes(
     );
     fit_gamma_s_for_planes(&mut scaled, &pf, &bounds, s_max);
 
-    validate_fitted_planes(&scaled, alpha, &hydro.name)?;
+    validate_fitted_planes(&scaled, alpha, hydro.label())?;
 
     // The post-merge re-validate cannot fail (the mean of two sign-valid planes
     // is sign-valid) but makes the contract explicit.
     let reduced = match reduction {
         Some(cfg) => {
             let merged = reduce_planes(&scaled, cfg, &pf, &bounds, hydro_id, entry_level_bits);
-            validate_fitted_planes(&merged, alpha, &hydro.name)?;
+            validate_fitted_planes(&merged, alpha, hydro.label())?;
             merged
         }
         None => scaled,

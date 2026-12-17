@@ -8183,7 +8183,7 @@ fn computed_fpha_planes_round_trip_without_a_zero_turbining_warning() {
     const ZERO_TURBINING_PREFIX: &str = "FPHA plane below zero at zero turbining:";
     /// derived: after the shift every plane is <= -10 MW at q = s = 0 for storage in
     /// [0, 200], so all 22 pairs fall below 0 at the window's v_min.
-    const SHIFTED_PAIRS: &str = "Hydro 0 -- 22 (stage, plane) pair(s) at stages 0-1";
+    const SHIFTED_PAIRS: &str = "Hydro \"H0\" (id=0) -- 22 (stage, plane) pair(s) at stages 0-1";
     const SHIFTED_STORAGE: &str = "storage 50 hm³)";
 
     let d07_dir = Path::new("../../examples/deterministic/d07-fpha-computed");
@@ -11847,6 +11847,7 @@ mod enumerated_external {
             budget: None,
             export_states: false,
             checkpoint_schedule: None,
+            forward_pass_iterations: None,
             scalar_parameters: Vec::new(),
             generic_scenario: novomodelo_io::constraints::ScenarioLayer::default(),
             training_solver_backward: None,
@@ -12668,7 +12669,7 @@ mod water_terminal_fcf_valuation {
 
     use chrono::NaiveDate;
     use novomodelo_core::EntityId;
-    use novomodelo_io::BoundaryPolicy;
+    use novomodelo_io::{BoundaryPolicy, BoundaryRowSet};
     use novomodelo_sddp::setup::StageIdx;
     use novomodelo_sddp::test_support::{ProbeCuts, prep_for_counterfactual_probe};
     use novomodelo_sddp::workspace::SolverWorkspace;
@@ -12702,6 +12703,7 @@ mod water_terminal_fcf_valuation {
         BoundaryPolicy {
             path: "unused".to_string(),
             strict: false,
+            cut_set: BoundaryRowSet::Active,
         }
     }
 

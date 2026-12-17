@@ -7,6 +7,8 @@
 use std::io::Error;
 use std::path::{Path, PathBuf};
 
+use novomodelo_core::EntityLabel;
+
 /// Errors that can occur during case loading.
 ///
 /// Variants are ordered by the pipeline phase in which they typically occur:
@@ -102,6 +104,24 @@ impl LoadError {
         Self::ParseError {
             path: path.as_ref().to_path_buf(),
             message: message.into(),
+        }
+    }
+
+    /// Prefixes a [`LoadError::SchemaError`] message with the entity it is about;
+    /// other variants pass through.
+    #[must_use]
+    pub fn citing(self, label: EntityLabel<'_>) -> Self {
+        match self {
+            Self::SchemaError {
+                path,
+                field,
+                message,
+            } => Self::SchemaError {
+                path,
+                field,
+                message: format!("{label}: {message}"),
+            },
+            other => other,
         }
     }
 

@@ -152,7 +152,9 @@ pub(crate) fn fit_gamma_s_for_planes(
     clippy::doc_markdown
 )]
 mod tests {
-    use novomodelo_core::{EfficiencyModel, EntityId, HydraulicLossesModel, TailraceModel};
+    use novomodelo_core::{
+        EfficiencyModel, EntityId, EntityLabel, HydraulicLossesModel, TailraceModel,
+    };
     use novomodelo_io::extensions::HydroGeometryRow;
     use novomodelo_io::validation::semantic::envelope_tolerance;
 
@@ -201,7 +203,8 @@ mod tests {
             row(20_000.0, 404.0),
             row(30_000.0, 408.0),
         ];
-        let forebay = ForebayTable::new(&rows, "SpillSensitive").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("SpillSensitive", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![5.0, slope_m_per_m3s],
         };
@@ -225,7 +228,8 @@ mod tests {
             row(20_000.0, 404.0),
             row(30_000.0, 408.0),
         ];
-        let forebay = ForebayTable::new(&rows, "Curved").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("Curved", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![5.0, 0.002, -1e-7],
         };
@@ -258,7 +262,8 @@ mod tests {
     /// `generation` is flat in `lateral_flow` and the secant slope is exactly 0.
     fn flat_tailrace_pf() -> ProductionFunction {
         let rows = vec![row(0.0, 400.0), row(30_000.0, 420.0)];
-        let forebay = ForebayTable::new(&rows, "Flat").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("Flat", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![10.0],
         };
@@ -504,7 +509,8 @@ mod tests {
     #[test]
     fn degenerate_s_max_zero_is_neutral() {
         let rows = vec![row(0.0, 400.0), row(30_000.0, 420.0)];
-        let forebay = ForebayTable::new(&rows, "ZeroTurb").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("ZeroTurb", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![5.0, 0.001],
         };

@@ -38,6 +38,7 @@ use std::sync::mpsc::Sender;
 
 use novomodelo_core::TrainingEvent;
 use novomodelo_io::config::{CheckpointSchedule, RowSelectionConfig};
+use novomodelo_io::output::ExportedIterations;
 
 use crate::cut_selection::CutSelectionStrategy;
 use crate::policy::orchestration::PeriodicCheckpoint;
@@ -263,6 +264,8 @@ pub(crate) struct EventParams {
     pub(crate) export_states: bool,
     /// `policy.checkpointing`'s resolved schedule; `None` when off.
     pub(crate) checkpoint_schedule: Option<CheckpointSchedule>,
+    /// `exports.forward_passes`'s resolved schedule; `None` when the export is off.
+    pub(crate) forward_pass_iterations: Option<ExportedIterations>,
 }
 
 /// Parameters controlling the SDDP training loop.

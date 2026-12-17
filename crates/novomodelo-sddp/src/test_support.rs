@@ -60,9 +60,13 @@ use crate::StudySetup;
 use crate::bucket_topology::{TransitBucketTopology, build_transit_bucket_topology};
 use crate::context::{StageContext, TrainingContext};
 use crate::cut::chain_rule::ChainRuleScratch;
+use crate::cut::duals_extraction::{
+    ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
+};
 use crate::cut::pool::CutPool;
 use crate::cut::row::fill_cut_rows;
 use crate::error::SddpError;
+use crate::forward::ForwardRecorder;
 use crate::horizon_mode::HorizonMode;
 use crate::hydro_models::{
     EvaporationModel, EvaporationModelSet, FphaPlane, PrepareHydroModelsResult, ProductionModelSet,
@@ -87,6 +91,7 @@ use crate::policy::policy_load::{
 use crate::policy::resolved_generic_coefficients::NO_GENERIC_ROWS;
 use crate::policy_export::build_stage_entity_manifest;
 use crate::risk_measure::BackwardOutcome;
+use crate::setup::ForwardCapture;
 use crate::setup::node_graph::{
     NodeGraph, NodePos, OpeningSource, StageIdx, build_node_graph, enumerated_node_visit_counts,
     enumerated_scenario_count,
@@ -97,17 +102,17 @@ use crate::setup::{ResolvedStateLayout, resolve_state_layout};
 use crate::solve::StageOpeningSolver;
 use crate::solve::solver_phase::SolverProfiles;
 use crate::solve::stage_solve::assemble_outgoing_state;
+use crate::solve::stage_solve_prep::{
+    PartialSumSource, SingleSolvePrepParams, StageSolvePrep, StateSource,
+};
 #[cfg(test)]
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 use crate::time_value::{PostStudyResolved, TimeValue};
 use crate::training::backward::{
-    ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, by_node_block_count,
-    extract_opening_cut, fill_external_opening_noise, resolve_block_size,
+    by_node_block_count, fill_external_opening_noise, resolve_block_size,
 };
+use crate::training::forward::ForwardResult;
 use crate::training::session::TrainingSession;
-use crate::training::stage_solve_prep::{
-    PartialSumSource, SingleSolvePrepParams, StageSolvePrep, StateSource,
-};
 use crate::trajectory::TrajectoryRecord;
 use crate::workspace::{ScratchBuffers, SolverWorkspace, WorkspaceSizing};
 use novomodelo_core::scenario::{ExternalLoadRow, ExternalScenarioRow};
@@ -122,6 +127,7 @@ pub mod constraint_row_facts;
 pub mod decks;
 pub mod expander;
 pub mod solve_sites;
+pub mod stage_node_probe;
 pub mod table_resolution;
 pub mod template_structure;
 pub mod unmigrated_inputs;
@@ -2148,6 +2154,18 @@ pub fn opening_cut_for_probe<S: SolverInterface + Send>(
     Ok(())
 }
 
+/// What the forward upper-bound estimator was handed, as `sync_forward` read it; a vector is empty
+/// when the estimator in use takes no such input.
+#[derive(Debug)]
+pub struct ForwardObservation {
+    /// This rank's per-pass trajectory costs.
+    pub scenario_costs: Vec<f64>,
+    /// The path weights of an enumerated traversal under the risk-neutral bound.
+    pub path_weights: Vec<f64>,
+    /// The per-path per-stage costs of the nested-risk bound, path-major.
+    pub stage_costs: Vec<f64>,
+}
+
 /// A training session whose iteration phases run one at a time, so a test can arm a counter around the backward phase alone.
 pub struct BackwardPhaseProbe<'a, C: Communicator> {
     session: TrainingSession<'a, ActiveSolver, C>,
@@ -2172,6 +2190,34 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
         self.session.run_forward_phase(iteration).map(|_| ())
     }
 
+    /// Runs the forward pass and its synchronisation, returning what the upper-bound estimator was
+    /// handed.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the pass's [`SddpError`].
+    pub fn run_forward_phase_observed(
+        &mut self,
+        iteration: u64,
+    ) -> Result<ForwardObservation, SddpError> {
+        let (forward_result, _, _) = self.session.run_forward_phase(iteration)?;
+        let (path_weights, stage_costs) = self.session.upper_bound_inputs();
+        Ok(ForwardObservation {
+            scenario_costs: forward_result.scenario_costs,
+            path_weights: path_weights.to_vec(),
+            stage_costs: stage_costs.to_vec(),
+        })
+    }
+
+    /// Runs the rank-local forward pass alone, without synchronisation.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the pass's [`SddpError`].
+    pub fn run_forward_pass_only(&mut self, iteration: u64) -> Result<ForwardResult, SddpError> {
+        self.session.run_forward_pass_local(iteration)
+    }
+
     /// Runs the backward pass and its cut synchronisation.
     ///
     /// # Errors
@@ -2179,6 +2225,17 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
     /// Propagates the pass's [`SddpError`].
     pub fn run_backward_phase(&mut self, iteration: u64) -> Result<(), SddpError> {
         self.session.run_backward_phase(iteration).map(|_| ())
+    }
+
+    /// Runs the cut management, template refreeze and pool growth that close an iteration after its
+    /// backward phase, so the next forward phase reads the cuts it added.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the growth's [`SddpError`].
+    pub fn finish_iteration(&mut self, iteration: u64) -> Result<(), SddpError> {
+        self.session.run_cut_management(iteration);
+        self.session.prepare_next_iteration()
     }
 
     /// Frozen pins so far that found no slab and recomputed their brackets.
@@ -2192,6 +2249,11 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
     pub fn frozen_rows_past_root(&self) -> usize {
         self.session.frozen_rows_past_root()
     }
+}
+
+/// Makes `setup`'s trainings record the sampled forward passes `recorder` lists.
+pub fn attach_forward_recorder(setup: &mut StudySetup, recorder: ForwardRecorder) {
+    setup.forward_capture = Some(ForwardCapture::Recorder(recorder));
 }
 
 /// Runs `f` on a [`BackwardPhaseProbe`] over a fresh training session of `setup` on one rank, with
@@ -2618,22 +2680,36 @@ fn reverse_declaration_order_if(
 /// Root (stage 0, pinning `root_scenario_id`) fanning into `k` leaves (stage 1, leaf `i`
 /// pinning column `i - 1`) under non-uniform weights `i / Σj`.
 #[expect(
-    clippy::cast_precision_loss,
     clippy::cast_possible_wrap,
     clippy::cast_possible_truncation,
-    reason = "k and its derived scenario/node ids are small fixture counts, far below i32::MAX and below f64's exact-integer range"
+    reason = "k and its derived scenario/node ids are small fixture counts, far below i32::MAX"
 )]
 fn external_fan_policy_graph(k: usize, root_scenario_id: i32, reversed: bool) -> HorizonGraph {
     let mut nodes = Vec::with_capacity(1 + k);
     let mut transitions = Vec::with_capacity(k);
     nodes.push(policy_node(0, 0, Some(root_scenario_id)));
-    let total: f64 = (1..=k).map(|i| i as f64).sum();
     for i in 1..=k {
         nodes.push(policy_node(i as i32, 1, Some((i - 1) as i32)));
-        transitions.push(policy_transition(0, i as i32, (i as f64) / total));
+        transitions.push(policy_transition(
+            0,
+            i as i32,
+            external_fan_leaf_weight(i - 1, k),
+        ));
     }
     reverse_declaration_order_if(reversed, &mut nodes, &mut transitions);
     finite_horizon_graph(nodes, transitions)
+}
+
+/// Transition weight of leaf `leaf` (0-based, in path order) of a `k`-leaf external fan:
+/// `(leaf + 1) / Σj`.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "k is a small fixture count, below f64's exact-integer range"
+)]
+pub fn external_fan_leaf_weight(leaf: usize, k: usize) -> f64 {
+    let total: f64 = (1..=k).map(|i| i as f64).sum();
+    ((leaf + 1) as f64) / total
 }
 
 fn policy_node(id: i32, stage_id: i32, scenario_id: Option<i32>) -> PolicyNode {
@@ -4436,7 +4512,7 @@ const WATER_BINDING_STORAGE: StorageSpec = StorageSpec {
 /// Per-child External inflow realizations (m³/s) for the water-binding fan: a
 /// low/mid/high spread whose low leaf (column 0) cannot cover the load, so the
 /// child-0 collapse — pricing every leaf against column 0 — overstates future cost.
-const WATER_BINDING_INFLOWS: [f64; 3] = [10.0, 60.0, 110.0];
+pub const WATER_BINDING_INFLOWS: [f64; 3] = [10.0, 60.0, 110.0];
 
 /// [`external_fan_config_enumerated`] declaring only inflow external: the load is a
 /// deterministic (`std = 0`) in-sample class the oracle reproduces at its mean, so
@@ -4583,8 +4659,9 @@ fn inject_water_binding_production(
 /// uniform `0.5`/`0.5` split (mirrors [`k_fan_policy_graph`]'s `i / Σj` rule): a
 /// uniform split makes every canonical-order reduction sum identical terms,
 /// defeating the weighted-aggregation gates' power.
-const BRANCHING_TREE_LEFT_WEIGHT: f64 = 0.35;
-const BRANCHING_TREE_RIGHT_WEIGHT: f64 = 0.65;
+pub const BRANCHING_TREE_LEFT_WEIGHT: f64 = 0.35;
+/// The right-branch weight; see [`BRANCHING_TREE_LEFT_WEIGHT`].
+pub const BRANCHING_TREE_RIGHT_WEIGHT: f64 = 0.65;
 
 /// Declared graph for the non-uniform branching fixture: a genuine 3-stage BINARY
 /// TREE branching at TWO node-graph levels (root → 2 fan nodes, each fan node → 2

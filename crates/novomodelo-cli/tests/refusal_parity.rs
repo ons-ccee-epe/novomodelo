@@ -176,7 +176,7 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "lists segment_index [0] but bus 0 has 2 deficit segment(s)",
+        fragment: "lists segment_index [0] but the bus has 2 deficit segment(s)",
     },
     ParityRow {
         name: "policy_path_empty",
@@ -1305,13 +1305,13 @@ fn parity_check_holds_for_each_outcome_shape() {
         (
             1,
             "Validation: 1 errors, 0 warnings in /case\n\
-             error: [InvalidValue] system/hydros.json (Hydro 0): Hydro 0: travel_time_hours must be finite and >= 0.0, got -1\n",
+             error: [InvalidValue] system/hydros.json: Hydro \"UHE1\" (id=0): travel_time_hours must be finite and >= 0.0, got -1\n",
         ),
         (
             1,
             &format!(
                 "Loading case: /case\n\
-                 error: constraint violation: [InvalidValue] system/hydros.json (Hydro 0): Hydro 0: travel_time_hours must be finite and >= 0.0, got -1\n{HINT}"
+                 error: constraint violation: [InvalidValue] system/hydros.json: Hydro \"UHE1\" (id=0): travel_time_hours must be finite and >= 0.0, got -1\n{HINT}"
             ),
         ),
     );
@@ -1357,12 +1357,12 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
         BRACKETED_FRAGMENT,
         (
             1,
-            "error: [InvalidValue] system/hydros.json (Hydro 0): Hydro 0: travel_time_hours must be finite\n",
+            "error: [InvalidValue] system/hydros.json: Hydro \"UHE1\" (id=0): travel_time_hours must be finite\n",
         ),
         (
             1,
             &format!(
-                "error: constraint violation: Hydro 0: travel_time_hours must be finite\n{HINT}"
+                "error: constraint violation: Hydro \"UHE1\" (id=0): travel_time_hours must be finite\n{HINT}"
             ),
         ),
     );

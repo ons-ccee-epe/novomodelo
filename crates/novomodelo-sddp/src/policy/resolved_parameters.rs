@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use novomodelo_core::{
-    ComputedParameter, EntityId, Hydro, ParameterKind, ScalarExpr, ScalarParameter, StageId,
+    ComputedParameter, EntityId, EntityLabel, Hydro, ParameterKind, ScalarExpr, ScalarParameter,
+    StageId,
 };
 use thiserror::Error;
 
@@ -53,7 +54,7 @@ pub enum ResolvedParametersError {
     },
 
     /// A `Computed` parameter references a hydro plant that is not in `hydros`.
-    #[error("parameter '{name}': computed variant references unknown hydro_id={hydro_id:?}")]
+    #[error("parameter '{name}': computed variant references unknown hydro_id={hydro_id}")]
     UnknownHydro {
         /// Parameter name from the source record.
         name: String,
@@ -64,13 +65,16 @@ pub enum ResolvedParametersError {
     /// A `SpecificProductivity` variant could not be resolved because neither
     /// the override table nor the hydro entity record has a value.
     #[error(
-        "parameter '{name}': no specific productivity (`ρ_esp`) available for hydro_id={hydro_id:?}"
+        "parameter '{name}': no specific productivity (`ρ_esp`) available for {}",
+        EntityLabel::hydro(.hydro_name, *.hydro_id)
     )]
     MissingSpecificProductivity {
         /// Parameter name from the source record.
         name: String,
         /// The hydro entity ID whose `ρ_esp` could not be found.
         hydro_id: EntityId,
+        /// Name of that hydro.
+        hydro_name: String,
     },
 
     /// A `PerStageBlock` parameter's triples do not tile every `(stage, block)`
@@ -753,6 +757,7 @@ fn resolve_computed(
                 .ok_or_else(|| ResolvedParametersError::MissingSpecificProductivity {
                     name: name.to_string(),
                     hydro_id,
+                    hydro_name: hydro.name.clone(),
                 })?,
             ComputedParameter::MaxStoredEnergy { .. } => {
                 energy_conversion.integrated_accumulated_productivity(hydro_idx, t)
@@ -1359,13 +1364,18 @@ mod tests {
             1_000_000.0,
         );
 
+        let err = result.expect_err("a plant without ρ_esp must be refused");
         assert!(matches!(
-            result,
-            Err(ResolvedParametersError::MissingSpecificProductivity {
+            err,
+            ResolvedParametersError::MissingSpecificProductivity {
                 hydro_id: EntityId(0),
                 ..
-            })
+            }
         ));
+        assert_eq!(
+            err.to_string(),
+            "parameter 'param_0': no specific productivity (`ρ_esp`) available for Hydro \"h0\" (id=0)"
+        );
     }
 
     /// The `SpecificProductivity` tag and the energy-conversion builder's mean
@@ -1445,7 +1455,9 @@ mod tests {
             "the tag resolves the same override the builder consults"
         );
 
-        let recomputed_table = ForebayTable::new(&rows, "coherence").expect("table builds");
+        let recomputed_table =
+            ForebayTable::new(&rows, EntityLabel::hydro("coherence", EntityId(1)))
+                .expect("table builds");
         let mean_head = recomputed_table.mean_height(100.0, 300.0);
         let expected_integrated = tag_value * mean_head;
         assert_eq!(

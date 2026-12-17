@@ -179,10 +179,10 @@ mod tests {
     use super::{
         DualExtractionSpec, OpeningDualBuffers, extract_opening_duals, push_nonzero_cut_row_duals,
     };
+    use crate::cut::binding_count::count_binding_slots;
     use crate::indexer::{CutSlot, CutStateProjection, HydroSys, StateDim, StateSpace};
     use crate::lead_time::AnticipatedResolution;
     use crate::lp::builder::{InflowCoupling, inflow_coupling::InflowCouplingSink};
-    use crate::training::backward::binding_count::count_binding_slots;
     use novomodelo_core::temporal::StageStateConfig;
 
     const ALL_ENABLED: StageStateConfig = StageStateConfig {

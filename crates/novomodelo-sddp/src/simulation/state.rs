@@ -42,11 +42,11 @@ use crate::{
         config::SimulationConfig,
         enumerated::run_enumerated_simulation,
         error::SimulationError,
-        extraction::assign_scenarios,
+        extraction::{SimLookups, assign_scenarios},
         pipeline::{
-            SIMULATION_ITERATION, ScenarioIds, SimLookups, SimulationOutputSpec,
-            SimulationRunResult, WorkerCosts, WorkerStats, dispatch_scenario_result,
-            emit_sim_progress, process_scenario_stages,
+            SIMULATION_ITERATION, ScenarioIds, SimulationOutputSpec, SimulationRunResult,
+            WorkerCosts, WorkerStats, dispatch_scenario_result, emit_sim_progress,
+            process_scenario_stages,
         },
     },
     solve::partition,
@@ -457,12 +457,8 @@ fn run_worker_scenarios<S: SolverInterface + Send>(
 
     // Build once per worker: eliminates the per-(scenario, stage) allocation that
     // would otherwise occur inside extract_thermals / extract_hydros.
-    let lookups = SimLookups::build(
-        params.training_ctx.study_dims,
-        params.ctx.geometry_per_stage,
-        params.output.hydro_cell_index,
-        params.output.entity_counts.hydro_ids.len(),
-    );
+    let lookups =
+        SimLookups::for_extraction(params.training_ctx, params.ctx, &params.output.extraction);
 
     for local_idx in start_local..end_local {
         #[allow(clippy::cast_possible_truncation)]

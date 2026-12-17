@@ -22,6 +22,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from _json_edit import edit_json
+
 _REPO_ROOT = pathlib.Path(__file__).parents[3]
 
 
@@ -40,31 +42,25 @@ def _row(
     )
 
 
-def _edit_json(path: pathlib.Path, edit: Callable[[Any], None]) -> None:
-    value = json.loads(path.read_text(encoding="utf-8"))
-    edit(value)
-    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
-
-
 def _negative_travel_time(case: pathlib.Path) -> None:
     def edit(hydros: Any) -> None:
         hydros["hydros"][0]["travel_time_hours"] = -1.0
 
-    _edit_json(case / "system" / "hydros.json", edit)
+    edit_json(case / "system" / "hydros.json", edit)
 
 
 def _release_before_downstream_entry(case: pathlib.Path) -> None:
     def edit(hydros: Any) -> None:
         hydros["hydros"][1]["entry_stage_id"] = 1
 
-    _edit_json(case / "system" / "hydros.json", edit)
+    edit_json(case / "system" / "hydros.json", edit)
 
 
 def _pumping_endpoint_exits_while_station_active(case: pathlib.Path) -> None:
     def edit(hydros: Any) -> None:
         hydros["hydros"][1]["exit_stage_id"] = 1
 
-    _edit_json(case / "system" / "hydros.json", edit)
+    edit_json(case / "system" / "hydros.json", edit)
 
 
 def _duplicate_january_season(case: pathlib.Path) -> None:
@@ -80,14 +76,14 @@ def _duplicate_january_season(case: pathlib.Path) -> None:
             }
         )
 
-    _edit_json(case / "stages.json", edit)
+    edit_json(case / "stages.json", edit)
 
 
 def _set_constraint_expression(case: pathlib.Path, expression: str) -> None:
     def edit(constraints: Any) -> None:
         constraints["constraints"][0]["expression"] = expression
 
-    _edit_json(case / "constraints" / "generic_constraints.json", edit)
+    edit_json(case / "constraints" / "generic_constraints.json", edit)
 
 
 def _repeat_generic_constraint_block_argument(case: pathlib.Path) -> None:
@@ -212,7 +208,7 @@ def _set_policy_path(case: pathlib.Path, policy_path: str) -> None:
     def edit(config: Any) -> None:
         config.setdefault("policy", {})["path"] = policy_path
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _empty_policy_path(case: pathlib.Path) -> None:
@@ -261,14 +257,14 @@ def _historical_forward_scheme(case: pathlib.Path) -> None:
     def edit(config: Any) -> None:
         config["training"]["scenario_source"]["inflow"] = {"scheme": "historical"}
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _time_limit_only_stopping_rules(case: pathlib.Path) -> None:
     def edit(config: Any) -> None:
         config["training"]["stopping_rules"] = [{"type": "time_limit", "seconds": 600}]
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _train_one_iteration(case: pathlib.Path) -> None:
@@ -284,7 +280,7 @@ def _train_iterations(case: pathlib.Path, limit: int) -> None:
         ]
         config["simulation"]["enabled"] = False
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
     novomodelo.run.run(str(case), output_dir=str(case / "output"))
 
 
@@ -303,14 +299,14 @@ def _set_policy_mode(case: pathlib.Path, mode: str) -> None:
     def edit(config: Any) -> None:
         config.setdefault("policy", {})["mode"] = mode
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _empty_stopping_rules(case: pathlib.Path) -> None:
     def edit(config: Any) -> None:
         config["training"]["stopping_rules"] = []
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _select_simulation_only(case: pathlib.Path) -> None:
@@ -319,7 +315,7 @@ def _select_simulation_only(case: pathlib.Path) -> None:
         config["simulation"]["enabled"] = True
         config["simulation"]["selection"] = {"method": "sampled", "num_scenarios": 1}
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _warm_start_policy_from_another_version(case: pathlib.Path) -> None:
@@ -361,10 +357,10 @@ def _resume_from_a_partial_policy(case: pathlib.Path) -> None:
     def raise_thermal_minimum(thermals: Any) -> None:
         thermals["thermals"][0]["generation"]["min_mw"] = 20.0
 
-    _edit_json(case / "config.json", resume_two_iterations)
+    edit_json(case / "config.json", resume_two_iterations)
     _set_policy_mode(case, "resume")
-    _edit_json(case / "constraints" / "generic_constraints.json", disable_slack)
-    _edit_json(case / "system" / "thermals.json", raise_thermal_minimum)
+    edit_json(case / "constraints" / "generic_constraints.json", disable_slack)
+    edit_json(case / "system" / "thermals.json", raise_thermal_minimum)
     with pytest.raises(novomodelo.errors.SolverError):
         novomodelo.run.run(str(case), output_dir=str(case / "output"))
     for file, data in healthy.items():
@@ -380,7 +376,7 @@ def _resume_over_a_changed_boundary(case: pathlib.Path) -> None:
         def edit(config: Any) -> None:
             config.setdefault("policy", {})["boundary"] = {"path": path}
 
-        _edit_json(case / "config.json", edit)
+        edit_json(case / "config.json", edit)
 
     def truncate(stages: Any) -> None:
         del stages["stages"][2:]
@@ -392,12 +388,12 @@ def _resume_over_a_changed_boundary(case: pathlib.Path) -> None:
     (case / "output" / "policy").rename(case / "boundary_source")
     _train_iterations(case, 2)
     (case / "output" / "policy").rename(case / "boundary_changed")
-    _edit_json(case / "stages.json", truncate)
+    edit_json(case / "stages.json", truncate)
     set_boundary("boundary_source")
     _train_iterations(case, 1)
     set_boundary("boundary_changed")
     _set_policy_mode(case, "resume")
-    _edit_json(case / "config.json", resume_two_iterations)
+    edit_json(case / "config.json", resume_two_iterations)
 
 
 def _simulation_only_policy_from_another_version(case: pathlib.Path) -> None:
@@ -425,7 +421,7 @@ def _simulation_only_policy_with_unused_stored_bases(case: pathlib.Path) -> None
             }
         )
 
-    _edit_json(thermals, add_third_thermal)
+    edit_json(thermals, add_third_thermal)
     _train_one_iteration(case)
     original = _REPO_ROOT / "examples" / "1dtoy" / "system" / "thermals.json"
     shutil.copy(original, thermals)
@@ -436,7 +432,7 @@ def _set_cut_selection(case: pathlib.Path, cut_selection: dict[str, Any]) -> Non
     def edit(config: Any) -> None:
         config["training"]["cut_selection"] = cut_selection
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _removed_selection_method_lml1(case: pathlib.Path) -> None:
@@ -488,7 +484,7 @@ def _violation_tolerance_below_the_simulation_solver_tolerance(
     def edit(config: Any) -> None:
         config["simulation"]["solver"] = {"primal_feasibility_tolerance": 1e-7}
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
     _set_cut_selection(
         case, {"selection": {"method": "dynamic", "violation_tolerance": 1e-8}}
     )
@@ -505,7 +501,7 @@ def _active_row_cap_with_enumerated_training(case: pathlib.Path) -> None:
         config["training"]["selection"] = {"method": "enumerated"}
 
     _one_opening_per_stage(case)
-    _edit_json(case / "config.json", enumerated)
+    edit_json(case / "config.json", enumerated)
     _set_cut_selection(case, {"max_active_per_stage": 8})
 
 
@@ -513,7 +509,7 @@ def _lognormal_3p(case: pathlib.Path) -> None:
     def edit(config: Any) -> None:
         config["modeling"]["inflow_residual"] = {"distribution": "lognormal_3p"}
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _one_opening_per_stage(case: pathlib.Path) -> None:
@@ -521,7 +517,7 @@ def _one_opening_per_stage(case: pathlib.Path) -> None:
         for stage in stages["stages"]:
             stage["num_openings"] = 1
 
-    _edit_json(case / "stages.json", edit)
+    edit_json(case / "stages.json", edit)
 
 
 def _lognormal_3p_with_a_historical_training_scheme(case: pathlib.Path) -> None:
@@ -532,7 +528,7 @@ def _lognormal_3p_with_a_historical_training_scheme(case: pathlib.Path) -> None:
             "scheme": "historical"
         }
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _lognormal_3p_with_a_historical_residuals_stage(case: pathlib.Path) -> None:
@@ -541,7 +537,7 @@ def _lognormal_3p_with_a_historical_residuals_stage(case: pathlib.Path) -> None:
     def edit(stages: Any) -> None:
         stages["stages"][0]["sampling_method"] = "historical_residuals"
 
-    _edit_json(case / "stages.json", edit)
+    edit_json(case / "stages.json", edit)
 
 
 def _lognormal_3p_with_enumerated_training(case: pathlib.Path) -> None:
@@ -551,7 +547,7 @@ def _lognormal_3p_with_enumerated_training(case: pathlib.Path) -> None:
     def edit(config: Any) -> None:
         config["training"]["selection"] = {"method": "enumerated"}
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _lognormal_3p_with_enumerated_simulation(case: pathlib.Path) -> None:
@@ -561,7 +557,7 @@ def _lognormal_3p_with_enumerated_simulation(case: pathlib.Path) -> None:
     def edit(config: Any) -> None:
         config["simulation"]["selection"] = {"method": "enumerated"}
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _dynamic_simulation_over_deactivated_cuts(case: pathlib.Path) -> None:
@@ -589,23 +585,23 @@ def _dynamic_simulation_over_deactivated_boundary_cuts(case: pathlib.Path) -> No
         config["simulation"]["selection"] = {"method": "sampled", "num_scenarios": 1}
         config.setdefault("policy", {})["boundary"] = {"path": "boundary_source"}
 
-    _edit_json(case / "stages.json", truncate)
+    edit_json(case / "stages.json", truncate)
     _set_cut_selection(case, {"selection": {"method": "dynamic"}})
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _unknown_simulation_cut_set(case: pathlib.Path) -> None:
     def edit(config: Any) -> None:
         config["simulation"]["cut_set"] = "every"
 
-    _edit_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _fpha_geometry_short_of_storage_range(case: pathlib.Path) -> None:
     def edit(hydros: Any) -> None:
         hydros["hydros"][0]["reservoir"]["max_storage_hm3"] = 250.0
 
-    _edit_json(case / "system" / "hydros.json", edit)
+    edit_json(case / "system" / "hydros.json", edit)
 
 
 def _write_legacy_initial_conditions(case: pathlib.Path) -> None:
@@ -634,14 +630,14 @@ def _post_study_calendars_with_legacy_files(case: pathlib.Path) -> None:
 
     _missing_boundary_file(case)
     _write_legacy_initial_conditions(case)
-    _edit_json(case / "stages.json", edit)
+    edit_json(case / "stages.json", edit)
 
 
 def _boundary_conditions_unknown_field(case: pathlib.Path) -> None:
     def edit(boundary: Any) -> None:
         boundary["storage"] = []
 
-    _edit_json(case / "boundary_conditions.json", edit)
+    edit_json(case / "boundary_conditions.json", edit)
 
 
 ROWS = [
@@ -759,7 +755,7 @@ ROWS = [
         mutate=_incomplete_bus_deficit_override_key,
         outcome="BracketedRefusal",
         kind="BusinessRuleViolation",
-        fragment="lists segment_index [0] but bus 0 has 2 deficit segment(s)",
+        fragment="lists segment_index [0] but the bus has 2 deficit segment(s)",
         error_class_name="ValidationError",
     ),
     _row(
@@ -1300,8 +1296,8 @@ def test_validate_and_run_report_identically(
 
 
 _BRACKETED_LINE = (
-    "[InvalidValue] system/hydros.json (Hydro 0): "
-    "Hydro 0: travel_time_hours must be finite and >= 0.0, got -1"
+    '[InvalidValue] system/hydros.json: Hydro "UHE1" (id=0): '
+    "travel_time_hours must be finite and >= 0.0, got -1"
 )
 _PLAIN_LINE = "V2.1: seasonless historical stages for hydro 3"
 _WARNING_LINE = "stored basis is stale"
@@ -1367,7 +1363,10 @@ _MISMATCHES = [
         "InvalidValue",
         "travel_time_hours must be finite",
         _invalid(f"constraint violation: {_BRACKETED_LINE}"),
-        ValueError("constraint violation: Hydro 0: travel_time_hours must be finite"),
+        ValueError(
+            'constraint violation: Hydro "UHE1" (id=0): '
+            "travel_time_hours must be finite"
+        ),
         "",
         ("run reported no line",),
         id="BracketedRefusal",

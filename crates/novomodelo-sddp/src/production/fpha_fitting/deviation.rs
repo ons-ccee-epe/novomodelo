@@ -202,7 +202,9 @@ pub(crate) fn collect_fit_deviation_points(
     clippy::similar_names
 )]
 mod tests {
-    use novomodelo_core::{EfficiencyModel, EntityId, HydraulicLossesModel, TailraceModel};
+    use novomodelo_core::{
+        EfficiencyModel, EntityId, EntityLabel, HydraulicLossesModel, TailraceModel,
+    };
     use novomodelo_io::extensions::HydroGeometryRow;
 
     use super::super::geometry::{FittingBounds, ForebayTable};
@@ -243,7 +245,8 @@ mod tests {
             row(20_000.0, 404.0),
             row(30_000.0, 408.0),
         ];
-        let forebay = ForebayTable::new(&rows, "Concave").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("Concave", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![0.0, 0.0008, -2e-8],
         };
@@ -261,7 +264,8 @@ mod tests {
     /// `peak ≤ 0` relative-deviation guard.
     fn zero_production_function() -> ProductionFunction {
         let rows = vec![row(0.0, 100.0), row(30_000.0, 100.0)];
-        let forebay = ForebayTable::new(&rows, "Zero").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("Zero", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![200.0],
         };

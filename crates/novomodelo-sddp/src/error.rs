@@ -173,6 +173,35 @@ pub enum SddpError {
         #[source]
         source: OutputError,
     },
+
+    /// A forward-pass export failed during training.
+    #[error("forward-pass export error: {0}")]
+    ForwardPassExport(#[from] ForwardPassExportError),
+}
+
+/// A forward-pass export failure during training.
+#[derive(Debug, thiserror::Error)]
+pub enum ForwardPassExportError {
+    /// The export's receiver was dropped while a recorded pass was being sent.
+    #[error(
+        "forward-pass export receiver closed at iteration {iteration}, forward pass {forward_pass}"
+    )]
+    ReceiverClosed {
+        /// The iteration whose recorded pass could not be sent.
+        iteration: u64,
+        /// The forward pass whose record could not be sent.
+        forward_pass: u32,
+    },
+
+    /// A recorded forward pass could not be written.
+    #[error("forward-pass export write failed at iteration {iteration}")]
+    WriteFailed {
+        /// The iteration whose export failed.
+        iteration: u64,
+        /// The underlying write failure.
+        #[source]
+        source: OutputError,
+    },
 }
 
 fn describe_writer(software: Option<&str>, version: &str) -> String {
@@ -219,17 +248,13 @@ impl SddpError {
                 LoadError::ParseError { .. }
                 | LoadError::SchemaError { .. }
                 | LoadError::ConstraintError { .. },
-            )
-            | Self::CheckpointWrite {
-                source: OutputError::ForeignEntry { .. },
-                ..
-            } => ErrorClass::InvalidInput,
+            ) => ErrorClass::InvalidInput,
             Self::PolicySoftwareMismatch { .. } => ErrorClass::IncompatiblePolicy,
-            Self::Io(LoadError::IoError { .. })
-            | Self::CheckpointWrite {
-                source: OutputError::IoError { .. },
-                ..
-            } => ErrorClass::Io,
+            Self::Io(LoadError::IoError { .. }) => ErrorClass::Io,
+            Self::CheckpointWrite { source, .. }
+            | Self::ForwardPassExport(ForwardPassExportError::WriteFailed { source, .. }) => {
+                output_class(source)
+            }
             Self::Infeasible { .. }
             | Self::Solver(_)
             | Self::Simulation(
@@ -244,14 +269,20 @@ impl SddpError {
             | Self::WireVersionMismatch { .. }
             | Self::BasisShapeMismatch { .. }
             | Self::UnresolvedGenericCapacity { .. }
-            | Self::CheckpointWrite {
-                source:
-                    OutputError::SerializationError { .. }
-                    | OutputError::SchemaError { .. }
-                    | OutputError::ManifestError { .. },
-                ..
-            } => ErrorClass::Internal,
+            | Self::ForwardPassExport(ForwardPassExportError::ReceiverClosed { .. }) => {
+                ErrorClass::Internal
+            }
         }
+    }
+}
+
+fn output_class(err: &OutputError) -> ErrorClass {
+    match err {
+        OutputError::ForeignEntry { .. } => ErrorClass::InvalidInput,
+        OutputError::IoError { .. } => ErrorClass::Io,
+        OutputError::SerializationError { .. }
+        | OutputError::SchemaError { .. }
+        | OutputError::ManifestError { .. } => ErrorClass::Internal,
     }
 }
 
@@ -286,7 +317,7 @@ impl From<FphaFittingError> for SddpError {
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorClass, SddpError};
+    use super::{ErrorClass, ForwardPassExportError, SddpError};
     use novomodelo_comm::CommError;
     use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
     use novomodelo_solver::SolverError;
@@ -522,7 +553,7 @@ mod tests {
     #[test]
     fn from_fpha_fitting_error_wraps_as_validation() {
         let inner = FphaFittingError::InsufficientPoints {
-            hydro_name: "Itaipu".to_string(),
+            hydro: r#"Hydro "Itaipu" (id=66)"#.to_string(),
             count: 1,
         };
         let display_msg = inner.to_string();
@@ -592,6 +623,10 @@ mod tests {
                 policy_software: None,
                 policy_version: "0.0.1".to_string(),
             },
+            SddpError::ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+                iteration: 2,
+                forward_pass: 3,
+            }),
         ];
         for err in &variants {
             assert!(!format!("{err:?}").is_empty());
@@ -831,6 +866,62 @@ mod tests {
         ];
         for (err, class) in table {
             let err = SddpError::from(err);
+            assert_eq!(err.class(), class, "{err}");
+        }
+    }
+
+    #[test]
+    fn display_forward_pass_export_names_the_iteration_and_the_forward_pass() {
+        let err = SddpError::ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+            iteration: 7,
+            forward_pass: 3,
+        });
+        assert_eq!(
+            err.to_string(),
+            "forward-pass export error: forward-pass export receiver closed at iteration 7, \
+             forward pass 3"
+        );
+    }
+
+    #[test]
+    fn forward_pass_export_errors_take_the_class_of_their_cause() {
+        let err = SddpError::from(ForwardPassExportError::ReceiverClosed {
+            iteration: 4,
+            forward_pass: 1,
+        });
+        assert_eq!(err.class(), ErrorClass::Internal, "{err}");
+    }
+
+    #[test]
+    fn forward_pass_export_write_failures_take_the_class_of_their_source() {
+        let table = [
+            (
+                OutputError::IoError {
+                    path: PathBuf::from("out/training/forward_passes"),
+                    source: std::io::Error::other("no space left on device"),
+                },
+                ErrorClass::Io,
+            ),
+            (
+                OutputError::ForeignEntry {
+                    dir: PathBuf::from("out/training/forward_passes"),
+                    entry: PathBuf::from("out/training/forward_passes/notes.txt"),
+                },
+                ErrorClass::InvalidInput,
+            ),
+            (
+                OutputError::SerializationError {
+                    entity: "forward_passes".to_string(),
+                    message: "iteration exceeds the column maximum".to_string(),
+                },
+                ErrorClass::Internal,
+            ),
+        ];
+        for (source, class) in table {
+            let err = SddpError::from(ForwardPassExportError::WriteFailed {
+                iteration: 3,
+                source,
+            });
             assert_eq!(err.class(), class, "{err}");
         }
     }
