@@ -34,14 +34,14 @@ pub mod simulation;
 pub mod training;
 
 pub use estimation::{EstimationConfig, OrderSelectionMethod};
-pub use exports::ExportsConfig;
+pub use exports::{ExportsConfig, ForwardPassesExportConfig, IterationSelection};
 pub use modeling::{
     InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig,
     InflowResidualDistribution, ModelingConfig,
 };
 pub use policy::{
-    BoundaryPolicy, CheckpointSchedule, CheckpointingConfig, PolicyConfig, PolicyDirIntent,
-    PolicyMode,
+    BoundaryPolicy, BoundaryRowSet, CheckpointSchedule, CheckpointingConfig, PolicyConfig,
+    PolicyDirIntent, PolicyMode,
 };
 pub use scenario_source::{
     HistoricalYearRange, Openings, RawClassConfigEntry, RawHistoricalYearsConfig,
@@ -117,14 +117,20 @@ pub struct Config {
 ///
 /// # Errors
 ///
-/// | Condition                                              | Error variant              |
-/// | ------------------------------------------------------ | -------------------------- |
-/// | File not found / read failure                          | [`LoadError::IoError`]     |
-/// | Invalid JSON syntax                                    | [`LoadError::ParseError`]  |
-/// | `training.selection` missing                           | [`LoadError::SchemaError`] |
-/// | `training.stopping_rules` missing                      | [`LoadError::SchemaError`] |
-/// | No `iteration_limit` rule in `training.stopping_rules` | [`LoadError::SchemaError`] |
-/// | Unknown stopping rule `"type"`                         | [`LoadError::SchemaError`] |
+/// | Condition                                                                | Error variant              |
+/// | ------------------------------------------------------------------------ | -------------------------- |
+/// | File not found / read failure                                            | [`LoadError::IoError`]     |
+/// | Invalid JSON syntax                                                      | [`LoadError::ParseError`]  |
+/// | `training.selection` missing                                             | [`LoadError::SchemaError`] |
+/// | `training.stopping_rules` missing                                        | [`LoadError::SchemaError`] |
+/// | No `iteration_limit` rule in `training.stopping_rules`                   | [`LoadError::SchemaError`] |
+/// | Unknown stopping rule `"type"`                                           | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes` set while `training.enabled` is `false`         | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.count` of 0                           | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.interval_iterations` of 0             | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.values` empty or holding 0            | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.values` repeated or not increasing    | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.values` above every `iteration_limit` | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -192,6 +198,9 @@ pub(crate) fn validate_config(config: &Config, path: &Path) -> Result<(), LoadEr
     config.checkpoint_schedule(path)?;
     config.policy.check_path(path)?;
     config.estimation.check_history_years(path)?;
+    config
+        .exports
+        .check_forward_passes(&config.training, path)?;
 
     Ok(())
 }
@@ -1981,6 +1990,7 @@ mod tests {
             boundary: Some(BoundaryPolicy {
                 path: "../monthly/policy".to_string(),
                 strict: true,
+                cut_set: BoundaryRowSet::All,
             }),
         };
         let json = serde_json::to_string(&original).unwrap();
@@ -1988,6 +1998,7 @@ mod tests {
         let boundary = restored.boundary.unwrap();
         assert_eq!(boundary.path, "../monthly/policy");
         assert!(boundary.strict);
+        assert_eq!(boundary.cut_set, BoundaryRowSet::All);
     }
 
     /// `policy.boundary` carrying only `path` deserializes with
@@ -2482,6 +2493,24 @@ mod tests {
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. }
                 if field == "simulation.cut_set"
+                    && err
+                        .schema_message()
+                        .is_some_and(|message| message.contains("unknown variant `every`"))),
+            "expected the unknown-value SchemaError naming the key, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn with_overrides_names_the_boundary_cut_set_key() {
+        let overrides = override_map(&[(
+            "policy.boundary",
+            serde_json::json!({ "path": "boundary", "cut_set": "every" }),
+        )]);
+        let err =
+            Config::with_overrides(&base_value(OVERRIDE_BASE_CONFIG), &overrides).unwrap_err();
+        assert!(
+            matches!(&err, LoadError::SchemaError { field, .. }
+                if field == "policy.boundary.cut_set"
                     && err
                         .schema_message()
                         .is_some_and(|message| message.contains("unknown variant `every`"))),

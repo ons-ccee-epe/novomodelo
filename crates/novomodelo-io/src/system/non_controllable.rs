@@ -54,9 +54,9 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::LoadError;
+use crate::penalty_range::{OwnerKind, PenaltyOwner};
 use crate::schema_reason::SchemaReason;
 use crate::schema_reason::common::CommonReason;
-use crate::schema_reason::system::SystemReason;
 
 /// Default for [`RawNcs::allow_curtailment`] when omitted: sources are
 /// curtailable unless the operator opts out.
@@ -133,6 +133,7 @@ pub(crate) struct RawNcs {
 /// | Invalid JSON syntax or missing required field      | [`LoadError::ParseError`]  |
 /// | Duplicate `id` within the sources array            | [`LoadError::SchemaError`] |
 /// | Negative `max_generation_mw`                       | [`LoadError::SchemaError`] |
+/// | `curtailment_cost` given and below 0               | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -165,7 +166,7 @@ fn validate_raw_ncs(raw: &RawNcsFile, path: &Path) -> Result<(), LoadError> {
     validate_no_duplicate_ncs_ids(&raw.non_controllable_sources, path)?;
     for (i, ncs) in raw.non_controllable_sources.iter().enumerate() {
         validate_ncs_generation(ncs.max_generation_mw, i, path)?;
-        validate_ncs_curtailment_cost(ncs.curtailment_cost, i, path)?;
+        validate_ncs_curtailment_cost(ncs.curtailment_cost, ncs.id, i, path)?;
     }
     Ok(())
 }
@@ -207,20 +208,20 @@ fn validate_ncs_generation(
 
 fn validate_ncs_curtailment_cost(
     curtailment_cost: Option<f64>,
+    ncs_id: i32,
     ncs_index: usize,
     path: &Path,
 ) -> Result<(), LoadError> {
-    match curtailment_cost {
-        Some(v) if !v.is_finite() || v < 0.0 => Err(LoadError::SchemaError {
+    let Some(value) = curtailment_cost else {
+        return Ok(());
+    };
+    PenaltyOwner::entity(OwnerKind::Ncs, EntityId(ncs_id))
+        .check("curtailment_cost", value)
+        .map_err(|reason| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("non_controllable_sources[{ncs_index}].curtailment_cost"),
-            reason: SchemaReason::System(SystemReason::MustBeFiniteNonNegative {
-                name: "curtailment_cost",
-                value: v,
-            }),
-        }),
-        _ => Ok(()),
-    }
+            reason: SchemaReason::Penalties(reason),
+        })
 }
 
 fn convert_ncs(
@@ -395,7 +396,6 @@ mod tests {
 
     // ── negative capacity → SchemaError ───────────────────────────────────────
 
-    /// Negative `max_generation_mw` → `SchemaError`.
     #[test]
     fn test_negative_max_generation_mw() {
         let json = r#"{
@@ -456,6 +456,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_negative_entity_curtailment_cost_names_the_source() {
+        let json = r#"{
+          "non_controllable_sources": [
+            { "id": 3, "name": "Eolica", "operational_start_date": "2024-01-01", "bus_id": 0,
+               "max_generation_mw": 10.0, "curtailment_cost": -1.0 }
+          ]
+        }"#;
+        let f = write_json(json);
+        let global = make_global();
+        let err = parse_non_controllable_sources(f.path(), &global).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
+                assert_eq!(field, "non_controllable_sources[0].curtailment_cost");
+                assert_eq!(message, "penalty value must be >= 0.0, got -1 (ncs 3)");
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
     // ── declaration-order invariance ──────────────────────────────────────────
 
     /// Given sources in reverse ID order in JSON, `parse_non_controllable_sources`
@@ -491,8 +512,6 @@ mod tests {
 
     // ── file not found → IoError ─────────────────────────────────────────────
 
-    /// Given a nonexistent path, `parse_non_controllable_sources` returns
-    /// `Err(LoadError::IoError)`.
     #[test]
     fn test_file_not_found() {
         let path = Path::new("/nonexistent/system/non_controllable_sources.json");
@@ -508,8 +527,6 @@ mod tests {
 
     // ── invalid JSON → ParseError ─────────────────────────────────────────────
 
-    /// Given invalid JSON, `parse_non_controllable_sources` returns
-    /// `Err(LoadError::ParseError)`.
     #[test]
     fn test_invalid_json() {
         let f = write_json(r#"{"non_controllable_sources": [not valid json}}"#);

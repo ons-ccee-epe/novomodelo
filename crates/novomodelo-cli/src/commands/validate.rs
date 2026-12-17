@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use clap::Args;
 use console::{Term, style};
+use novomodelo_core::Hydro;
 use novomodelo_io::{ConstraintReason, LoadError, ReportEntry, validate_case_with_artifacts};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
 use novomodelo_sddp::validate_phases::{
@@ -162,20 +163,17 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
     }
     let mut lines = vec![T.validation_header(0, warnings.len(), case_dir.display())];
     for entry in warnings {
-        let (entity, message) = match &entry.diagnostic {
-            Some(diagnostic) => (
-                T.entity(diagnostic, entry.entity.as_deref()),
-                T.diagnostic(diagnostic),
-            ),
-            None => (entry.entity.clone(), entry.message.clone()),
-        };
-        let location = if let Some(entity) = entity {
-            format!("{} ({})", entry.file, entity)
-        } else {
-            entry.file.clone()
+        let line = match &entry.diagnostic {
+            Some(diagnostic) => ReportEntry {
+                entity: T.entity(diagnostic, entry.entity.as_deref()),
+                message: T.diagnostic(diagnostic),
+                ..entry.clone()
+            }
+            .line(),
+            None => entry.line(),
         };
         lines.push(format!(
-            "{} {location}: {message}",
+            "{} {line}",
             style(T::WARNING_LABEL).yellow().bold()
         ));
     }
@@ -440,14 +438,22 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
         let _ = stdout.write_line(&line);
     }
     if let Some(boundary) = &validated.boundary {
-        print_boundary_reconciliation(&stdout, boundary);
+        print_boundary_reconciliation(&stdout, boundary, system.hydros());
     }
 
     Ok(())
 }
 
-fn print_boundary_reconciliation(stdout: &Term, boundary: &BoundaryReconciliation) {
-    let _ = stdout.write_line(&T.validate_boundary_priced(boundary.boundary_date));
+fn print_boundary_reconciliation(
+    stdout: &Term,
+    boundary: &BoundaryReconciliation,
+    hydros: &[Hydro],
+) {
+    let _ = stdout.write_line(&T.validate_boundary_priced(
+        boundary.boundary_date,
+        boundary.cuts.len(),
+        boundary.cuts.active_count(),
+    ));
     let reconciliation = boundary.cuts.report();
     let _ = stdout.write_line(&boundary_reconciliation_line(reconciliation));
     if let Some(detail) = reconciliation.dropped_source_detail() {
@@ -457,7 +463,7 @@ fn print_boundary_reconciliation(stdout: &Term, boundary: &BoundaryReconciliatio
                 .to_string(),
         );
     }
-    if let Some(detail) = reconciliation.par_order_detail() {
+    if let Some(detail) = reconciliation.par_order_detail(hydros) {
         for line in T.par_order_detail(&detail) {
             let _ = stdout.write_line(&line);
         }
@@ -483,6 +489,7 @@ fn boundary_reconciliation_line(report: &BoundaryReconciliationReport) -> String
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use novomodelo_core::{EntityId, EntityLabel};
     use novomodelo_io::config::RawSamplingScheme;
     use novomodelo_io::schema_reason::config::ConfigReason;
     use novomodelo_io::validation::ValidationContext;
@@ -620,8 +627,8 @@ mod tests {
     #[test]
     fn en_validate_messages_match_base_literals() {
         assert_eq!(
-            En.validate_boundary_priced(NaiveDate::from_ymd_opt(2024, 3, 1).unwrap()),
-            "boundary policy priced at 2024-03-01"
+            En.validate_boundary_priced(NaiveDate::from_ymd_opt(2024, 3, 1).unwrap(), 10, 4),
+            "boundary policy priced at 2024-03-01: 10 cuts, 4 active"
         );
         assert_eq!(
             En.validate_serialize_error("boom"),
@@ -715,10 +722,10 @@ mod tests {
         let mut ctx = ValidationContext::new();
         ctx.record(
             "system/hydros.json",
-            Some("Hydro 5 unit group 2"),
+            Some(r#"Hydro "FURNAS" (id=5) unit group 2"#),
             ReferentialDiagnostic::UndeclaredEntity {
                 location: EntityLocator::UnitGroup {
-                    hydro_id: 5,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(5)),
                     unit_group_id: 2,
                 },
                 target_entity: "Bus",
@@ -831,6 +838,28 @@ mod tests {
                 .unwrap()
                 .get("destination_inflow_scheme"),
             Some(&serde_json::Value::Null)
+        );
+    }
+
+    #[test]
+    fn report_lines_leave_out_an_entity_the_message_cites() {
+        let label = r#"Hydro "FURNAS" (id=6)"#;
+        let warning = ReportEntry {
+            kind: "ModelQuality".to_string(),
+            file: "system/hydros.json".to_string(),
+            entity: Some(label.to_string()),
+            message: format!("{label}: max_storage_hm3 is 0"),
+            diagnostic: None,
+        };
+
+        let lines = report_lines(&[warning], Path::new("/case/dir"));
+
+        assert_eq!(
+            lines[1],
+            format!(
+                "{} system/hydros.json: {label}: max_storage_hm3 is 0",
+                style(T::WARNING_LABEL).yellow().bold()
+            )
         );
     }
 

@@ -15,7 +15,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use novomodelo_core::{EntityId, Hydro, HydroUnitGroup};
+use novomodelo_core::entity_label::EntityKind;
+use novomodelo_core::{
+    EntityId, EntityLabel, Hydro, HydroUnitGroup, bus_label, hydro_label, thermal_label,
+};
 
 use super::super::{
     ValidationContext,
@@ -24,26 +27,18 @@ use super::super::{
 };
 use super::envelope_tolerance;
 
-/// The entity type of an overridden entity; the `Display` text is the English name, and
-/// `GenericConstraint` names the generic-constraint file family.
+/// The entity types an override row cites by family and id; the `Display` text is the English
+/// name, and `GenericConstraint` names the generic-constraint file family.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BoundFamily {
-    /// A thermal plant.
-    Thermal,
-    /// A hydro plant.
-    Hydro,
     /// A transmission line.
     Line,
     /// A pumping station.
     Pumping,
     /// An energy contract.
     Contract,
-    /// A hydro unit group.
-    HydroUnitGroup,
     /// A generic constraint.
     GenericConstraint,
-    /// A bus.
-    Bus,
     /// A non-controllable source.
     NonControllableSource,
 }
@@ -51,31 +46,49 @@ pub enum BoundFamily {
 impl fmt::Display for BoundFamily {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Thermal => "Thermal",
-            Self::Hydro => "Hydro",
             Self::Line => "Line",
             Self::Pumping => "Pumping",
             Self::Contract => "Contract",
-            Self::HydroUnitGroup => "Hydro unit group",
             Self::GenericConstraint => "GenericConstraint",
-            Self::Bus => "Bus",
             Self::NonControllableSource => "NonControllableSource",
         })
     }
 }
 
+/// The entity an override row names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoundSubject {
+    /// A hydro, thermal or bus, cited by name and id.
+    Named(EntityLabel),
+    /// Any other entity, cited by its family and id.
+    ById {
+        /// Entity type of the row.
+        family: BoundFamily,
+        /// Entity id of the row.
+        id: i32,
+    },
+}
+
+impl fmt::Display for BoundSubject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(label) => write!(f, "{label}"),
+            Self::ById { family, id } => write!(f, "{family} {id}"),
+        }
+    }
+}
+
 /// A finding of the bound-override checks; the variants carry the values its message is
-/// built from, and the `Display` text is the English rendering. A `family` field is the
-/// [`BoundFamily`] of the overridden entity and a `row_label` field the name of the override
+/// built from, and the `Display` text is the English rendering. A `subject` field is the
+/// [`BoundSubject`] the override row names, a `hydro`, `thermal` or `bus` field the
+/// [`EntityLabel`] of the cited plant or bus, and a `row_label` field the name of the override
 /// table, a verbatim identifier; a `group_id` field is `Some` for a hydro unit group row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockBoundsDiagnostic {
     /// An override row's `block_id` is negative or not below the stage's block count.
     BlockIdOutOfRange {
-        /// Entity type of the row.
-        family: BoundFamily,
-        /// Entity id of the row.
-        entity_id: i32,
+        /// The entity the row names.
+        subject: BoundSubject,
         /// Hydro unit group id, for a group row.
         group_id: Option<i32>,
         /// Override table of the row.
@@ -89,10 +102,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// An override row's `stage_id` is not a study stage.
     StageUnknown {
-        /// Entity type of the row.
-        family: BoundFamily,
-        /// Entity id of the row.
-        entity_id: i32,
+        /// The entity the row names.
+        subject: BoundSubject,
         /// Hydro unit group id, for a group row.
         group_id: Option<i32>,
         /// Override table of the row.
@@ -102,8 +113,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A bus deficit override repeats one segment of one `(bus, stage, block)` key.
     BusDeficitSegmentDuplicate {
-        /// Bus id.
-        bus_id: i32,
+        /// The bus.
+        bus: EntityLabel,
         /// `segment_index` of the repeated segment.
         segment_index: i32,
         /// Stage id of the key.
@@ -113,10 +124,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// Two override rows set one column for one `(entity, stage, block)` key.
     ColumnDuplicate {
-        /// Entity type of the rows.
-        family: BoundFamily,
-        /// Entity id of the rows.
-        entity_id: i32,
+        /// The entity the rows name.
+        subject: BoundSubject,
         /// Hydro unit group id, for group rows.
         group_id: Option<i32>,
         /// Override table of the rows.
@@ -130,8 +139,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A `hydro_bounds` row sets a storage bound together with a `block_id`.
     BlockIdOnStorageBound {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Stage id of the row.
         stage_id: i32,
         /// The storage column the row sets.
@@ -141,8 +150,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A `hydro_bounds` row sets `filling_min_rate_m3s` together with a `block_id`.
     BlockIdOnFillingRate {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Stage id of the row.
         stage_id: i32,
         /// Block id of the row.
@@ -150,8 +159,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A `hydro_bounds` row sets `water_withdrawal_m3s` together with a `block_id`.
     BlockIdOnWaterWithdrawal {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Stage id of the row.
         stage_id: i32,
         /// Block id of the row.
@@ -159,8 +168,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A `thermal_bounds` row of an anticipated thermal carries a `block_id`.
     BlockIdOnAnticipatedThermal {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Stage id of the row.
         stage_id: i32,
         /// Block id of the row.
@@ -168,8 +177,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A `hydro_bounds` row raises a maximum above the hydro's declared value.
     BoundRaisesPlantCapacity {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Stage id of the row.
         stage_id: i32,
         /// Block id of the row, when it names one.
@@ -183,8 +192,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A `hydro_bounds` row sets `max_storage_hm3` above the reservoir's maximum.
     BoundAboveReservoirMaximum {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Stage id of the row.
         stage_id: i32,
         /// Block id of the row, when it names one.
@@ -196,8 +205,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A `hydro_bounds` row sets `min_storage_hm3` below the reservoir's dead volume.
     BoundBelowReservoirMinimum {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Stage id of the row.
         stage_id: i32,
         /// Block id of the row, when it names one.
@@ -209,8 +218,8 @@ pub enum BlockBoundsDiagnostic {
     },
     /// A `hydro_unit_group_bounds` row raises a maximum above the group's declared value.
     BoundRaisesGroupCapacity {
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// Hydro unit group id.
         group_id: i32,
         /// Stage id of the row.
@@ -264,8 +273,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BlockIdOutOfRange",
                 Self::BlockIdOutOfRange {
-                    family: BoundFamily::Thermal,
-                    entity_id: 3,
+                    subject: BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
                     group_id: None,
                     row_label: "thermal_bounds",
                     stage_id: 2,
@@ -276,8 +284,7 @@ impl BlockBoundsDiagnostic {
             (
                 "StageUnknown",
                 Self::StageUnknown {
-                    family: BoundFamily::Thermal,
-                    entity_id: 3,
+                    subject: BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
                     group_id: None,
                     row_label: "thermal_bounds",
                     stage_id: 9,
@@ -286,7 +293,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BusDeficitSegmentDuplicate",
                 Self::BusDeficitSegmentDuplicate {
-                    bus_id: 1,
+                    bus: EntityLabel::bus("SUDESTE", EntityId(1)),
                     segment_index: 0,
                     stage_id: 2,
                     block_id: None,
@@ -295,8 +302,7 @@ impl BlockBoundsDiagnostic {
             (
                 "ColumnDuplicate",
                 Self::ColumnDuplicate {
-                    family: BoundFamily::Thermal,
-                    entity_id: 3,
+                    subject: BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
                     group_id: None,
                     row_label: "thermal_bounds",
                     column: "max_generation_mw",
@@ -307,7 +313,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BlockIdOnStorageBound",
                 Self::BlockIdOnStorageBound {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     column: "min_storage_hm3",
                     block_id: 1,
@@ -316,7 +322,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BlockIdOnFillingRate",
                 Self::BlockIdOnFillingRate {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: 1,
                 },
@@ -324,7 +330,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BlockIdOnWaterWithdrawal",
                 Self::BlockIdOnWaterWithdrawal {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: 1,
                 },
@@ -332,7 +338,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BlockIdOnAnticipatedThermal",
                 Self::BlockIdOnAnticipatedThermal {
-                    thermal_id: 3,
+                    thermal: EntityLabel::thermal("ANGRA 1", EntityId(3)),
                     stage_id: 2,
                     block_id: 1,
                 },
@@ -340,7 +346,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BoundRaisesPlantCapacity",
                 Self::BoundRaisesPlantCapacity {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: None,
                     column: "max_turbined_m3s",
@@ -351,7 +357,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BoundAboveReservoirMaximum",
                 Self::BoundAboveReservoirMaximum {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: None,
                     value: 1200.5,
@@ -361,7 +367,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BoundBelowReservoirMinimum",
                 Self::BoundBelowReservoirMinimum {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: None,
                     value: 50.5,
@@ -371,7 +377,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BoundRaisesGroupCapacity",
                 Self::BoundRaisesGroupCapacity {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     group_id: 2,
                     stage_id: 1,
                     block_id: None,
@@ -386,7 +392,7 @@ impl BlockBoundsDiagnostic {
 
 fn write_block_id_on_stage_level_column(
     f: &mut fmt::Formatter<'_>,
-    hydro_id: i32,
+    hydro: &EntityLabel,
     stage_id: i32,
     column: &str,
     block_id: i32,
@@ -394,7 +400,7 @@ fn write_block_id_on_stage_level_column(
 ) -> fmt::Result {
     write!(
         f,
-        "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id} sets \
+        "{hydro}: hydro_bounds row at stage_id={stage_id} sets \
          {column} with block_id={block_id}, but {reason}; remove the block_id \
          or move the value to a stage-wide row"
     )
@@ -406,8 +412,7 @@ impl fmt::Display for BlockBoundsDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BlockIdOutOfRange {
-                family,
-                entity_id,
+                subject,
                 group_id,
                 row_label,
                 stage_id,
@@ -415,37 +420,35 @@ impl fmt::Display for BlockBoundsDiagnostic {
                 block_count,
             } => write!(
                 f,
-                "{family} {entity_id}{}: {row_label} row at stage_id={stage_id} has \
+                "{subject}{}: {row_label} row at stage_id={stage_id} has \
                  block_id={block_id} but stage {stage_id} declares only {block_count} block(s) \
                  (valid range: 0..{block_count})",
                 group_id_message_clause(*group_id)
             ),
             Self::StageUnknown {
-                family,
-                entity_id,
+                subject,
                 group_id,
                 row_label,
                 stage_id,
             } => write!(
                 f,
-                "{family} {entity_id}{}: {row_label} override names stage_id={stage_id}, \
+                "{subject}{}: {row_label} override names stage_id={stage_id}, \
                  which is not a declared study stage",
                 group_id_message_clause(*group_id)
             ),
             Self::BusDeficitSegmentDuplicate {
-                bus_id,
+                bus,
                 segment_index,
                 stage_id,
                 block_id,
             } => write!(
                 f,
-                "Bus {bus_id}: penalty_overrides_bus_deficit sets depth_mw of segment_index={segment_index} twice for \
+                "{bus}: penalty_overrides_bus_deficit sets depth_mw of segment_index={segment_index} twice for \
                  stage_id={stage_id}, {}",
                 block_scope(*block_id)
             ),
             Self::ColumnDuplicate {
-                family,
-                entity_id,
+                subject,
                 group_id,
                 row_label,
                 column,
@@ -453,63 +456,63 @@ impl fmt::Display for BlockBoundsDiagnostic {
                 block_id,
             } => write!(
                 f,
-                "{family} {entity_id}{}: {row_label} sets {column} twice for \
+                "{subject}{}: {row_label} sets {column} twice for \
                  stage_id={stage_id}, {}",
                 group_id_message_clause(*group_id),
                 block_scope(*block_id)
             ),
             Self::BlockIdOnStorageBound {
-                hydro_id,
+                hydro,
                 stage_id,
                 column,
                 block_id,
             } => write_block_id_on_stage_level_column(
                 f,
-                *hydro_id,
+                hydro,
                 *stage_id,
                 column,
                 *block_id,
                 "storage bounds are stage-level and have no per-block variable",
             ),
             Self::BlockIdOnFillingRate {
-                hydro_id,
+                hydro,
                 stage_id,
                 block_id,
             } => write_block_id_on_stage_level_column(
                 f,
-                *hydro_id,
+                hydro,
                 *stage_id,
                 "filling_min_rate_m3s",
                 *block_id,
                 "the filling schedule is stage-level and has no per-block variable",
             ),
             Self::BlockIdOnWaterWithdrawal {
-                hydro_id,
+                hydro,
                 stage_id,
                 block_id,
             } => write_block_id_on_stage_level_column(
                 f,
-                *hydro_id,
+                hydro,
                 *stage_id,
                 "water_withdrawal_m3s",
                 *block_id,
                 "water withdrawal is stage-level and has no per-block variable",
             ),
             Self::BlockIdOnAnticipatedThermal {
-                thermal_id,
+                thermal,
                 stage_id,
                 block_id,
             } => write!(
                 f,
-                "Thermal {thermal_id}: thermal_bounds row at stage_id={stage_id} \
-                 carries block_id={block_id}, but thermal {thermal_id} declares \
+                "{thermal}: thermal_bounds row at stage_id={stage_id} \
+                 carries block_id={block_id}, but the thermal declares \
                  anticipated_config; its commitment decision is stage-level while \
                  delivery-stage reconciliation compares each block's bounds, so \
                  per-block bounds can make a valid commitment unsatisfiable at \
                  training time"
             ),
             Self::BoundRaisesPlantCapacity {
-                hydro_id,
+                hydro,
                 stage_id,
                 block_id,
                 column,
@@ -517,42 +520,42 @@ impl fmt::Display for BlockBoundsDiagnostic {
                 declared,
             } => write!(
                 f,
-                "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id}{} sets \
+                "{hydro}: hydro_bounds row at stage_id={stage_id}{} sets \
                  {column}={value}, raising it above the plant's declared {column} ({declared}) in \
                  system/hydros.json; declare the plant at its final (post-uprate) {column} instead \
                  and add hydro_bounds rows tightening the earlier stages down to their true value",
                 block_id_clause(*block_id)
             ),
             Self::BoundAboveReservoirMaximum {
-                hydro_id,
+                hydro,
                 stage_id,
                 block_id,
                 value,
                 reservoir_max_storage_hm3,
             } => write!(
                 f,
-                "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id}{} sets \
+                "{hydro}: hydro_bounds row at stage_id={stage_id}{} sets \
                  max_storage_hm3={value}, above the reservoir's max_storage_hm3 ({reservoir_max_storage_hm3}) in \
                  system/hydros.json; a stage's storage bounds must lie within the \
                  reservoir's range",
                 block_id_clause(*block_id)
             ),
             Self::BoundBelowReservoirMinimum {
-                hydro_id,
+                hydro,
                 stage_id,
                 block_id,
                 value,
                 reservoir_min_storage_hm3,
             } => write!(
                 f,
-                "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id}{} sets \
+                "{hydro}: hydro_bounds row at stage_id={stage_id}{} sets \
                  min_storage_hm3={value}, below the reservoir's min_storage_hm3 ({reservoir_min_storage_hm3}) in \
                  system/hydros.json; a stage's storage bounds must lie within the \
                  reservoir's range",
                 block_id_clause(*block_id)
             ),
             Self::BoundRaisesGroupCapacity {
-                hydro_id,
+                hydro,
                 group_id,
                 stage_id,
                 block_id,
@@ -561,7 +564,7 @@ impl fmt::Display for BlockBoundsDiagnostic {
                 declared,
             } => write!(
                 f,
-                "Hydro unit group {hydro_id}{}: hydro_unit_group_bounds row at stage_id={stage_id}{} \
+                "{hydro}{}: hydro_unit_group_bounds row at stage_id={stage_id}{} \
                  sets {column}={value}, raising it above the group's declared {column} ({declared}) in \
                  system/hydros.json; declare the group at its final (post-uprate) {column} instead and \
                  add hydro_unit_group_bounds rows tightening the earlier stages down to their true value",
@@ -572,98 +575,124 @@ impl fmt::Display for BlockBoundsDiagnostic {
     }
 }
 
-/// Per-family constants the rejection messages need: the [`BoundFamily`], the
-/// row's id-field name, the row-kind label, and the source Parquet path.
+/// Per-family constants the rejection messages need: how the id is cited (by name for a
+/// hydro, thermal or bus, by family and id otherwise), the row's id-field name, the row-kind
+/// label, and the source Parquet path.
 struct FamilyMeta {
-    family: BoundFamily,
+    citation: Citation,
     entity_label: &'static str,
     row_label: &'static str,
     file: &'static str,
 }
 
+#[derive(Clone, Copy)]
+enum Citation {
+    ByName(EntityKind),
+    ById(BoundFamily),
+}
+
 const THERMAL: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Thermal,
+    citation: Citation::ByName(EntityKind::Thermal),
     entity_label: "thermal_id",
     row_label: "thermal_bounds",
     file: "constraints/thermal_bounds.parquet",
 };
 
 const HYDRO: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Hydro,
+    citation: Citation::ByName(EntityKind::Hydro),
     entity_label: "hydro_id",
     row_label: "hydro_bounds",
     file: "constraints/hydro_bounds.parquet",
 };
 
 const LINE: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Line,
+    citation: Citation::ById(BoundFamily::Line),
     entity_label: "line_id",
     row_label: "line_bounds",
     file: "constraints/line_bounds.parquet",
 };
 
 const PUMPING: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Pumping,
+    citation: Citation::ById(BoundFamily::Pumping),
     entity_label: "pumping_station_id",
     row_label: "pumping_bounds",
     file: "constraints/pumping_bounds.parquet",
 };
 
 const CONTRACT: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Contract,
+    citation: Citation::ById(BoundFamily::Contract),
     entity_label: "contract_id",
     row_label: "contract_bounds",
     file: "constraints/contract_bounds.parquet",
 };
 
 const HYDRO_UNIT_GROUP: FamilyMeta = FamilyMeta {
-    family: BoundFamily::HydroUnitGroup,
+    citation: Citation::ByName(EntityKind::Hydro),
     entity_label: "hydro_id",
     row_label: "hydro_unit_group_bounds",
     file: "constraints/hydro_unit_group_bounds.parquet",
 };
 
 const GENERIC_CONSTRAINT: FamilyMeta = FamilyMeta {
-    family: BoundFamily::GenericConstraint,
+    citation: Citation::ById(BoundFamily::GenericConstraint),
     entity_label: "constraint_id",
     row_label: "generic_constraint_bounds",
     file: "constraints/generic_constraint_bounds.parquet",
 };
 
 const BUS_DEFICIT: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Bus,
+    citation: Citation::ByName(EntityKind::Bus),
     entity_label: "bus_id",
     row_label: "penalty_overrides_bus_deficit",
     file: "constraints/penalty_overrides_bus_deficit.parquet",
 };
 
 const BUS_PENALTY: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Bus,
+    citation: Citation::ByName(EntityKind::Bus),
     entity_label: "bus_id",
     row_label: "penalty_overrides_bus",
     file: "constraints/penalty_overrides_bus.parquet",
 };
 
 const LINE_PENALTY: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Line,
+    citation: Citation::ById(BoundFamily::Line),
     entity_label: "line_id",
     row_label: "penalty_overrides_line",
     file: "constraints/penalty_overrides_line.parquet",
 };
 
 const HYDRO_PENALTY: FamilyMeta = FamilyMeta {
-    family: BoundFamily::Hydro,
+    citation: Citation::ByName(EntityKind::Hydro),
     entity_label: "hydro_id",
     row_label: "penalty_overrides_hydro",
     file: "constraints/penalty_overrides_hydro.parquet",
 };
 
 const NCS_PENALTY: FamilyMeta = FamilyMeta {
-    family: BoundFamily::NonControllableSource,
+    citation: Citation::ById(BoundFamily::NonControllableSource),
     entity_label: "ncs_id",
     row_label: "penalty_overrides_ncs",
     file: "constraints/penalty_overrides_ncs.parquet",
 };
+
+impl FamilyMeta {
+    fn subject(&self, data: &ParsedData, entity_id: i32) -> BoundSubject {
+        let id = EntityId(entity_id);
+        match self.citation {
+            Citation::ByName(EntityKind::Hydro) => {
+                BoundSubject::Named(hydro_label(&data.hydros, id))
+            }
+            Citation::ByName(EntityKind::Thermal) => {
+                BoundSubject::Named(thermal_label(&data.thermals, id))
+            }
+            Citation::ByName(EntityKind::Bus) => BoundSubject::Named(bus_label(&data.buses, id)),
+            Citation::ById(family) => BoundSubject::ById {
+                family,
+                id: entity_id,
+            },
+        }
+    }
+}
 
 /// `", hydro_unit_group_id={g}"` for `Some(g)`, else empty — the extra key
 /// axis a group row's `entity` field carries that the five plant-level
@@ -722,6 +751,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
 
     for row in &data.thermal_bounds {
         check_row(
+            data,
             &THERMAL,
             row.thermal_id.0,
             None,
@@ -733,6 +763,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.hydro_bounds {
         check_row(
+            data,
             &HYDRO,
             row.hydro_id.0,
             None,
@@ -744,6 +775,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.line_bounds {
         check_row(
+            data,
             &LINE,
             row.line_id.0,
             None,
@@ -755,6 +787,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.pumping_bounds {
         check_row(
+            data,
             &PUMPING,
             row.station_id.0,
             None,
@@ -766,6 +799,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.contract_bounds {
         check_row(
+            data,
             &CONTRACT,
             row.contract_id.0,
             None,
@@ -777,6 +811,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.hydro_unit_group_bounds {
         check_row(
+            data,
             &HYDRO_UNIT_GROUP,
             row.hydro_id.0,
             Some(row.hydro_unit_group_id.0),
@@ -788,6 +823,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.generic_constraint_bounds {
         check_row(
+            data,
             &GENERIC_CONSTRAINT,
             row.constraint_id,
             None,
@@ -806,6 +842,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
         }
         previous = Some(key);
         check_row(
+            data,
             &BUS_DEFICIT,
             row.bus_id.0,
             None,
@@ -818,6 +855,7 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
 }
 
 fn check_row(
+    data: &ParsedData,
     meta: &FamilyMeta,
     entity_id: i32,
     group_id: Option<i32>,
@@ -834,6 +872,7 @@ fn check_row(
     let b_i64 = i64::from(b);
     let k_i64 = i64::try_from(k).unwrap_or(i64::MAX);
     if b_i64 < 0 || b_i64 >= k_i64 {
+        let subject = meta.subject(data, entity_id);
         let entity_label = meta.entity_label;
         let group_entity = group_id_entity_clause(group_id);
         let entity_str = format!("{entity_label}={entity_id}{group_entity}, stage_id={stage_id}");
@@ -841,8 +880,7 @@ fn check_row(
             meta.file,
             Some(entity_str),
             BlockBoundsDiagnostic::BlockIdOutOfRange {
-                family: meta.family,
-                entity_id,
+                subject,
                 group_id,
                 row_label: meta.row_label,
                 stage_id,
@@ -874,6 +912,7 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
 
     for row in &data.thermal_bounds {
         check_row_stage_range(
+            data,
             &THERMAL,
             row.thermal_id.0,
             None,
@@ -884,6 +923,7 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.hydro_bounds {
         check_row_stage_range(
+            data,
             &HYDRO,
             row.hydro_id.0,
             None,
@@ -894,6 +934,7 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.line_bounds {
         check_row_stage_range(
+            data,
             &LINE,
             row.line_id.0,
             None,
@@ -904,6 +945,7 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.pumping_bounds {
         check_row_stage_range(
+            data,
             &PUMPING,
             row.station_id.0,
             None,
@@ -914,6 +956,7 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.contract_bounds {
         check_row_stage_range(
+            data,
             &CONTRACT,
             row.contract_id.0,
             None,
@@ -924,6 +967,7 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
     }
     for row in &data.hydro_unit_group_bounds {
         check_row_stage_range(
+            data,
             &HYDRO_UNIT_GROUP,
             row.hydro_id.0,
             Some(row.hydro_unit_group_id.0),
@@ -941,6 +985,7 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
         }
         previous = Some(key);
         check_row_stage_range(
+            data,
             &BUS_DEFICIT,
             row.bus_id.0,
             None,
@@ -952,6 +997,7 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
 }
 
 fn check_row_stage_range(
+    data: &ParsedData,
     meta: &FamilyMeta,
     entity_id: i32,
     group_id: Option<i32>,
@@ -963,6 +1009,7 @@ fn check_row_stage_range(
         return;
     }
 
+    let subject = meta.subject(data, entity_id);
     let entity_label = meta.entity_label;
     let group_entity = group_id_entity_clause(group_id);
     let entity_str = format!("{entity_label}={entity_id}{group_entity}, stage_id={stage_id}");
@@ -970,8 +1017,7 @@ fn check_row_stage_range(
         meta.file,
         Some(entity_str),
         BlockBoundsDiagnostic::StageUnknown {
-            family: meta.family,
-            entity_id,
+            subject,
             group_id,
             row_label: meta.row_label,
             stage_id,
@@ -1006,6 +1052,7 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
     let mut thermal_seen = HashSet::new();
     for row in &data.thermal_bounds {
         check_row_columns(
+            data,
             &THERMAL,
             row.thermal_id.0,
             None,
@@ -1024,6 +1071,7 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
     let mut hydro_seen = HashSet::new();
     for row in &data.hydro_bounds {
         check_row_columns(
+            data,
             &HYDRO,
             row.hydro_id.0,
             None,
@@ -1053,6 +1101,7 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
     let mut line_seen = HashSet::new();
     for row in &data.line_bounds {
         check_row_columns(
+            data,
             &LINE,
             row.line_id.0,
             None,
@@ -1067,6 +1116,7 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
     let mut pumping_seen = HashSet::new();
     for row in &data.pumping_bounds {
         check_row_columns(
+            data,
             &PUMPING,
             row.station_id.0,
             None,
@@ -1081,6 +1131,7 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
     let mut contract_seen = HashSet::new();
     for row in &data.contract_bounds {
         check_row_columns(
+            data,
             &CONTRACT,
             row.contract_id.0,
             None,
@@ -1099,6 +1150,7 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
     let mut hydro_unit_group_seen = HashSet::new();
     for row in &data.hydro_unit_group_bounds {
         check_row_columns(
+            data,
             &HYDRO_UNIT_GROUP,
             row.hydro_id.0,
             Some(row.hydro_unit_group_id.0),
@@ -1118,6 +1170,7 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
     let mut generic_constraint_seen = HashSet::new();
     for row in &data.generic_constraint_bounds {
         check_row_columns(
+            data,
             &GENERIC_CONSTRAINT,
             row.constraint_id,
             None,
@@ -1140,6 +1193,7 @@ fn check_duplicate_penalty_override_rows(data: &ParsedData, ctx: &mut Validation
     let mut bus_seen = HashSet::new();
     for row in &data.penalty_overrides_bus {
         check_row_columns(
+            data,
             &BUS_PENALTY,
             row.bus_id.0,
             None,
@@ -1154,6 +1208,7 @@ fn check_duplicate_penalty_override_rows(data: &ParsedData, ctx: &mut Validation
     let mut line_seen = HashSet::new();
     for row in &data.penalty_overrides_line {
         check_row_columns(
+            data,
             &LINE_PENALTY,
             row.line_id.0,
             None,
@@ -1168,6 +1223,7 @@ fn check_duplicate_penalty_override_rows(data: &ParsedData, ctx: &mut Validation
     let mut hydro_seen = HashSet::new();
     for row in &data.penalty_overrides_hydro {
         check_row_columns(
+            data,
             &HYDRO_PENALTY,
             row.hydro_id.0,
             None,
@@ -1237,6 +1293,7 @@ fn check_duplicate_penalty_override_rows(data: &ParsedData, ctx: &mut Validation
     let mut ncs_seen = HashSet::new();
     for row in &data.penalty_overrides_ncs {
         check_row_columns(
+            data,
             &NCS_PENALTY,
             row.source_id.0,
             None,
@@ -1268,7 +1325,7 @@ fn check_duplicate_bus_deficit_rows(data: &ParsedData, ctx: &mut ValidationConte
                 BUS_DEFICIT.entity_label
             )),
             BlockBoundsDiagnostic::BusDeficitSegmentDuplicate {
-                bus_id,
+                bus: bus_label(&data.buses, EntityId(bus_id)),
                 segment_index,
                 stage_id,
                 block_id,
@@ -1283,6 +1340,7 @@ fn check_duplicate_bus_deficit_rows(data: &ParsedData, ctx: &mut ValidationConte
 type DuplicateRowKey = (i32, Option<i32>, i32, Option<i32>, &'static str);
 
 fn check_row_columns(
+    data: &ParsedData,
     meta: &FamilyMeta,
     entity_id: i32,
     group_id: Option<i32>,
@@ -1299,6 +1357,7 @@ fn check_row_columns(
         if seen.insert((entity_id, group_id, stage_id, block_id, column)) {
             continue;
         }
+        let subject = meta.subject(data, entity_id);
         let entity_label = meta.entity_label;
         let group_entity = group_id_entity_clause(group_id);
         ctx.record(
@@ -1307,8 +1366,7 @@ fn check_row_columns(
                 "{entity_label}={entity_id}{group_entity}, stage_id={stage_id}"
             )),
             BlockBoundsDiagnostic::ColumnDuplicate {
-                family: meta.family,
-                entity_id,
+                subject,
                 group_id,
                 row_label: meta.row_label,
                 column,
@@ -1340,30 +1398,31 @@ pub(super) fn check_block_id_on_ineligible_column(data: &ParsedData, ctx: &mut V
             continue;
         };
         let (hydro_id, stage_id) = (row.hydro_id.0, row.stage_id);
+        let hydro = hydro_label(&data.hydros, row.hydro_id);
         let findings = [
             row.min_storage_hm3
                 .map(|_| BlockBoundsDiagnostic::BlockIdOnStorageBound {
-                    hydro_id,
+                    hydro: hydro.clone(),
                     stage_id,
                     column: "min_storage_hm3",
                     block_id,
                 }),
             row.max_storage_hm3
                 .map(|_| BlockBoundsDiagnostic::BlockIdOnStorageBound {
-                    hydro_id,
+                    hydro: hydro.clone(),
                     stage_id,
                     column: "max_storage_hm3",
                     block_id,
                 }),
             row.filling_min_rate_m3s
                 .map(|_| BlockBoundsDiagnostic::BlockIdOnFillingRate {
-                    hydro_id,
+                    hydro: hydro.clone(),
                     stage_id,
                     block_id,
                 }),
             row.water_withdrawal_m3s
                 .map(|_| BlockBoundsDiagnostic::BlockIdOnWaterWithdrawal {
-                    hydro_id,
+                    hydro: hydro.clone(),
                     stage_id,
                     block_id,
                 }),
@@ -1419,7 +1478,7 @@ pub(super) fn check_block_id_on_anticipated_thermal(
             THERMAL.file,
             Some(entity_str),
             BlockBoundsDiagnostic::BlockIdOnAnticipatedThermal {
-                thermal_id,
+                thermal: thermal_label(&data.thermals, row.thermal_id),
                 stage_id,
                 block_id: b,
             },
@@ -1465,6 +1524,7 @@ pub(super) fn check_bound_raises_declared_capacity(data: &ParsedData, ctx: &mut 
             let tolerance = envelope_tolerance(declared_value);
             if value > declared_value + tolerance {
                 emit_raises_declared_capacity_error(
+                    data,
                     row.hydro_id.0,
                     row.stage_id,
                     row.block_id,
@@ -1479,6 +1539,7 @@ pub(super) fn check_bound_raises_declared_capacity(data: &ParsedData, ctx: &mut 
 }
 
 fn emit_raises_declared_capacity_error(
+    data: &ParsedData,
     entity_id: i32,
     stage_id: i32,
     block_id: Option<i32>,
@@ -1487,13 +1548,14 @@ fn emit_raises_declared_capacity_error(
     value: f64,
     ctx: &mut ValidationContext,
 ) {
+    let hydro = hydro_label(&data.hydros, EntityId(entity_id));
     let entity_label = HYDRO.entity_label;
     let entity_str = format!("{entity_label}={entity_id}, stage_id={stage_id}");
     ctx.record(
         HYDRO.file,
         Some(entity_str),
         BlockBoundsDiagnostic::BoundRaisesPlantCapacity {
-            hydro_id: entity_id,
+            hydro,
             stage_id,
             block_id,
             column,
@@ -1521,7 +1583,7 @@ pub(super) fn check_bound_widens_reservoir_range(data: &ParsedData, ctx: &mut Va
             .max_storage_hm3
             .filter(|&value| value > ceiling + envelope_tolerance(ceiling))
             .map(|value| BlockBoundsDiagnostic::BoundAboveReservoirMaximum {
-                hydro_id,
+                hydro: hydro.label(),
                 stage_id,
                 block_id,
                 value,
@@ -1531,7 +1593,7 @@ pub(super) fn check_bound_widens_reservoir_range(data: &ParsedData, ctx: &mut Va
             .min_storage_hm3
             .filter(|&value| value < floor - envelope_tolerance(floor))
             .map(|value| BlockBoundsDiagnostic::BoundBelowReservoirMinimum {
-                hydro_id,
+                hydro: hydro.label(),
                 stage_id,
                 block_id,
                 value,
@@ -1591,6 +1653,7 @@ pub(super) fn check_group_bound_raises_declared_capacity(
             let tolerance = envelope_tolerance(declared_value);
             if value > declared_value + tolerance {
                 emit_group_raises_declared_capacity_error(
+                    data,
                     row.hydro_id.0,
                     row.hydro_unit_group_id.0,
                     row.stage_id,
@@ -1606,6 +1669,7 @@ pub(super) fn check_group_bound_raises_declared_capacity(
 }
 
 fn emit_group_raises_declared_capacity_error(
+    data: &ParsedData,
     hydro_id: i32,
     group_id: i32,
     stage_id: i32,
@@ -1615,6 +1679,7 @@ fn emit_group_raises_declared_capacity_error(
     value: f64,
     ctx: &mut ValidationContext,
 ) {
+    let hydro = hydro_label(&data.hydros, EntityId(hydro_id));
     let entity_label = HYDRO_UNIT_GROUP.entity_label;
     let group_entity = group_id_entity_clause(Some(group_id));
     let entity_str = format!("{entity_label}={hydro_id}{group_entity}, stage_id={stage_id}");
@@ -1622,7 +1687,7 @@ fn emit_group_raises_declared_capacity_error(
         HYDRO_UNIT_GROUP.file,
         Some(entity_str),
         BlockBoundsDiagnostic::BoundRaisesGroupCapacity {
-            hydro_id,
+            hydro,
             group_id,
             stage_id,
             block_id,
@@ -1648,8 +1713,8 @@ mod tests {
 
     use novomodelo_core::temporal::PolicyGraphType;
     use novomodelo_core::{
-        AnticipatedCommitmentHistory, AnticipatedConfig, DeficitSegment, EntityId, HorizonGraph,
-        Hydro,
+        AnticipatedCommitmentHistory, AnticipatedConfig, DeficitSegment, EntityId, EntityLabel,
+        HorizonGraph, Hydro,
     };
 
     use chrono::NaiveDate;
@@ -2035,6 +2100,14 @@ mod tests {
         data.generic_constraint_bounds = vec![generic_constraint_row(1, 0, Some(1))];
 
         let errors = bound_range_errors(&data);
+        assert!(
+            errors.iter().any(|e| e.message() == "Hydro (id=1): hydro_bounds row at stage_id=0 has block_id=1 but stage 0 declares only 1 block(s) (valid range: 0..1)"),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.message() == "Thermal (id=1): thermal_bounds row at stage_id=0 has block_id=1 but stage 0 declares only 1 block(s) (valid range: 0..1)"),
+            "{errors:?}"
+        );
         assert_eq!(
             errors.len(),
             6,
@@ -2048,6 +2121,31 @@ mod tests {
         assert_eq!(
             files, expected,
             "expected all six family files to be present"
+        );
+    }
+
+    #[test]
+    fn test_block_id_out_of_range_cites_the_registered_plant() {
+        let mut data = make_data(
+            two_hydro_capacity_study(),
+            vec![],
+            vec![],
+            two_stage_study_stages(),
+            vec![],
+            vec![],
+        );
+        data.hydros[0].name = "FURNAS".to_string();
+        data.hydro_bounds = vec![hydro_row(1, 1, Some(2))];
+
+        let messages: Vec<String> = bound_range_errors(&data)
+            .into_iter()
+            .map(|e| e.message())
+            .collect();
+        assert_eq!(
+            messages,
+            vec![
+                r#"Hydro "FURNAS" (id=1): hydro_bounds row at stage_id=1 has block_id=2 but stage 1 declares only 2 block(s) (valid range: 0..2)"#
+            ]
         );
     }
 
@@ -2182,7 +2280,7 @@ mod tests {
         );
         for stage_id in ["stage_id=2", "stage_id=3", "stage_id=-1"] {
             assert!(
-                errors.iter().any(|e| e.message().contains("Thermal 1")
+                errors.iter().any(|e| e.message().contains("Thermal (id=1)")
                     && e.message().contains(stage_id)
                     && e.message().contains("not a declared study stage")),
                 "expected a {stage_id} finding: {errors:?}"
@@ -2219,8 +2317,12 @@ mod tests {
             errors.iter().all(|e| e.message().contains("stage_id=0")),
             "the declared stage_id=3 rows must be admitted: {errors:?}"
         );
-        assert!(errors.iter().any(|e| e.message().contains("Thermal 1")));
-        assert!(errors.iter().any(|e| e.message().contains("Hydro 1")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message().contains("Thermal (id=1)"))
+        );
+        assert!(errors.iter().any(|e| e.message().contains("Hydro (id=1)")));
     }
 
     #[test]
@@ -2256,13 +2358,13 @@ mod tests {
             "expected exactly two errors, got: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message().contains("Hydro 1")
+            errors.iter().any(|e| e.message().contains("Hydro (id=1)")
                 && e.message().contains("stage_id=2")
                 && e.message().contains("not a declared study stage")),
             "expected a stage_id=2 finding: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message().contains("Hydro 1")
+            errors.iter().any(|e| e.message().contains("Hydro (id=1)")
                 && e.message().contains("stage_id=-1")
                 && e.message().contains("not a declared study stage")),
             "expected a stage_id=-1 finding: {errors:?}"
@@ -2586,6 +2688,10 @@ mod tests {
         ];
 
         let errors = duplicate_errors(&data);
+        assert!(
+            errors.iter().any(|e| e.message() == "Hydro (id=1): hydro_bounds sets max_turbined_m3s twice for stage_id=0, block_id=1"),
+            "{errors:?}"
+        );
         assert_eq!(
             errors.len(),
             2,
@@ -2671,6 +2777,10 @@ mod tests {
         ];
 
         let errors = duplicate_errors(&data);
+        assert!(
+            errors.iter().any(|e| e.message() == "Hydro (id=1): hydro_bounds sets min_spillage_m3s twice for stage_id=0, block_id=0"),
+            "{errors:?}"
+        );
         assert_eq!(
             errors.len(),
             1,
@@ -2710,6 +2820,10 @@ mod tests {
         data.hydro_unit_group_bounds = vec![group_bounds_row(7, 3, 0, Some(5))];
 
         let errors = group_bound_errors_of_kind(&data, ErrorKind::BusinessRuleViolation);
+        assert!(
+            errors.iter().any(|e| e.message() == "Hydro (id=7), unit group 3: hydro_unit_group_bounds row at stage_id=0 has block_id=5 but stage 0 declares only 2 block(s) (valid range: 0..2)"),
+            "{errors:?}"
+        );
         assert_eq!(
             errors.len(),
             1,
@@ -2783,6 +2897,10 @@ mod tests {
         ];
 
         let errors = group_bound_errors_of_kind(&data, ErrorKind::DuplicateId);
+        assert!(
+            errors.iter().any(|e| e.message() == "Hydro (id=1), unit group 2: hydro_unit_group_bounds sets min_generation_mw twice for stage_id=0, block_id=1"),
+            "{errors:?}"
+        );
         assert_eq!(
             errors.len(),
             1,
@@ -2819,7 +2937,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message().contains("Hydro unit group 1")
+                .any(|e| e.message().contains("Hydro (id=1), unit group 3")
                     && e.message().contains("unit group 3")
                     && e.message().contains("stage_id=2")
                     && e.message().contains("not a declared study stage")),
@@ -2828,7 +2946,7 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message().contains("Hydro unit group 1")
+                .any(|e| e.message().contains("Hydro (id=1), unit group 3")
                     && e.message().contains("unit group 3")
                     && e.message().contains("stage_id=-1")
                     && e.message().contains("not a declared study stage")),
@@ -2840,10 +2958,11 @@ mod tests {
 
     #[test]
     fn test_bus_deficit_override_block_id_out_of_range_reported_once_per_key() {
-        let data = bus_deficit_data(vec![
+        let mut data = bus_deficit_data(vec![
             deficit_row(1, 1, Some(4), 0, Some(100.0)),
             deficit_row(1, 1, Some(4), 1, None),
         ]);
+        data.buses[0].name = "SUDESTE".to_string();
 
         let errors = bus_deficit_errors_of_kind(&data, ErrorKind::BusinessRuleViolation);
         assert_eq!(
@@ -2853,7 +2972,7 @@ mod tests {
         );
         assert!(
             errors[0].message().contains(
-                "Bus 1: penalty_overrides_bus_deficit row at stage_id=1 has block_id=4 but \
+                "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit row at stage_id=1 has block_id=4 but \
                  stage 1 declares only 2 block(s)"
             ),
             "message: {}",
@@ -2863,12 +2982,13 @@ mod tests {
 
     #[test]
     fn test_bus_deficit_override_undeclared_stage_reported_once() {
-        let data = bus_deficit_data(vec![
+        let mut data = bus_deficit_data(vec![
             deficit_row(1, 7, None, 0, Some(100.0)),
             deficit_row(1, 7, None, 1, None),
             deficit_row(1, 7, Some(0), 0, Some(100.0)),
             deficit_row(1, 7, Some(0), 1, None),
         ]);
+        data.buses[0].name = "SUDESTE".to_string();
 
         let errors = bus_deficit_errors_of_kind(&data, ErrorKind::BusinessRuleViolation);
         assert_eq!(
@@ -2878,7 +2998,7 @@ mod tests {
         );
         assert!(
             errors[0].message().contains(
-                "Bus 1: penalty_overrides_bus_deficit override names stage_id=7, which is not a \
+                "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit override names stage_id=7, which is not a \
                  declared study stage"
             ),
             "message: {}",
@@ -2888,12 +3008,13 @@ mod tests {
 
     #[test]
     fn test_bus_deficit_override_duplicate_segment_index_rejected() {
-        let data = bus_deficit_data(vec![
+        let mut data = bus_deficit_data(vec![
             deficit_row(1, 0, None, 0, Some(100.0)),
             deficit_row(1, 0, None, 1, None),
             deficit_row(1, 0, None, 1, None),
             deficit_row(1, 0, None, 1, None),
         ]);
+        data.buses[0].name = "SUDESTE".to_string();
 
         let errors = bus_deficit_errors_of_kind(&data, ErrorKind::DuplicateId);
         assert_eq!(
@@ -2903,7 +3024,7 @@ mod tests {
         );
         assert_eq!(
             errors[0].message(),
-            "Bus 1: penalty_overrides_bus_deficit sets depth_mw of segment_index=1 twice for \
+            "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit sets depth_mw of segment_index=1 twice for \
              stage_id=0, stage-wide"
         );
     }
@@ -3068,7 +3189,7 @@ mod tests {
                 penalty_finding(
                     "penalty_overrides_bus",
                     "bus_id=1, stage_id=0",
-                    "Bus 1: penalty_overrides_bus sets excess_cost twice for stage_id=0, stage-wide",
+                    "Bus (id=1): penalty_overrides_bus sets excess_cost twice for stage_id=0, stage-wide",
                 ),
                 penalty_finding(
                     "penalty_overrides_line",
@@ -3079,7 +3200,7 @@ mod tests {
                 penalty_finding(
                     "penalty_overrides_hydro",
                     "hydro_id=3, stage_id=0",
-                    "Hydro 3: penalty_overrides_hydro sets spillage_cost twice for stage_id=0, \
+                    "Hydro (id=3): penalty_overrides_hydro sets spillage_cost twice for stage_id=0, \
                      stage-wide",
                 ),
                 penalty_finding(
@@ -3180,7 +3301,7 @@ mod tests {
         let expected = [penalty_finding(
             "penalty_overrides_hydro",
             "hydro_id=3, stage_id=0",
-            "Hydro 3: penalty_overrides_hydro sets spillage_cost twice for stage_id=0, stage-wide",
+            "Hydro (id=3): penalty_overrides_hydro sets spillage_cost twice for stage_id=0, stage-wide",
         )];
 
         for order in [
@@ -3212,13 +3333,13 @@ mod tests {
             penalty_finding(
                 "penalty_overrides_hydro",
                 "hydro_id=3, stage_id=0",
-                "Hydro 3: penalty_overrides_hydro sets evaporation_violation_pos_cost twice for \
+                "Hydro (id=3): penalty_overrides_hydro sets evaporation_violation_pos_cost twice for \
                  stage_id=0, stage-wide",
             ),
             penalty_finding(
                 "penalty_overrides_hydro",
                 "hydro_id=3, stage_id=0",
-                "Hydro 3: penalty_overrides_hydro sets water_withdrawal_violation_neg_cost twice \
+                "Hydro (id=3): penalty_overrides_hydro sets water_withdrawal_violation_neg_cost twice \
                  for stage_id=0, stage-wide",
             ),
         ];
@@ -3285,7 +3406,7 @@ mod tests {
         ] {
             assert!(
                 errors.iter().any(|e| e.message().contains(column)
-                    && e.message().contains(&format!("Hydro {hydro_id}"))
+                    && e.message().contains(&format!("Hydro (id={hydro_id})"))
                     && e.message().contains(&format!("stage_id={stage_id}"))),
                 "expected an error naming {column} on hydro {hydro_id} stage {stage_id}: {errors:?}"
             );
@@ -3425,6 +3546,7 @@ mod tests {
     #[test]
     fn test_block_row_rejected_on_anticipated_thermal_only() {
         let mut anticipated_thermal = make_thermal(1, 0.0, 500.0);
+        anticipated_thermal.name = "ANGRA 1".to_string();
         anticipated_thermal.anticipated_config = Some(AnticipatedConfig::LeadStages(1));
         let plain_thermal = make_thermal(2, 0.0, 500.0);
         let mut data = make_data(
@@ -3473,17 +3595,19 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message().contains("Thermal 1") && e.message().contains("stage_id=0")),
+                .any(|e| e.message().contains("Thermal \"ANGRA 1\" (id=1)")
+                    && e.message().contains("stage_id=0")),
             "expected an error naming Thermal 1 at stage_id=0: {errors:?}"
         );
         assert!(
             errors
                 .iter()
-                .any(|e| e.message().contains("Thermal 1") && e.message().contains("stage_id=1")),
+                .any(|e| e.message().contains("Thermal \"ANGRA 1\" (id=1)")
+                    && e.message().contains("stage_id=1")),
             "expected an error naming Thermal 1 at stage_id=1: {errors:?}"
         );
         assert!(
-            !errors.iter().any(|e| e.message().contains("Thermal 2")),
+            !errors.iter().any(|e| e.message().contains("(id=2)")),
             "no error may name Thermal 2 (the plain thermal): {errors:?}"
         );
     }
@@ -3491,6 +3615,7 @@ mod tests {
     #[test]
     fn test_cost_only_block_row_rejected_on_anticipated_thermal() {
         let mut anticipated_thermal = make_thermal(1, 0.0, 500.0);
+        anticipated_thermal.name = "ANGRA 1".to_string();
         anticipated_thermal.anticipated_config = Some(AnticipatedConfig::LeadStages(1));
         let mut data = make_data(
             vec![],
@@ -3521,10 +3646,10 @@ mod tests {
         );
         let msg = &errors[0].message();
         assert!(
-            msg.contains("Thermal 1")
+            msg.contains(r#"Thermal "ANGRA 1" (id=1)"#)
                 && msg.contains("stage_id=0")
                 && msg.contains("anticipated_config"),
-            "expected the anticipated-thermal error naming Thermal 1 at stage_id=0: {msg}"
+            "expected the anticipated-thermal error naming thermal 1 at stage_id=0: {msg}"
         );
         assert!(
             !errors
@@ -3546,6 +3671,7 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.hydro_bounds = vec![HydroBoundsRow {
             max_turbined_m3s: Some(900.0),
             max_generation_mw: Some(400.0),
@@ -3553,6 +3679,10 @@ mod tests {
         }];
 
         let errors = capacity_raise_errors(&data);
+        assert!(
+            errors.iter().any(|e| e.message() == r#"Hydro "FURNAS" (id=1): hydro_bounds row at stage_id=0 sets max_turbined_m3s=900, raising it above the plant's declared max_turbined_m3s (600) in system/hydros.json; declare the plant at its final (post-uprate) max_turbined_m3s instead and add hydro_bounds rows tightening the earlier stages down to their true value"#),
+            "{errors:?}"
+        );
         assert_eq!(
             errors.len(),
             1,
@@ -3564,7 +3694,7 @@ mod tests {
             "constraints/hydro_bounds.parquet"
         );
         assert!(
-            err.message().contains("Hydro 1"),
+            err.message().contains(r#"Hydro "FURNAS" (id=1)"#),
             "message: {}",
             err.message()
         );
@@ -3666,6 +3796,7 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.hydro_bounds = vec![HydroBoundsRow {
             max_turbined_m3s: Some(600.0),
             max_generation_mw: Some(900.0),
@@ -3673,13 +3804,17 @@ mod tests {
         }];
 
         let errors = capacity_raise_errors(&data);
+        assert!(
+            errors.iter().any(|e| e.message() == r#"Hydro "FURNAS" (id=1): hydro_bounds row at stage_id=0 sets max_generation_mw=900, raising it above the plant's declared max_generation_mw (400) in system/hydros.json; declare the plant at its final (post-uprate) max_generation_mw instead and add hydro_bounds rows tightening the earlier stages down to their true value"#),
+            "{errors:?}"
+        );
         assert_eq!(
             errors.len(),
             1,
             "expected exactly one error, got: {errors:?}"
         );
         let msg = &errors[0].message();
-        assert!(msg.contains("Hydro 1"), "message: {msg}");
+        assert!(msg.contains(r#"Hydro "FURNAS" (id=1)"#), "message: {msg}");
         assert!(msg.contains("max_generation_mw"), "message: {msg}");
         assert!(msg.contains("400"), "message: {msg}");
         assert!(msg.contains("900"), "message: {msg}");
@@ -3764,10 +3899,11 @@ mod tests {
 
     #[test]
     fn test_bounds_row_storage_above_the_reservoir_is_rejected() {
-        let data = reservoir_study_data(vec![HydroBoundsRow {
+        let mut data = reservoir_study_data(vec![HydroBoundsRow {
             max_storage_hm3: Some(500.0),
             ..hydro_row(1, 0, None)
         }]);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let errors = reservoir_range_errors(&data);
         assert_eq!(
@@ -3783,7 +3919,7 @@ mod tests {
         assert_eq!(err.entity.as_deref(), Some("hydro_id=1, stage_id=0"));
         assert_eq!(
             err.message(),
-            "Hydro 1: hydro_bounds row at stage_id=0 sets max_storage_hm3=500, above the \
+            "Hydro \"FURNAS\" (id=1): hydro_bounds row at stage_id=0 sets max_storage_hm3=500, above the \
              reservoir's max_storage_hm3 (400) in system/hydros.json; a stage's storage \
              bounds must lie within the reservoir's range"
         );
@@ -3791,10 +3927,11 @@ mod tests {
 
     #[test]
     fn test_bounds_row_storage_below_the_dead_volume_is_rejected() {
-        let data = reservoir_study_data(vec![HydroBoundsRow {
+        let mut data = reservoir_study_data(vec![HydroBoundsRow {
             min_storage_hm3: Some(20.0),
             ..hydro_row(1, 1, None)
         }]);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let errors = reservoir_range_errors(&data);
         assert_eq!(
@@ -3804,7 +3941,7 @@ mod tests {
         );
         assert_eq!(
             errors[0].message(),
-            "Hydro 1: hydro_bounds row at stage_id=1 sets min_storage_hm3=20, below the \
+            "Hydro \"FURNAS\" (id=1): hydro_bounds row at stage_id=1 sets min_storage_hm3=20, below the \
              reservoir's min_storage_hm3 (50) in system/hydros.json; a stage's storage \
              bounds must lie within the reservoir's range"
         );
@@ -3991,12 +4128,17 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.hydro_unit_group_bounds = vec![HydroUnitGroupBoundsRow {
             max_turbined_m3s: Some(350.0),
             ..group_bounds_row(1, 5, 0, None)
         }];
 
         let errors = group_capacity_raise_errors(&data);
+        assert!(
+            errors.iter().any(|e| e.message() == r#"Hydro "FURNAS" (id=1), unit group 5: hydro_unit_group_bounds row at stage_id=0 sets max_turbined_m3s=350, raising it above the group's declared max_turbined_m3s (300) in system/hydros.json; declare the group at its final (post-uprate) max_turbined_m3s instead and add hydro_unit_group_bounds rows tightening the earlier stages down to their true value"#),
+            "{errors:?}"
+        );
         assert_eq!(
             errors.len(),
             1,
@@ -4118,14 +4260,13 @@ mod tests {
 
     #[test]
     fn block_bounds_display_matches_the_pre_migration_text() {
-        use super::{BlockBoundsDiagnostic as D, BoundFamily};
+        use super::{BlockBoundsDiagnostic as D, BoundFamily, BoundSubject};
 
         let storage_tail = "but storage bounds are stage-level and have no per-block variable; remove the block_id or move the value to a stage-wide row";
         let table: Vec<(D, &str, String)> = vec![
             (
                 D::BlockIdOutOfRange {
-                    family: BoundFamily::Thermal,
-                    entity_id: 3,
+                    subject: BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
                     group_id: None,
                     row_label: "thermal_bounds",
                     stage_id: 2,
@@ -4133,12 +4274,26 @@ mod tests {
                     block_count: 3,
                 },
                 "semantic.5a.35",
-                "Thermal 3: thermal_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)".into(),
+                "Thermal \"ANGRA 1\" (id=3): thermal_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)".into(),
             ),
             (
                 D::BlockIdOutOfRange {
-                    family: BoundFamily::HydroUnitGroup,
-                    entity_id: 3,
+                    subject: BoundSubject::ById {
+                        family: BoundFamily::Line,
+                        id: 3,
+                    },
+                    group_id: None,
+                    row_label: "line_bounds",
+                    stage_id: 2,
+                    block_id: 5,
+                    block_count: 3,
+                },
+                "semantic.5a.35",
+                "Line 3: line_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)".into(),
+            ),
+            (
+                D::BlockIdOutOfRange {
+                    subject: BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
                     group_id: Some(2),
                     row_label: "hydro_unit_group_bounds",
                     stage_id: 2,
@@ -4146,54 +4301,51 @@ mod tests {
                     block_count: 3,
                 },
                 "semantic.5a.35",
-                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds row at stage_id=2 has block_id=-1 but stage 2 declares only 3 block(s) (valid range: 0..3)".into(),
+                "Hydro \"FURNAS\" (id=3), unit group 2: hydro_unit_group_bounds row at stage_id=2 has block_id=-1 but stage 2 declares only 3 block(s) (valid range: 0..3)".into(),
             ),
             (
                 D::StageUnknown {
-                    family: BoundFamily::Thermal,
-                    entity_id: 3,
+                    subject: BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
                     group_id: None,
                     row_label: "thermal_bounds",
                     stage_id: 9,
                 },
                 "semantic.5a.49",
-                "Thermal 3: thermal_bounds override names stage_id=9, which is not a declared study stage".into(),
+                "Thermal \"ANGRA 1\" (id=3): thermal_bounds override names stage_id=9, which is not a declared study stage".into(),
             ),
             (
                 D::StageUnknown {
-                    family: BoundFamily::HydroUnitGroup,
-                    entity_id: 3,
+                    subject: BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
                     group_id: Some(2),
                     row_label: "hydro_unit_group_bounds",
                     stage_id: 9,
                 },
                 "semantic.5a.49",
-                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds override names stage_id=9, which is not a declared study stage".into(),
+                "Hydro \"FURNAS\" (id=3), unit group 2: hydro_unit_group_bounds override names stage_id=9, which is not a declared study stage".into(),
             ),
             (
                 D::BusDeficitSegmentDuplicate {
-                    bus_id: 1,
+                    bus: EntityLabel::bus("SUDESTE", EntityId(1)),
                     segment_index: 0,
                     stage_id: 2,
                     block_id: None,
                 },
                 "semantic.5a.36",
-                "Bus 1: penalty_overrides_bus_deficit sets depth_mw of segment_index=0 twice for stage_id=2, stage-wide".into(),
+                "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit sets depth_mw of segment_index=0 twice for stage_id=2, stage-wide".into(),
             ),
             (
                 D::BusDeficitSegmentDuplicate {
-                    bus_id: 1,
+                    bus: EntityLabel::bus("SUDESTE", EntityId(1)),
                     segment_index: 0,
                     stage_id: 2,
                     block_id: Some(1),
                 },
                 "semantic.5a.36",
-                "Bus 1: penalty_overrides_bus_deficit sets depth_mw of segment_index=0 twice for stage_id=2, block_id=1".into(),
+                "Bus \"SUDESTE\" (id=1): penalty_overrides_bus_deficit sets depth_mw of segment_index=0 twice for stage_id=2, block_id=1".into(),
             ),
             (
                 D::ColumnDuplicate {
-                    family: BoundFamily::Thermal,
-                    entity_id: 3,
+                    subject: BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
                     group_id: None,
                     row_label: "thermal_bounds",
                     column: "max_generation_mw",
@@ -4201,12 +4353,11 @@ mod tests {
                     block_id: None,
                 },
                 "semantic.5a.36",
-                "Thermal 3: thermal_bounds sets max_generation_mw twice for stage_id=2, stage-wide".into(),
+                "Thermal \"ANGRA 1\" (id=3): thermal_bounds sets max_generation_mw twice for stage_id=2, stage-wide".into(),
             ),
             (
                 D::ColumnDuplicate {
-                    family: BoundFamily::HydroUnitGroup,
-                    entity_id: 3,
+                    subject: BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
                     group_id: Some(2),
                     row_label: "hydro_unit_group_bounds",
                     column: "max_generation_mw",
@@ -4214,58 +4365,58 @@ mod tests {
                     block_id: Some(1),
                 },
                 "semantic.5a.36",
-                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds sets max_generation_mw twice for stage_id=2, block_id=1".into(),
+                "Hydro \"FURNAS\" (id=3), unit group 2: hydro_unit_group_bounds sets max_generation_mw twice for stage_id=2, block_id=1".into(),
             ),
             (
                 D::BlockIdOnStorageBound {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     column: "min_storage_hm3",
                     block_id: 1,
                 },
                 "semantic.5a.37",
-                format!("Hydro 3: hydro_bounds row at stage_id=2 sets min_storage_hm3 with block_id=1, {storage_tail}"),
+                format!("Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2 sets min_storage_hm3 with block_id=1, {storage_tail}"),
             ),
             (
                 D::BlockIdOnStorageBound {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     column: "max_storage_hm3",
                     block_id: 1,
                 },
                 "semantic.5a.37",
-                format!("Hydro 3: hydro_bounds row at stage_id=2 sets max_storage_hm3 with block_id=1, {storage_tail}"),
+                format!("Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2 sets max_storage_hm3 with block_id=1, {storage_tail}"),
             ),
             (
                 D::BlockIdOnFillingRate {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: 1,
                 },
                 "semantic.5a.37",
-                "Hydro 3: hydro_bounds row at stage_id=2 sets filling_min_rate_m3s with block_id=1, but the filling schedule is stage-level and has no per-block variable; remove the block_id or move the value to a stage-wide row".into(),
+                "Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2 sets filling_min_rate_m3s with block_id=1, but the filling schedule is stage-level and has no per-block variable; remove the block_id or move the value to a stage-wide row".into(),
             ),
             (
                 D::BlockIdOnWaterWithdrawal {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: 1,
                 },
                 "semantic.5a.37",
-                "Hydro 3: hydro_bounds row at stage_id=2 sets water_withdrawal_m3s with block_id=1, but water withdrawal is stage-level and has no per-block variable; remove the block_id or move the value to a stage-wide row".into(),
+                "Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2 sets water_withdrawal_m3s with block_id=1, but water withdrawal is stage-level and has no per-block variable; remove the block_id or move the value to a stage-wide row".into(),
             ),
             (
                 D::BlockIdOnAnticipatedThermal {
-                    thermal_id: 3,
+                    thermal: EntityLabel::thermal("ANGRA 1", EntityId(3)),
                     stage_id: 2,
                     block_id: 1,
                 },
                 "semantic.5a.38",
-                "Thermal 3: thermal_bounds row at stage_id=2 carries block_id=1, but thermal 3 declares anticipated_config; its commitment decision is stage-level while delivery-stage reconciliation compares each block's bounds, so per-block bounds can make a valid commitment unsatisfiable at training time".into(),
+                "Thermal \"ANGRA 1\" (id=3): thermal_bounds row at stage_id=2 carries block_id=1, but the thermal declares anticipated_config; its commitment decision is stage-level while delivery-stage reconciliation compares each block's bounds, so per-block bounds can make a valid commitment unsatisfiable at training time".into(),
             ),
             (
                 D::BoundRaisesPlantCapacity {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: None,
                     column: "max_turbined_m3s",
@@ -4273,11 +4424,11 @@ mod tests {
                     declared: 500.0,
                 },
                 "semantic.5a.43",
-                "Hydro 3: hydro_bounds row at stage_id=2 sets max_turbined_m3s=600.5, raising it above the plant's declared max_turbined_m3s (500) in system/hydros.json; declare the plant at its final (post-uprate) max_turbined_m3s instead and add hydro_bounds rows tightening the earlier stages down to their true value".into(),
+                "Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2 sets max_turbined_m3s=600.5, raising it above the plant's declared max_turbined_m3s (500) in system/hydros.json; declare the plant at its final (post-uprate) max_turbined_m3s instead and add hydro_bounds rows tightening the earlier stages down to their true value".into(),
             ),
             (
                 D::BoundRaisesPlantCapacity {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: Some(1),
                     column: "max_turbined_m3s",
@@ -4285,44 +4436,44 @@ mod tests {
                     declared: 500.0,
                 },
                 "semantic.5a.43",
-                "Hydro 3: hydro_bounds row at stage_id=2, block_id=1 sets max_turbined_m3s=600.5, raising it above the plant's declared max_turbined_m3s (500) in system/hydros.json; declare the plant at its final (post-uprate) max_turbined_m3s instead and add hydro_bounds rows tightening the earlier stages down to their true value".into(),
+                "Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2, block_id=1 sets max_turbined_m3s=600.5, raising it above the plant's declared max_turbined_m3s (500) in system/hydros.json; declare the plant at its final (post-uprate) max_turbined_m3s instead and add hydro_bounds rows tightening the earlier stages down to their true value".into(),
             ),
             (
                 D::BoundAboveReservoirMaximum {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: None,
                     value: 1200.5,
                     reservoir_max_storage_hm3: 1000.0,
                 },
                 "semantic.5a.68",
-                "Hydro 3: hydro_bounds row at stage_id=2 sets max_storage_hm3=1200.5, above the reservoir's max_storage_hm3 (1000) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
+                "Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2 sets max_storage_hm3=1200.5, above the reservoir's max_storage_hm3 (1000) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
             ),
             (
                 D::BoundBelowReservoirMinimum {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: None,
                     value: 50.5,
                     reservoir_min_storage_hm3: 100.0,
                 },
                 "semantic.5a.68",
-                "Hydro 3: hydro_bounds row at stage_id=2 sets min_storage_hm3=50.5, below the reservoir's min_storage_hm3 (100) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
+                "Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2 sets min_storage_hm3=50.5, below the reservoir's min_storage_hm3 (100) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
             ),
             (
                 D::BoundBelowReservoirMinimum {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     stage_id: 2,
                     block_id: Some(1),
                     value: 50.5,
                     reservoir_min_storage_hm3: 100.0,
                 },
                 "semantic.5a.68",
-                "Hydro 3: hydro_bounds row at stage_id=2, block_id=1 sets min_storage_hm3=50.5, below the reservoir's min_storage_hm3 (100) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
+                "Hydro \"FURNAS\" (id=3): hydro_bounds row at stage_id=2, block_id=1 sets min_storage_hm3=50.5, below the reservoir's min_storage_hm3 (100) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
             ),
             (
                 D::BoundRaisesGroupCapacity {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     group_id: 2,
                     stage_id: 1,
                     block_id: None,
@@ -4331,11 +4482,11 @@ mod tests {
                     declared: 300.0,
                 },
                 "semantic.5a.45",
-                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds row at stage_id=1 sets max_generation_mw=350.5, raising it above the group's declared max_generation_mw (300) in system/hydros.json; declare the group at its final (post-uprate) max_generation_mw instead and add hydro_unit_group_bounds rows tightening the earlier stages down to their true value".into(),
+                "Hydro \"FURNAS\" (id=3), unit group 2: hydro_unit_group_bounds row at stage_id=1 sets max_generation_mw=350.5, raising it above the group's declared max_generation_mw (300) in system/hydros.json; declare the group at its final (post-uprate) max_generation_mw instead and add hydro_unit_group_bounds rows tightening the earlier stages down to their true value".into(),
             ),
             (
                 D::BoundRaisesGroupCapacity {
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     group_id: 2,
                     stage_id: 1,
                     block_id: Some(0),
@@ -4344,7 +4495,7 @@ mod tests {
                     declared: 300.0,
                 },
                 "semantic.5a.45",
-                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds row at stage_id=1, block_id=0 sets max_generation_mw=350.5, raising it above the group's declared max_generation_mw (300) in system/hydros.json; declare the group at its final (post-uprate) max_generation_mw instead and add hydro_unit_group_bounds rows tightening the earlier stages down to their true value".into(),
+                "Hydro \"FURNAS\" (id=3), unit group 2: hydro_unit_group_bounds row at stage_id=1, block_id=0 sets max_generation_mw=350.5, raising it above the group's declared max_generation_mw (300) in system/hydros.json; declare the group at its final (post-uprate) max_generation_mw instead and add hydro_unit_group_bounds rows tightening the earlier stages down to their true value".into(),
             ),
         ];
 

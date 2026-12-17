@@ -351,9 +351,14 @@ impl SummaryText for En {
     const BOUNDARY_DROPPED_LABEL: &'static str = "  Dropped:        ";
     const BOUNDARY_DIMENSION_ONLY: &'static str = "dimension-only load (entity manifest absent)";
 
-    fn boundary_cuts_loaded(&self, loaded: usize, boundary_date: impl Display) -> String {
+    fn boundary_cuts_loaded(
+        &self,
+        loaded: usize,
+        active: usize,
+        boundary_date: impl Display,
+    ) -> String {
         format!(
-            "{}{loaded} (priced at {boundary_date})",
+            "{}{loaded} ({active} active, priced at {boundary_date})",
             Self::BOUNDARY_CUTS_LOADED_LABEL
         )
     }
@@ -679,6 +684,10 @@ impl ErrorText for En {
 
     fn checkpoint_write_prefix(&self, iteration: u64) -> String {
         format!("checkpoint write at iteration {iteration}")
+    }
+
+    fn forward_pass_export_write_prefix(&self, iteration: u64) -> String {
+        format!("forward-pass export write failed at iteration {iteration}")
     }
 
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String {
@@ -1068,8 +1077,13 @@ impl CommandText for En {
         format!("Valid case: {buses} buses, {hydros} hydros, {thermals} thermals, {lines} lines")
     }
 
-    fn validate_boundary_priced(&self, boundary_date: impl Display) -> String {
-        format!("boundary policy priced at {boundary_date}")
+    fn validate_boundary_priced(
+        &self,
+        boundary_date: impl Display,
+        cuts: usize,
+        active: usize,
+    ) -> String {
+        format!("boundary policy priced at {boundary_date}: {cuts} cuts, {active} active")
     }
 
     const VALIDATE_BOUNDARY_DIMENSION_ONLY: &'static str =

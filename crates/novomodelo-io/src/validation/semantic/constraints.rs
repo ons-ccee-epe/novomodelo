@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use novomodelo_core::{
-    ComputedParameter, EntityId, GenericConstraint, ParameterKind, ScalarExpr, ScalarParameter,
-    VariableRef, expand_expression_parameters, temporal::BlockMode,
+    ComputedParameter, EntityId, EntityLabel, GenericConstraint, ParameterKind, ScalarExpr,
+    ScalarParameter, VariableRef, expand_expression_parameters, hydro_label, temporal::BlockMode,
 };
 
 use super::super::{ValidationContext, rules, rules::ValidationRule, schema::ParsedData};
@@ -83,8 +83,8 @@ pub enum ConstraintsDiagnostic {
         ceiling_tag: String,
         /// The mismatched productivity tag.
         productivity_tag: String,
-        /// Hydro id.
-        hydro_id: i32,
+        /// The hydro whose tags are paired.
+        hydro: EntityLabel,
         /// The productivity tag that cancels the ceiling.
         matching_tag: String,
     },
@@ -211,7 +211,7 @@ impl ConstraintsDiagnostic {
                     constraint_name: name(),
                     ceiling_tag: "max_stored_energy".to_owned(),
                     productivity_tag: "equivalent_productivity".to_owned(),
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     matching_tag: "integrated_accumulated_productivity".to_owned(),
                 },
             ),
@@ -315,13 +315,14 @@ impl fmt::Display for ConstraintsDiagnostic {
                 constraint_name,
                 ceiling_tag,
                 productivity_tag,
-                hydro_id,
+                hydro,
                 matching_tag,
             } => write!(
                 f,
-                "Constraint \"{constraint_name}\": pairs {ceiling_tag}({hydro_id}) with {productivity_tag}({hydro_id}) for hydro \
-                 {hydro_id}; the two differ in scope or evaluator and would not \
-                 cancel. The coefficient matching {ceiling_tag} is {matching_tag}."
+                "Constraint \"{constraint_name}\": pairs {ceiling_tag}({hid}) with {productivity_tag}({hid}) for \
+                 {hydro}; the two differ in scope or evaluator and would not \
+                 cancel. The coefficient matching {ceiling_tag} is {matching_tag}.",
+                hid = hydro.id()
             ),
             Self::MixedEnergyUnits {
                 constraint_name,
@@ -572,7 +573,7 @@ pub(super) fn check_productivity_tag_pairing(data: &ParsedData, ctx: &mut Valida
                         constraint_name: constraint.name.clone(),
                         ceiling_tag: ceiling.name.to_owned(),
                         productivity_tag: other.name.to_owned(),
-                        hydro_id: ceiling.hydro_id.0,
+                        hydro: hydro_label(&data.hydros, ceiling.hydro_id),
                         matching_tag: matching.to_owned(),
                     },
                 );
@@ -1891,6 +1892,10 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         check_productivity_tag_pairing(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Constraint "energy_constraint": pairs max_stored_energy(7) with accumulated_productivity(7) for Hydro (id=7); the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy is integrated_accumulated_productivity."#,
+        );
 
         let messages: Vec<String> = ctx
             .warnings()
@@ -2037,6 +2042,10 @@ mod tests {
         let warnings = warnings_for_pair(
             ComputedParameter::IntegratedEquivalentProductivityMwhPerHm3 { hydro_id },
             ComputedParameter::MaxStoredEnergyMwh { hydro_id },
+        );
+        assert!(
+            warnings.iter().any(|e| e == r#"Constraint "energy_constraint": pairs max_stored_energy_mwh(7) with integrated_equivalent_productivity_mwh_per_hm3(7) for Hydro (id=7); the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy_mwh is integrated_accumulated_productivity_mwh_per_hm3."#),
+            "{warnings:?}"
         );
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
@@ -2793,6 +2802,7 @@ mod tests {
     #[test]
     fn constraints_display_matches_the_pre_migration_text() {
         use super::ConstraintsDiagnostic as D;
+        use novomodelo_core::EntityLabel;
 
         let name = || "storage_cap".to_owned();
         let table: Vec<(D, &str, &str)> = vec![
@@ -2844,11 +2854,11 @@ mod tests {
                     constraint_name: name(),
                     ceiling_tag: "max_stored_energy".to_owned(),
                     productivity_tag: "equivalent_productivity".to_owned(),
-                    hydro_id: 3,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
                     matching_tag: "integrated_accumulated_productivity".to_owned(),
                 },
                 "semantic.5a.51",
-                "Constraint \"storage_cap\": pairs max_stored_energy(3) with equivalent_productivity(3) for hydro 3; the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy is integrated_accumulated_productivity.",
+                "Constraint \"storage_cap\": pairs max_stored_energy(3) with equivalent_productivity(3) for Hydro \"FURNAS\" (id=3); the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy is integrated_accumulated_productivity.",
             ),
             (
                 D::MixedEnergyUnits {

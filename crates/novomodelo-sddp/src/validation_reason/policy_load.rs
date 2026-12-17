@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use chrono::NaiveDate;
+use novomodelo_core::EntityLabel;
 use novomodelo_io::{OutputError, policy_checkpoint_remedy};
 
 use crate::cut::SlotRole;
@@ -174,15 +175,15 @@ pub enum PolicyLoadReason {
     HydroMissingFromBoundarySeasons {
         /// The boundary policy path.
         path: PathBuf,
-        /// The hydro id.
-        hydro: i32,
+        /// The hydro.
+        hydro: EntityLabel,
     },
     /// A hydro whose PAR-order count differs between the study and the boundary source.
     ParOrderCountMismatch {
         /// The boundary policy path.
         path: PathBuf,
-        /// The hydro id.
-        hydro: i32,
+        /// The hydro.
+        hydro: EntityLabel,
         /// The study's PAR-order count.
         study: usize,
         /// The boundary source's PAR-order count.
@@ -190,13 +191,13 @@ pub enum PolicyLoadReason {
     },
     /// Hydro storage slots of the study that the boundary source does not price.
     BoundaryPlantsNotPriced {
-        /// The hydro ids, in the study's declaration order.
-        hydros: Vec<i32>,
+        /// The hydros, in the study's declaration order.
+        hydros: Vec<EntityLabel>,
     },
     /// Inflow-lag slots of the study that the boundary source has no coefficient for.
     BoundaryLagCoefficientsMissing {
-        /// Each missing `(hydro id, lag depth)`, in the study's declaration order.
-        missing: Vec<(i32, u32)>,
+        /// Each missing `(hydro, lag depth)`, in the study's declaration order.
+        missing: Vec<(EntityLabel, u32)>,
     },
     /// A boundary source whose resolved pool is shared by several nodes.
     BoundaryPoolSharedByNodes {
@@ -555,7 +556,7 @@ impl fmt::Display for PolicyLoadReason {
             ),
             Self::HydroMissingFromBoundarySeasons { path, hydro } => write!(
                 f,
-                "boundary policy at {}: hydro {hydro} has a modeled inflow season/PAR-order entry \
+                "boundary policy at {}: {hydro} has a modeled inflow season/PAR-order entry \
                  in the current study but none in the boundary source (the boundary was fitted \
                  on a different set of inflow processes)",
                 path.display()
@@ -567,7 +568,7 @@ impl fmt::Display for PolicyLoadReason {
                 source,
             } => write!(
                 f,
-                "boundary policy at {}: hydro {hydro} carries {study} PAR orders in the current \
+                "boundary policy at {}: {hydro} carries {study} PAR orders in the current \
                  study but {source} in the boundary source",
                 path.display()
             ),
@@ -577,7 +578,7 @@ impl fmt::Display for PolicyLoadReason {
                     if index > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "hydro {hydro}")?;
+                    write!(f, "{hydro}")?;
                 }
                 f.write_str("; it was trained on a different set of plants")
             }
@@ -587,7 +588,7 @@ impl fmt::Display for PolicyLoadReason {
                     if index > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "hydro {hydro} at lag depth {depth}")?;
+                    write!(f, "{hydro} at lag depth {depth}")?;
                 }
                 f.write_str(": the boundary is lag-depth-incompatible with the current study")
             }
@@ -631,8 +632,10 @@ impl PolicyLoadReason {
     #[allow(clippy::too_many_lines)]
     #[must_use]
     pub fn samples() -> Vec<(&'static str, Self)> {
+        use novomodelo_core::EntityId;
         use novomodelo_core::test_support::date;
         use novomodelo_io::StateFamily;
+        let hydro = |id: i32| EntityLabel::hydro("Furnas", EntityId(id));
 
         vec![
             (
@@ -804,26 +807,28 @@ impl PolicyLoadReason {
                 "HydroMissingFromBoundarySeasons",
                 Self::HydroMissingFromBoundarySeasons {
                     path: PathBuf::from("runs/source/policy"),
-                    hydro: 7,
+                    hydro: hydro(7),
                 },
             ),
             (
                 "ParOrderCountMismatch",
                 Self::ParOrderCountMismatch {
                     path: PathBuf::from("runs/source/policy"),
-                    hydro: 7,
+                    hydro: hydro(7),
                     study: 12,
                     source: 6,
                 },
             ),
             (
                 "BoundaryPlantsNotPriced",
-                Self::BoundaryPlantsNotPriced { hydros: vec![3, 7] },
+                Self::BoundaryPlantsNotPriced {
+                    hydros: vec![hydro(3), hydro(7)],
+                },
             ),
             (
                 "BoundaryLagCoefficientsMissing",
                 Self::BoundaryLagCoefficientsMissing {
-                    missing: vec![(3, 1), (7, 2)],
+                    missing: vec![(hydro(3), 1), (hydro(7), 2)],
                 },
             ),
             (
@@ -1027,27 +1032,28 @@ mod tests {
             ),
             (
                 "HydroMissingFromBoundarySeasons",
-                "boundary policy at runs/source/policy: hydro 7 has a modeled inflow \
-                 season/PAR-order entry in the current study but none in the boundary source (the \
-                 boundary was fitted on a different set of inflow processes)"
+                "boundary policy at runs/source/policy: Hydro \"Furnas\" (id=7) has a modeled \
+                 inflow season/PAR-order entry in the current study but none in the boundary \
+                 source (the boundary was fitted on a different set of inflow processes)"
                     .to_owned(),
             ),
             (
                 "ParOrderCountMismatch",
-                "boundary policy at runs/source/policy: hydro 7 carries 12 PAR orders in the \
-                 current study but 6 in the boundary source"
+                "boundary policy at runs/source/policy: Hydro \"Furnas\" (id=7) carries 12 PAR \
+                 orders in the current study but 6 in the boundary source"
                     .to_owned(),
             ),
             (
                 "BoundaryPlantsNotPriced",
-                "boundary policy does not price hydro 3, hydro 7; it was trained on a different \
-                 set of plants"
+                "boundary policy does not price Hydro \"Furnas\" (id=3), Hydro \"Furnas\" (id=7); it \
+                 was trained on a different set of plants"
                     .to_owned(),
             ),
             (
                 "BoundaryLagCoefficientsMissing",
-                "boundary policy has no inflow-lag coefficient for hydro 3 at lag depth 1, hydro \
-                 7 at lag depth 2: the boundary is lag-depth-incompatible with the current study"
+                "boundary policy has no inflow-lag coefficient for Hydro \"Furnas\" (id=3) at lag \
+                 depth 1, Hydro \"Furnas\" (id=7) at lag depth 2: the boundary is \
+                 lag-depth-incompatible with the current study"
                     .to_owned(),
             ),
             (

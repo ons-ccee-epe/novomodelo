@@ -4,7 +4,7 @@
 pub const WARNING_CODES: &[(&str, &[&str])] = &[(
     "io.estimation.std_ratio_diverges",
     &[
-        "hydro_id",
+        "hydro",
         "season_a",
         "season_b",
         "divergence",

@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use novomodelo_core::{EntityId, System};
+use novomodelo_core::{EntityId, Hydro, System, hydro_label};
 use novomodelo_io::config::{InflowNonNegativityMethod, InflowResidualDistribution};
 use novomodelo_io::{CaseArtifacts, Config, ErrorKind, LoadError, PolicyMode, ReportEntry};
 
@@ -382,7 +382,10 @@ fn inflow_residual_warnings(
 
     let mut warnings = Vec::new();
     if !nonpositive_means.is_empty() {
-        warnings.push(nonpositive_seasonal_means(&nonpositive_means));
+        warnings.push(nonpositive_seasonal_means(
+            &nonpositive_means,
+            system.hydros(),
+        ));
     }
     if config.modeling.inflow_non_negativity.method == InflowNonNegativityMethod::None {
         warnings.push(InflowResidualWarning::NegativeInflowPossible);
@@ -395,13 +398,13 @@ type NonpositiveMeans = BTreeMap<EntityId, (BTreeSet<usize>, BTreeSet<usize>)>;
 
 const NONPOSITIVE_MEAN_HYDROS_NAMED: usize = 10;
 
-fn nonpositive_seasonal_means(means: &NonpositiveMeans) -> InflowResidualWarning {
+fn nonpositive_seasonal_means(means: &NonpositiveMeans, hydros: &[Hydro]) -> InflowResidualWarning {
     InflowResidualWarning::NonpositiveSeasonalMeans {
         named: means
             .iter()
             .take(NONPOSITIVE_MEAN_HYDROS_NAMED)
             .map(|(&hydro, (seasons, stages))| NonpositiveMeanHydro {
-                hydro,
+                hydro: hydro_label(hydros, hydro),
                 seasons: inclusive_ranges(seasons),
                 stages: inclusive_ranges(stages),
             })
@@ -721,6 +724,9 @@ mod tests {
         let validated = validate_toy_case(|case| {
             set_inflow_modeling(case, "lognormal_3p", "truncation");
             write_zero_means_at_stages_0_and_2_in_reverse_order(case);
+            edit_json(&case.join("system/hydros.json"), |hydros| {
+                hydros["hydros"][0]["name"] = json!("FURNAS");
+            });
         })
         .unwrap();
         let warning = only_warning(&validated);
@@ -729,7 +735,7 @@ mod tests {
         assert_eq!(warning.entity, None);
         assert_eq!(
             warning.message,
-            nonpositive_mean_message("hydro 0 (stages 0, 2)")
+            nonpositive_mean_message("Hydro \"FURNAS\" (id=0) (stages 0, 2)")
         );
     }
 
@@ -738,6 +744,9 @@ mod tests {
         let validated = validate_toy_case(|case| {
             set_inflow_modeling(case, "lognormal_3p", "truncation");
             write_zero_means_at_stages_0_and_2_in_reverse_order(case);
+            edit_json(&case.join("system/hydros.json"), |hydros| {
+                hydros["hydros"][0]["name"] = json!("FURNAS");
+            });
             edit_json(&case.join("stages.json"), |stages| {
                 for (stage, season) in stages["stages"]
                     .as_array_mut()
@@ -754,7 +763,7 @@ mod tests {
         assert_eq!(warning.file, "scenarios/");
         assert_eq!(
             warning.message,
-            nonpositive_mean_message("hydro 0 (season 0)")
+            nonpositive_mean_message("Hydro \"FURNAS\" (id=0) (season 0)")
         );
     }
 
@@ -768,7 +777,7 @@ mod tests {
         for hydro in 1..12 {
             means.insert(EntityId(hydro), (BTreeSet::from([3]), BTreeSet::new()));
         }
-        let warning = nonpositive_seasonal_means(&means);
+        let warning = nonpositive_seasonal_means(&means, &[]);
         let InflowResidualWarning::NonpositiveSeasonalMeans { named, unnamed } = &warning else {
             panic!("expected NonpositiveSeasonalMeans, got {warning:?}");
         };
@@ -777,7 +786,7 @@ mod tests {
         assert_eq!(
             named[0],
             NonpositiveMeanHydro {
-                hydro: EntityId(0),
+                hydro: hydro_label(&[], EntityId(0)),
                 seasons: vec![(0, 2), (5, 5)],
                 stages: vec![(7, 7)],
             }
@@ -785,16 +794,16 @@ mod tests {
         assert_eq!(
             named[9],
             NonpositiveMeanHydro {
-                hydro: EntityId(9),
+                hydro: hydro_label(&[], EntityId(9)),
                 seasons: vec![(3, 3)],
                 stages: Vec::new(),
             }
         );
         let others: Vec<String> = (1..10)
-            .map(|hydro| format!("hydro {hydro} (season 3)"))
+            .map(|hydro| format!("Hydro (id={hydro}) (season 3)"))
             .collect();
         let list = format!(
-            "hydro 0 (seasons 0-2, 5; stage 7), {}, and 2 more",
+            "Hydro (id=0) (seasons 0-2, 5; stage 7), {}, and 2 more",
             others.join(", ")
         );
         assert!(warning.to_string().contains(&list), "{warning}");

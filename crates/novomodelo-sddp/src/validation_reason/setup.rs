@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use novomodelo_core::EntityId;
+use novomodelo_core::EntityLabel;
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_io::AvailabilityError;
 use novomodelo_io::config::InflowResidualDistribution;
@@ -33,7 +33,7 @@ pub enum SetupReason {
     /// stages.
     AnticipatedLeadTimeFanOut {
         /// The fanning thermal.
-        thermal_id: EntityId,
+        thermal: EntityLabel,
     },
     /// An external scenario library whose entity count differs from the noise block width.
     ExternalLibraryWidthMismatch {
@@ -157,11 +157,11 @@ impl fmt::Display for SetupReason {
                  tolerance",
                 phase_word(*phase)
             ),
-            Self::AnticipatedLeadTimeFanOut { thermal_id } => write!(
+            Self::AnticipatedLeadTimeFanOut { thermal } => write!(
                 f,
-                "anticipated thermal {thermal_id}: LeadTime fan-out (a coarse decision stage \
-                 anchoring several delivery stages) — per-delivery-stage fan-out simulation \
-                 output is not yet supported"
+                "anticipated {thermal}: LeadTime fan-out (a coarse decision stage anchoring \
+                 several delivery stages) — per-delivery-stage fan-out simulation output is not \
+                 yet supported"
             ),
             Self::ExternalLibraryWidthMismatch {
                 class,
@@ -477,6 +477,7 @@ impl SetupReason {
     #[allow(clippy::too_many_lines)]
     #[must_use]
     pub fn samples() -> Vec<(&'static str, Self)> {
+        use novomodelo_core::EntityId;
         let cvar = RiskMeasure::CVaR {
             alpha: 0.5,
             lambda: 1.0,
@@ -494,7 +495,7 @@ impl SetupReason {
             (
                 "AnticipatedLeadTimeFanOut",
                 Self::AnticipatedLeadTimeFanOut {
-                    thermal_id: EntityId(7),
+                    thermal: EntityLabel::thermal("Angra 1", EntityId(7)),
                 },
             ),
             (
@@ -737,9 +738,9 @@ mod tests {
             ),
             (
                 "AnticipatedLeadTimeFanOut",
-                "anticipated thermal 7: LeadTime fan-out (a coarse decision stage anchoring \
-                 several delivery stages) — per-delivery-stage fan-out simulation output is \
-                 not yet supported",
+                "anticipated Thermal \"Angra 1\" (id=7): LeadTime fan-out (a coarse decision stage \
+                 anchoring several delivery stages) — per-delivery-stage fan-out simulation \
+                 output is not yet supported",
             ),
             (
                 "ExternalLibraryWidthMismatch",
@@ -851,28 +852,27 @@ mod tests {
             ),
             (
                 "EnergyConversion::InvalidStorageRange",
-                "hydro EntityId(5) has invalid storage range: max_storage_hm3=50 < \
+                "Hydro \"Furnas\" (id=5) has invalid storage range: max_storage_hm3=50 < \
                  min_storage_hm3=100",
             ),
             (
                 "EnergyConversion::NegativeMaxTurbined",
-                "hydro EntityId(5) has negative max_turbined_m3s=-1.5",
+                "Hydro \"Furnas\" (id=5) has negative max_turbined_m3s=-1.5",
             ),
             (
                 "EnergyConversion::NonPositiveEquivalentHead",
-                "hydro EntityId(5) has non-positive equivalent head h_eq=-2.5",
+                "Hydro \"Furnas\" (id=5) has non-positive equivalent head h_eq=-2.5",
             ),
             (
                 "EnergyConversion::NonPositiveMeanEquivalentHead",
-                "hydro EntityId(5) has non-positive useful-range mean equivalent head \
+                "Hydro \"Furnas\" (id=5) has non-positive useful-range mean equivalent head \
                  h_mean=-2.5; fix its geometry/tailrace or supply \
                  integrated_equivalent_productivity_mw_per_m3s in \
                  system/hydro_energy_productivity.parquet",
             ),
             (
                 "EnergyConversion::ForebayTableInvalid",
-                "hydro EntityId(5) forebay table construction failed: volumes must be \
-                 strictly increasing",
+                "forebay table construction failed: volumes must be strictly increasing",
             ),
             (
                 "EnergyConversion::CascadeIndexMismatch",
@@ -880,16 +880,16 @@ mod tests {
             ),
             (
                 "EnergyConversion::DanglingDownstream",
-                "cascade has dangling downstream reference: hydro EntityId(5) points to \
-                 EntityId(9) which is not in the hydros slice",
+                "cascade has dangling downstream reference: hydro id 5 points to hydro id 9 \
+                 which is not in the hydros slice",
             ),
             (
                 "EnergyConversion::FphaMissingEquivalentProductivity",
-                "FPHA hydro 'Furnas' (EntityId(5)) cannot derive ρ_eq for stage 2: no VHA \
-                 geometry + ρ_esp pair is present and no override entry exists. Remediation: \
-                 (1) supply VHA geometry rows and specific_productivity (ρ_esp) for this hydro, \
-                 (2) add an entry in system/hydro_energy_productivity.parquet, or (3) change \
-                 the hydro's generation_model away from FPHA.",
+                "FPHA Hydro \"Furnas\" (id=5) cannot derive ρ_eq for stage 2: no VHA geometry + \
+                 ρ_esp pair is present and no override entry exists. Remediation: (1) supply VHA \
+                 geometry rows and specific_productivity (ρ_esp) for this hydro, (2) add an entry \
+                 in system/hydro_energy_productivity.parquet, or (3) change the generation_model \
+                 of the hydro away from FPHA.",
             ),
             (
                 "ResolvedParameters::PerStageLengthMismatch",
@@ -901,12 +901,12 @@ mod tests {
             ),
             (
                 "ResolvedParameters::UnknownHydro",
-                "parameter 'rho_eq': computed variant references unknown hydro_id=EntityId(9)",
+                "parameter 'rho_eq': computed variant references unknown hydro_id=9",
             ),
             (
                 "ResolvedParameters::MissingSpecificProductivity",
                 "parameter 'rho_esp': no specific productivity (`ρ_esp`) available for \
-                 hydro_id=EntityId(5)",
+                 Hydro \"Furnas\" (id=5)",
             ),
             (
                 "ResolvedParameters::PerStageBlockCoverage",
@@ -928,15 +928,16 @@ mod tests {
             ),
             (
                 "GenericCoefficients::Availability::NoUnitGroups",
-                "hydro 7 has no unit group, so its availability at stage 3 has no capacity to sum",
+                "Hydro \"Furnas\" (id=7) has no unit group, so its availability at stage 3 has no \
+                 capacity to sum",
             ),
             (
                 "GenericCoefficients::Availability::NonFinite",
-                "hydro 7 has the non-finite availability inf at stage 3, block 1",
+                "Hydro \"Furnas\" (id=7) has the non-finite availability inf at stage 3, block 1",
             ),
             (
                 "GenericCoefficients::AvailabilityBlockOutOfRange",
-                "the capacity of hydro 7 reads block 2, which stage 4 does not have",
+                "the capacity of Hydro \"Furnas\" (id=7) reads block 2, which stage 4 does not have",
             ),
             (
                 "GenericCoefficients::UnresolvedParameter",
@@ -950,7 +951,8 @@ mod tests {
             ),
             (
                 "GenericCoefficients::UnknownLoadBus",
-                "generic constraint 500 'ramp' reads the load of bus 3, which has no load",
+                "generic constraint 500 'ramp' reads the load of Bus \"Sul\" (id=3), which has no \
+                 load",
             ),
             (
                 "GenericCoefficients::LoadBlockOutOfRange",

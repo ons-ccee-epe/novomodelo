@@ -1,8 +1,8 @@
 # case: thermal
-Thermal 3: a linha de thermal_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Thermal "ANGRA 1" (id=3): a linha de thermal_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: hydro
-Hydro 3: a linha de hydro_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Hydro "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: line
 Line 3: a linha de line_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
@@ -14,13 +14,13 @@ Pumping 3: a linha de pumping_bounds em stage_id=2 tem block_id=5, mas o estági
 Contract 3: a linha de contract_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: hydro-unit-group
-Hydro 3, grupo de unidades geradoras 2: a linha de hydro_unit_group_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Hydro "FURNAS" (id=3), grupo de unidades geradoras 2: a linha de hydro_unit_group_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: generic-constraint
 GenericConstraint 3: a linha de generic_constraint_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: bus
-Bus 3: a linha de penalty_overrides_bus em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Bus "SE" (id=3): a linha de penalty_overrides_bus em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: non-controllable-source
 NonControllableSource 3: a linha de penalty_overrides_ncs em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)

@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+use novomodelo_core::EntityLabel;
+
 use crate::JsonSyntaxError;
 use crate::stage_resolve::StageResolveError;
 
@@ -79,6 +81,13 @@ pub enum SchemaReason {
     Stages(StagesReason),
     /// A schema failure of a `system/` entity file.
     System(SystemReason),
+    /// A failure of one entity's entry, cited by its name and id.
+    Cited {
+        /// The entity the failure is about.
+        entity: EntityLabel,
+        /// Why that entity's entry fails the schema check.
+        reason: Box<SchemaReason>,
+    },
     /// A `stage_id` that resolves to no declared study stage.
     StageResolve(StageResolveError),
     /// The deserializer's own message, kept verbatim.
@@ -106,6 +115,7 @@ impl fmt::Display for SchemaReason {
             Self::ScenariosExternal(reason) => fmt::Display::fmt(reason, f),
             Self::Stages(reason) => fmt::Display::fmt(reason, f),
             Self::System(reason) => fmt::Display::fmt(reason, f),
+            Self::Cited { entity, reason } => write!(f, "{entity}: {reason}"),
             Self::StageResolve(error) => fmt::Display::fmt(error, f),
             Self::Deserializer(error) => fmt::Display::fmt(error, f),
         }
@@ -220,6 +230,13 @@ impl SchemaReason {
                     .into_iter()
                     .map(|(name, reason)| (name, Self::System(reason))),
             )
+            .chain(std::iter::once((
+                "Cited",
+                Self::Cited {
+                    entity: EntityLabel::hydro("LAJES", novomodelo_core::EntityId(124)),
+                    reason: Box::new(Self::Common(Box::new(CommonReason::ValueNull))),
+                },
+            )))
             .chain(
                 StageResolveError::samples()
                     .into_iter()
@@ -300,7 +317,11 @@ mod tests {
 
     fn outer_arm(reason: &SchemaReason) -> String {
         let debug = format!("{reason:?}");
-        debug.split('(').next().unwrap_or_default().to_owned()
+        debug
+            .split(['(', ' '])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
     }
 
     #[test]
@@ -309,7 +330,7 @@ mod tests {
         for (name, reason) in &catalog {
             let arm = outer_arm(reason);
             assert!(
-                matches!(arm.as_str(), "Deserializer" | "StageResolve")
+                matches!(arm.as_str(), "Cited" | "Deserializer" | "StageResolve")
                     || FAMILY_SOURCES.iter().any(|(family, ..)| *family == arm),
                 "sample `{name}` is in arm `{arm}`, which has no FAMILY_SOURCES row"
             );
@@ -366,6 +387,7 @@ mod tests {
                 | SchemaReason::ScenariosExternal(_)
                 | SchemaReason::Stages(_)
                 | SchemaReason::System(_)
+                | SchemaReason::Cited { .. }
                 | SchemaReason::StageResolve(_) => None,
             })
             .collect();

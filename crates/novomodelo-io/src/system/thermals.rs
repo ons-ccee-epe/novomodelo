@@ -44,7 +44,7 @@
 //! Cross-reference validation (e.g., `bus_id` existence) is deferred to Layer 3.
 
 use novomodelo_core::{
-    EntityId,
+    EntityId, EntityLabel,
     entities::{AnticipatedConfig, Thermal},
 };
 use serde::Deserialize;
@@ -177,11 +177,16 @@ pub fn parse_thermals(path: &Path) -> Result<Vec<Thermal>, LoadError> {
 fn validate_raw_thermals(raw: &RawThermalFile, path: &Path) -> Result<(), LoadError> {
     validate_no_duplicate_thermal_ids(&raw.thermals, path)?;
     for (i, thermal) in raw.thermals.iter().enumerate() {
-        validate_cost_per_mwh(thermal.cost_per_mwh, i, path)?;
-        validate_generation_bounds(&thermal.generation, i, path)?;
-        validate_anticipated_config(thermal.anticipated_config.as_ref(), i, path)?;
+        validate_raw_thermal(thermal, i, path)
+            .map_err(|e| e.citing(EntityLabel::thermal(&thermal.name, EntityId(thermal.id))))?;
     }
     Ok(())
+}
+
+fn validate_raw_thermal(thermal: &RawThermal, i: usize, path: &Path) -> Result<(), LoadError> {
+    validate_cost_per_mwh(thermal.cost_per_mwh, i, path)?;
+    validate_generation_bounds(&thermal.generation, i, path)?;
+    validate_anticipated_config(thermal.anticipated_config.as_ref(), i, path)
 }
 
 fn validate_no_duplicate_thermal_ids(
@@ -198,7 +203,8 @@ fn validate_no_duplicate_thermal_ids(
                     id: thermal.id,
                     array: "thermals",
                 })),
-            });
+            }
+            .citing(EntityLabel::thermal(&thermal.name, EntityId(thermal.id))));
         }
     }
     Ok(())
@@ -303,7 +309,13 @@ fn convert_thermals(raw: RawThermalFile, path: &Path) -> Result<Vec<Thermal>, Lo
                 &raw_thermal.operational_start_date,
                 path,
                 &format!("thermals[{i}].operational_start_date"),
-            )?;
+            )
+            .map_err(|e| {
+                e.citing(EntityLabel::thermal(
+                    &raw_thermal.name,
+                    EntityId(raw_thermal.id),
+                ))
+            })?;
 
             let anticipated_config: Option<AnticipatedConfig> =
                 raw_thermal.anticipated_config.map(|raw_cfg| match raw_cfg {
@@ -443,9 +455,9 @@ mod tests {
                     field.contains("thermals[1].id"),
                     "field should contain 'thermals[1].id', got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    message,
+                    r#"Thermal "Beta" (id=5): duplicate id 5 in thermals array"#
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -515,6 +527,11 @@ mod tests {
         }"#;
         let f = write_json(json);
         let err = parse_thermals(f.path()).unwrap_err();
+        assert!(
+            err.schema_message().as_deref()
+                == Some(r#"Thermal "Alpha" (id=0): cost_per_mwh must be >= 0.0, got -50"#),
+            "{err:?}"
+        );
         match &err {
             LoadError::SchemaError { field, .. } => {
                 assert!(
@@ -545,6 +562,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Thermal "Alpha" (id=0): min_mw must be >= 0.0, got -10"#
+                );
                 assert!(
                     field.contains("min_mw"),
                     "field should contain 'min_mw', got: {field}"
@@ -575,6 +596,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Thermal "Alpha" (id=0): max_mw must be >= 0.0, got -100"#
+                );
                 assert!(
                     field.contains("max_mw"),
                     "field should contain 'max_mw', got: {field}"
@@ -605,6 +630,10 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
+                assert_eq!(
+                    message,
+                    r#"Thermal "Alpha" (id=0): max_mw (100) must be >= min_mw (200)"#
+                );
                 assert!(
                     field.contains("max_mw"),
                     "field should contain 'max_mw', got: {field}"
@@ -803,6 +832,10 @@ mod tests {
             LoadError::SchemaError { field, .. } => {
                 let message = err.schema_message().unwrap();
                 assert_eq!(
+                    message,
+                    r#"Thermal "Alpha" (id=0): lead_stages must be >= 1, got 0"#
+                );
+                assert_eq!(
                     field, "thermals[0].anticipated_config.lead_stages",
                     "field mismatch: {field}"
                 );
@@ -975,9 +1008,12 @@ mod tests {
                         field, "thermals[0].anticipated_config.lead_time_hours",
                         "field mismatch: {field}"
                     );
-                    assert!(
-                        message.contains("lead_time_hours"),
-                        "message should name lead_time_hours, got: {message}"
+                    assert_eq!(
+                        message,
+                        format!(
+                            "Thermal \"Alpha\" (id=0): lead_time_hours must be finite and > 0.0, \
+                             got {lead_time_hours}"
+                        )
                     );
                 }
                 other => panic!(

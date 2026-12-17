@@ -121,6 +121,9 @@ use crate::{
     setup::NodeId,
     setup::node_graph::{NodeGraph, NodePos, StageIdx, Traversal},
     solve::StageOpeningSolver,
+    solve::stage_solve_prep::{
+        BracketSource, LoadedCutRows, PartialSumSource, StageSolvePrep, StateSource,
+    },
     solver_stats::SolverStatsDelta,
     state_exchange::ExchangeBuffers,
     test_support::{
@@ -128,11 +131,11 @@ use crate::{
         bound_recording::{BoundRecordingSolver, BoundWrite, RecordedSolve},
         empty_row_batch, equipment_free_geometry, permissive_state_boxes,
     },
-    training::stage_solve_prep::{
-        BracketSource, LoadedCutRows, PartialSumSource, StageSolvePrep, StateSource,
-    },
     trajectory::{FrozenBrackets, TrajectoryRecord},
-    workspace::{BackwardAccumulators, BasisStore, CapturedBasis, ScratchBuffers, SolverWorkspace},
+    workspace::{
+        BackwardAccumulators, BasisStore, CapturedBasis, ScratchBuffers, SolverWorkspace,
+        workspace::ForwardStatsScratch,
+    },
 };
 
 /// Owned backing arrays for a single-successor (chain-degenerate) reified
@@ -616,6 +619,7 @@ fn single_workspace<S: SolverInterface + Send>(
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }]
 }
@@ -647,6 +651,7 @@ fn transit_bucket_only_workspace(
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }
 }
@@ -2224,6 +2229,7 @@ fn test_backward_pass_parallel_cut_determinism() {
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }];
     let mut basis_store_1 = empty_basis_store(exchange.local_count(), n_stages);
@@ -2292,6 +2298,7 @@ fn test_backward_pass_parallel_cut_determinism() {
             scratch_basis: Basis::new(0, 0),
             basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
+            forward_stats: ForwardStatsScratch::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
         .collect();
@@ -2589,6 +2596,7 @@ fn backward_pass_load_patches_applied() {
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
     let mut workspaces = vec![ws];
@@ -2718,6 +2726,7 @@ fn backward_pass_no_load_buses_patches_only_inflow_rows() {
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
     let mut workspaces = vec![ws];
@@ -2848,6 +2857,7 @@ fn backward_pass_cut_coefficients_unaffected() {
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
     let mut workspaces = vec![ws];
@@ -3530,6 +3540,7 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
             scratch_basis: Basis::new(0, 0),
             basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
+            forward_stats: ForwardStatsScratch::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
         .collect();
@@ -3850,6 +3861,7 @@ fn allgatherv_single_rank_two_workers_stage_stats_has_per_worker_entries() {
             scratch_basis: Basis::new(0, 0),
             basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
+            forward_stats: ForwardStatsScratch::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
         .collect();
@@ -4035,6 +4047,7 @@ fn allgatherv_dual_rank_stub_stage_stats_contains_both_ranks() {
             scratch_basis: Basis::new(0, 0),
             basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
+            forward_stats: ForwardStatsScratch::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
         .collect();
@@ -4731,6 +4744,7 @@ fn handshake_passes_with_local_backend() {
             scratch_basis: Basis::new(0, 0),
             basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
+            forward_stats: ForwardStatsScratch::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
         .collect();
@@ -6529,7 +6543,6 @@ fn compact_forward_stage_writes_the_brackets_of_its_frozen_rows() {
                 compact_by_node(1),
                 MockSolver::always_ok(case.solution()),
             );
-            ws.solver.load_model(&case.frozen);
             ws.current_state.clear();
             ws.current_state.extend_from_slice(&COMPACT_X_HAT);
             let mut basis_store = empty_basis_store(1, 2);
@@ -6544,6 +6557,7 @@ fn compact_forward_stage_writes_the_brackets_of_its_frozen_rows() {
                 iteration: ITERATION,
                 raw_noise: &raw_noise,
                 basis_row_capacity: case.frozen.num_rows,
+                frozen: &case.frozen,
                 pool: &case.pools[1],
                 dcs: dcs.filter(|p| p.is_active(ITERATION)),
                 node,
@@ -6555,6 +6569,7 @@ fn compact_forward_stage_writes_the_brackets_of_its_frozen_rows() {
                 training_ctx,
                 &key,
                 &mut records,
+                None,
             )
             .expect("the mock solve succeeds");
             records.swap_remove(1)

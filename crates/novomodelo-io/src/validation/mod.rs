@@ -39,6 +39,8 @@ pub mod structural;
 
 use std::path::PathBuf;
 
+use novomodelo_core::entity_label::EntityKind;
+
 use crate::{ConstraintReason, LoadError};
 
 use self::diagnostic::Diagnostic;
@@ -139,7 +141,8 @@ impl ValidationEntry {
         &self.diagnostic
     }
 
-    /// The finding as one `[Kind] file (entity): text` line.
+    /// The finding as one `[Kind] file (entity): text` line; `(entity)` is left out when the entity
+    /// is a plant or a bus that `text` already cites.
     #[must_use]
     pub fn line(&self, text: impl std::fmt::Display) -> String {
         self.line_at(self.entity.as_deref(), text)
@@ -148,13 +151,39 @@ impl ValidationEntry {
     /// The finding's line with `entity` in place of the recorded entity.
     #[must_use]
     pub fn line_at(&self, entity: Option<&str>, text: impl std::fmt::Display) -> String {
-        let file = self.file.display();
-        if let Some(entity) = entity {
-            format!("[{:?}] {file} ({entity}): {text}", self.kind())
-        } else {
-            format!("[{:?}] {file}: {text}", self.kind())
-        }
+        let line = located_message(&self.file.display().to_string(), entity, &text.to_string());
+        format!("[{:?}] {line}", self.kind())
     }
+}
+
+/// A diagnostic's `file (entity): message` text, without `(entity)` when the entity is a plant or
+/// a bus that the message already cites, so a line names it once.
+pub(crate) fn located_message(file: &str, entity: Option<&str>, message: &str) -> String {
+    match entity {
+        Some(entity) if !(is_plant_or_bus(entity) && cites(message, entity)) => {
+            format!("{file} ({entity}): {message}")
+        }
+        _ => format!("{file}: {message}"),
+    }
+}
+
+/// Whether `entity` is a plant or a bus as [`EntityLabel`](novomodelo_core::EntityLabel) writes
+/// it, alone or leading a longer locator such as `Hydro "FURNAS" (id=6) unit group 0`.
+pub(crate) fn is_plant_or_bus(entity: &str) -> bool {
+    EntityKind::ALL.iter().any(|kind| {
+        entity
+            .strip_prefix(kind.word())
+            .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+/// Whether `message` holds `entity` as whole words: `stage 1` is not cited by `stage 10`.
+pub(crate) fn cites(message: &str, entity: &str) -> bool {
+    message.match_indices(entity).any(|(start, found)| {
+        let before = message[..start].chars().next_back();
+        let after = message[start + found.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
 }
 
 // ── ValidationContext ─────────────────────────────────────────────────────────
@@ -246,8 +275,9 @@ impl ValidationContext {
     ///
     /// Returns [`LoadError::ConstraintError`] if any error-severity diagnostics
     /// were collected.  Its text is all error messages joined by newlines, formatted as
-    /// `[ErrorKind] file (entity): message`, and its [`ConstraintReason::Findings`] reason
-    /// carries the error findings themselves.
+    /// `[ErrorKind] file (entity): message` with `(entity)` left out when the entity is a plant or a
+    /// bus that the message already cites, and its [`ConstraintReason::Findings`] reason carries the
+    /// error findings themselves.
     ///
     /// # Examples
     ///
@@ -289,11 +319,13 @@ impl ValidationContext {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::diagnostic::{
-        ReferentialDiagnostic, SchemaDiagnostic, SobolDiagnostic, StructuralDiagnostic,
+        DimensionalDiagnostic, ProductivityResolutionDiagnostic, ReferentialDiagnostic,
+        SchemaDiagnostic, SobolDiagnostic, StructuralDiagnostic,
     };
     use super::*;
     use crate::schema_reason::common::CommonReason;
     use crate::{JsonSyntaxError, ParseDetail, SchemaReason};
+    use novomodelo_core::{EntityId, EntityLabel};
 
     #[test]
     fn test_context_empty() {
@@ -500,5 +532,98 @@ mod tests {
         for (entry, line) in entries.iter().zip(description.lines()) {
             assert_eq!(entry.line(entry.message()), line);
         }
+    }
+
+    #[test]
+    fn located_message_names_a_plant_or_a_bus_once() {
+        for (entity, message, expected) in [
+            (
+                r#"Hydro "LAJES" (id=124)"#,
+                r#"Hydro "LAJES" (id=124): initial storage lies above the maximum storage"#,
+                r#"f.json: Hydro "LAJES" (id=124): initial storage lies above the maximum storage"#,
+            ),
+            (
+                r#"Thermal "ST.CRUZ NOVA" (id=86)"#,
+                r#"anticipated Thermal "ST.CRUZ NOVA" (id=86) has no lead"#,
+                r#"f.json: anticipated Thermal "ST.CRUZ NOVA" (id=86) has no lead"#,
+            ),
+            (
+                r#"Bus "D'OESTE" (id=2)"#,
+                r#"Bus "D'OESTE" (id=2): deficit segments are not increasing"#,
+                r#"f.json: Bus "D'OESTE" (id=2): deficit segments are not increasing"#,
+            ),
+            (
+                r#"Hydro "FURNAS" (id=6) unit group 3"#,
+                r#"Hydro "FURNAS" (id=6) unit group 3: min_turbined_m3s (9) > max_turbined_m3s (6)"#,
+                r#"f.json: Hydro "FURNAS" (id=6) unit group 3: min_turbined_m3s (9) > max_turbined_m3s (6)"#,
+            ),
+        ] {
+            assert_eq!(located_message("f.json", Some(entity), message), expected);
+        }
+    }
+
+    #[test]
+    fn located_message_keeps_every_other_entity() {
+        for (entity, message, expected) in [
+            (
+                Some("hydro_id=6, stage_id=0"),
+                r#"Hydro "FURNAS" (id=6): min_storage_hm3 is negative"#,
+                r#"f.json (hydro_id=6, stage_id=0): Hydro "FURNAS" (id=6): min_storage_hm3 is negative"#,
+            ),
+            (
+                Some(r#"Hydro "FURNAS" (id=6) unit group 3"#),
+                r#"Hydro "FURNAS" (id=6) unit group 30 has no bus"#,
+                r#"f.json (Hydro "FURNAS" (id=6) unit group 3): Hydro "FURNAS" (id=6) unit group 30 has no bus"#,
+            ),
+            (
+                Some(r#"Hydro "FURNAS" (id=6)"#),
+                "initial storage lies above the maximum storage",
+                r#"f.json (Hydro "FURNAS" (id=6)): initial storage lies above the maximum storage"#,
+            ),
+            (
+                Some("post_study_water_stages"),
+                "stages.json omits `post_study_water_stages`",
+                "f.json (post_study_water_stages): stages.json omits `post_study_water_stages`",
+            ),
+            (
+                Some("BusDeficitOverrideRow[0]"),
+                "BusDeficitOverrideRow[0] references non-existent Bus 9",
+                "f.json (BusDeficitOverrideRow[0]): BusDeficitOverrideRow[0] references non-existent Bus 9",
+            ),
+            (None, "no stage is declared", "f.json: no stage is declared"),
+        ] {
+            assert_eq!(located_message("f.json", entity, message), expected);
+        }
+    }
+
+    #[test]
+    fn into_result_names_the_entity_once_per_line() {
+        let furnas = EntityLabel::hydro("FURNAS", EntityId(6));
+        let doeste = EntityLabel::hydro("D'OESTE", EntityId(124));
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/fpha_hyperplanes.parquet",
+            Some(furnas.to_string()),
+            DimensionalDiagnostic::FphaHyperplanesMissing { hydro: furnas },
+        );
+        ctx.record(
+            "system/hydro_production_models.json",
+            Some("hydro_id=124, stage_id=0"),
+            ProductivityResolutionDiagnostic::NotSupplied {
+                hydro: doeste,
+                stage_id: 0,
+            },
+        );
+        let err = ctx.into_result().unwrap_err();
+        let expected = concat!(
+            r#"[DimensionMismatch] system/fpha_hyperplanes.parquet: Hydro "FURNAS" (id=6) is configured with FPHA model but has no FPHA hyperplanes"#,
+            "\n",
+            r#"[DimensionMismatch] system/hydro_production_models.json (hydro_id=124, stage_id=0): no productivity_mw_per_m3s available for Hydro "D'OESTE" (id=124) at stage_id=0: not supplied by system/hydro_production_models.json and not present in system/hydro_energy_productivity.parquet"#,
+        );
+        assert_eq!(
+            err.to_string().strip_prefix("constraint violation: "),
+            Some(expected),
+            "{err:?}"
+        );
     }
 }

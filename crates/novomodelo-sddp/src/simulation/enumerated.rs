@@ -30,11 +30,10 @@ use crate::{
     setup::node_graph::{EnumeratedPlan, NodeId, NodePos, StageIdx, TypedVec},
     simulation::{
         error::SimulationError,
-        extraction::assign_scenarios,
+        extraction::{SimLookups, SimStageIds, assign_scenarios},
         pipeline::{
-            SIMULATION_ITERATION, SimLookups, SimScenarioLoadSpec, SimStageIds,
-            SimulationOutputSpec, WorkerCosts, WorkerStats, dispatch_scenario_result,
-            reset_scenario_state, solve_simulation_stage,
+            SIMULATION_ITERATION, SimScenarioLoadSpec, SimulationOutputSpec, WorkerCosts,
+            WorkerStats, dispatch_scenario_result, reset_scenario_state, solve_simulation_stage,
         },
         state::SimulationInputs,
         types::SimulationStageResult,
@@ -218,13 +217,8 @@ fn enumerated_sim_stage_worker<S: SolverInterface + Send>(
             },
         ))?;
 
-        let pool_id = node_graph.nodes[node].pool_id;
-        let node_id = node_graph.node_ids[node];
-        let output_stage_id = params.ctx.study_stage_id(t);
-        #[allow(clippy::cast_sign_loss)]
-        let stage_id_u32 = output_stage_id as u32;
+        let ids = SimStageIds::at(params.ctx, node_graph, t, node, global_scenario);
 
-        let load_spec = params.load_spec.stage(node, pool_id);
         let stats_before = ws.solver.statistics();
         let raw_noise = noise.as_slice();
         let (immediate_cost, result) = solve_simulation_stage(
@@ -232,15 +226,9 @@ fn enumerated_sim_stage_worker<S: SolverInterface + Send>(
             params.ctx,
             params.fcf,
             training_ctx,
-            &load_spec,
+            params.load_spec,
             params.output,
-            &SimStageIds {
-                t,
-                stage_id_u32,
-                scenario_id: global_scenario,
-                node,
-                node_id,
-            },
+            &ids,
             params.lookups,
             raw_noise,
         )?;
@@ -253,7 +241,7 @@ fn enumerated_sim_stage_worker<S: SolverInterface + Send>(
         accum.capture_from(&ws.scratch);
         captures[count] = Some(SimNodeVisit {
             node,
-            node_id,
+            node_id: ids.node_id,
             immediate_cost,
             out_state: ws.current_state[..n_state].to_vec(),
             accum,
@@ -435,12 +423,7 @@ where
 
     mark_own_paths(plan, scenario_range.clone(), num_stages, &mut scratch);
 
-    let lookups = SimLookups::build(
-        training_ctx.study_dims,
-        inputs.ctx.geometry_per_stage,
-        inputs.output.hydro_cell_index,
-        inputs.output.entity_counts.hydro_ids.len(),
-    );
+    let lookups = SimLookups::for_extraction(training_ctx, inputs.ctx, &inputs.output.extraction);
     let load_spec = SimScenarioLoadSpec {
         frozen_templates,
         node_bases: inputs.node_bases,
@@ -510,7 +493,9 @@ mod tests {
     use novomodelo_solver::ActiveSolver;
 
     use crate::{
-        cut::CutSet, setup::node_graph::Traversal, simulation::tailrace::SimulationTailrace,
+        cut::CutSet,
+        setup::node_graph::Traversal,
+        simulation::{StudyExtractionInputs, tailrace::SimulationTailrace},
         test_support,
     };
 
@@ -553,35 +538,12 @@ mod tests {
         let (result_tx, _result_rx) = std::sync::mpsc::sync_channel(64);
         let output = SimulationOutputSpec {
             result_tx: &result_tx,
-            block_hours_per_stage: &setup
-                .inputs
-                .stage_data
-                .stage_templates
-                .block_hours_per_stage,
-            entity_counts: &setup.inputs.stage_data.entity_counts,
-            generic_constraint_row_entries: &setup
-                .inputs
-                .stage_data
-                .stage_templates
-                .generic_constraint_row_entries,
-            hydro_cell_index: &setup.inputs.stage_data.hydro_cell_index,
-            pumping_consumption_mw_per_m3s: &setup.inputs.stage_data.pumping_consumption_mw_per_m3s,
-            contract_prices_per_stage: &setup.inputs.stage_data.contract_prices_per_stage,
-            contract_slots: &setup.inputs.stage_data.contract_slots,
-            diversion_upstream: &setup.inputs.stage_data.stage_templates.diversion_upstream,
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &setup
-                .inputs
-                .stage_data
-                .stage_templates
-                .hydro_productivities_per_stage,
-            energy_conversion: &setup.energy_conversion,
-            hydro_min_storage_hm3: &setup.hydro_min_storage_hm3,
             event_sender: None,
-            extended_stage_dates: &setup.extended_stage_dates,
-            transit_seed_arcs: &setup.transit_seed_arcs,
-            past_defluences: &setup.past_defluences,
-            study_stage_dates: &setup.study_stage_dates,
+            extraction: StudyExtractionInputs {
+                tailrace: &SimulationTailrace::default(),
+                ..setup.stage_extraction()
+            },
+            transit_seed: setup.transit_seed_inputs(),
         };
 
         let sampler = crate::simulation::state::build_sim_sampler(
@@ -601,12 +563,7 @@ mod tests {
             )
             .expect("test fixture never exceeds the Sobol dimension cap");
 
-        let lookups = SimLookups::build(
-            training_ctx.study_dims,
-            stage_ctx.geometry_per_stage,
-            output.hydro_cell_index,
-            output.entity_counts.hydro_ids.len(),
-        );
+        let lookups = SimLookups::for_extraction(&training_ctx, &stage_ctx, &output.extraction);
         let load_spec = SimScenarioLoadSpec {
             frozen_templates: &frozen_templates,
             node_bases: &[],

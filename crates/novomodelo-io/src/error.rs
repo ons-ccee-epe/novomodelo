@@ -7,6 +7,8 @@
 use std::io::Error;
 use std::path::{Path, PathBuf};
 
+use novomodelo_core::EntityLabel;
+
 use crate::constraint_reason::ConstraintReason;
 use crate::parse_detail::{JsonSyntaxError, ParseDetail};
 use crate::schema_reason::SchemaReason;
@@ -148,6 +150,27 @@ impl LoadError {
         }
     }
 
+    /// Cites the entity a [`LoadError::SchemaError`] is about in its reason;
+    /// other variants pass through.
+    #[must_use]
+    pub fn citing(self, label: EntityLabel) -> Self {
+        match self {
+            Self::SchemaError {
+                path,
+                field,
+                reason,
+            } => Self::SchemaError {
+                path,
+                field,
+                reason: SchemaReason::Cited {
+                    entity: label,
+                    reason: Box::new(reason),
+                },
+            },
+            other => other,
+        }
+    }
+
     /// The stable `--json` classifier string for this variant — the single map
     /// both `novomodelo validate --json` and `novomodelo.io.validate` draw `kind` from.
     #[must_use]
@@ -260,6 +283,29 @@ mod tests {
         assert_eq!(
             LoadError::parquet("stages.json", "bad footer").schema_message(),
             None
+        );
+    }
+
+    #[test]
+    fn citing_prefixes_the_schema_reason_and_passes_other_errors_through() {
+        let schema = LoadError::SchemaError {
+            path: PathBuf::from("system/hydros.json"),
+            field: "bus_id".to_string(),
+            reason: required_field_reason(),
+        };
+        assert_eq!(
+            schema
+                .citing(EntityLabel::hydro("LAJES", EntityId(124)))
+                .schema_message()
+                .as_deref(),
+            Some("Hydro \"LAJES\" (id=124): required field is missing")
+        );
+        let io_err = LoadError::io("system/hydros.json", io::Error::other("unreadable"));
+        assert_eq!(
+            io_err
+                .citing(EntityLabel::hydro("LAJES", EntityId(124)))
+                .kind(),
+            "IoError"
         );
     }
 

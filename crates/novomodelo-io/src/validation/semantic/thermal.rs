@@ -10,8 +10,8 @@ use chrono::NaiveDate;
 use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_core::temporal::Stage;
 use novomodelo_core::{
-    AnticipatedCommitmentHistory, AnticipatedConfig, EntityId, ResolvedBounds, Thermal,
-    VariableRef, post_study_thermal_stage_id,
+    AnticipatedCommitmentHistory, AnticipatedConfig, EntityId, EntityLabel, ResolvedBounds,
+    Thermal, VariableRef, post_study_thermal_stage_id, thermal_label,
 };
 use novomodelo_stochastic::season_cast::{DatedWindow, StageCalendar};
 
@@ -34,8 +34,8 @@ use crate::resolution::{BoundsEntitySlices, BoundsOverrides, resolve_bounds};
 pub enum ThermalDiagnostic {
     /// A thermal's minimum generation exceeds its maximum generation.
     GenerationBoundsInverted {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// `min_generation_mw`.
         min_generation_mw: f64,
         /// `max_generation_mw`.
@@ -43,8 +43,8 @@ pub enum ThermalDiagnostic {
     },
     /// A `lead_time` thermal's lead exceeds the study horizon and reaches no post-study stage.
     LeadTimeExceedsHorizon {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// The `lead_time` (hours).
         lead_time_hours: f64,
         /// The summed study-stage durations (hours).
@@ -52,13 +52,13 @@ pub enum ThermalDiagnostic {
     },
     /// A `lead_stages` thermal declares a lead of zero stages.
     LeadStagesZero {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
     },
     /// A `lead_stages` thermal's lead exceeds the study horizon and reaches no post-study stage.
     LeadStagesExceedHorizon {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// The `lead_stages`.
         lead_stages: u32,
         /// Number of study stages.
@@ -66,22 +66,22 @@ pub enum ThermalDiagnostic {
     },
     /// An anticipated thermal has no commitment window.
     CommitmentsMissing {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
     },
     /// A commitment window references a thermal that is not anticipated.
     CommitmentsForUnanticipatedThermal {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
     },
     /// An anticipated thermal's active window spans a stage-cadence transition.
     CadenceTransitionInLeadWindow {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// The `lead_stages`.
         lead_stages: u32,
         /// Position of the earlier of the two adjacent study stages; the later is
@@ -94,8 +94,8 @@ pub enum ThermalDiagnostic {
     },
     /// A commitment window straddles the study horizon end.
     CommitmentWindowStraddlesHorizon {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// First day of the window.
@@ -107,8 +107,8 @@ pub enum ThermalDiagnostic {
     },
     /// The commitment windows leave leading delivery stages uncovered or covered more than once.
     CommitmentsDoNotTileLeadingStages {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// Number of leading delivery stages the windows must tile.
@@ -118,8 +118,8 @@ pub enum ThermalDiagnostic {
     },
     /// A commitment window covers study stages beyond the leading delivery stages.
     CommitmentsCoverStagesBeyondLead {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// Number of leading delivery stages.
@@ -129,8 +129,8 @@ pub enum ThermalDiagnostic {
     },
     /// A commitment value maturing after the horizon lies outside the plant's generation bounds.
     CommittedValueOutsidePlantBounds {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// First day of the window.
@@ -146,8 +146,8 @@ pub enum ThermalDiagnostic {
     },
     /// A delivery stage covered by a commitment window has an empty resolved generation box.
     DeliveryBoxEmpty {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// First day of the window.
@@ -163,8 +163,8 @@ pub enum ThermalDiagnostic {
     },
     /// A commitment value lies outside the resolved generation box of a delivery stage.
     CommittedValueOutsideDeliveryBox {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// First day of the window.
@@ -182,8 +182,8 @@ pub enum ThermalDiagnostic {
     },
     /// A nonzero commitment matures at a study stage outside the plant's commissioning window.
     CommittedValueOutsideCommissioningWindow {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// First day of the window.
@@ -202,8 +202,8 @@ pub enum ThermalDiagnostic {
     /// A nonzero fixed commitment covers a post-study stage outside the plant's commissioning
     /// window.
     FixedCommitmentOutsideCommissioningWindow {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// First day of the window.
@@ -224,20 +224,20 @@ pub enum ThermalDiagnostic {
     AnticipatedDecisionOnUnanticipatedThermal {
         /// Constraint name.
         constraint_name: String,
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
     },
     /// A generic constraint references `thermal_generation` of an anticipated thermal.
     ThermalGenerationOnAnticipatedThermal {
         /// Constraint name.
         constraint_name: String,
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
     },
     /// A post-study stage an in-study decision reaches has no thermal bound.
     PostStudyBoundMissing {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// `(post-study stage index, stage id)` of the stage.
@@ -245,8 +245,8 @@ pub enum ThermalDiagnostic {
     },
     /// The fixed commitments do not tile the post-study stages decided before the study.
     FixedCommitmentsDoNotTilePostStudyStages {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// `(post-study stage index, stage id)` of every stage not covered exactly once, in
@@ -255,8 +255,8 @@ pub enum ThermalDiagnostic {
     },
     /// A commitment window covers post-study stages the study itself decides.
     CommitmentsCoverStudyDecidedStages {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// `(post-study stage index, stage id)` of every covered stage, in stage order.
@@ -264,8 +264,8 @@ pub enum ThermalDiagnostic {
     },
     /// A commitment window covers post-study stages past the plant's decision reach.
     CommitmentsCoverStagesBeyondReach {
-        /// Thermal id.
-        thermal_id: i32,
+        /// The thermal.
+        thermal: EntityLabel,
         /// Whether the case reads the legacy file set.
         legacy_format: bool,
         /// `(post-study stage index, stage id)` of every covered stage, in stage order.
@@ -322,11 +322,12 @@ impl ThermalDiagnostic {
     pub fn samples() -> Vec<(&'static str, Self)> {
         let window_start = crate::test_support::date(2024, 1, 1);
         let window_end = crate::test_support::date(2024, 1, 31);
+        let angra = || EntityLabel::thermal("ANGRA 1", EntityId(7));
         vec![
             (
                 "GenerationBoundsInverted",
                 Self::GenerationBoundsInverted {
-                    thermal_id: 7,
+                    thermal: angra(),
                     min_generation_mw: 250.5,
                     max_generation_mw: 100.0,
                 },
@@ -334,16 +335,16 @@ impl ThermalDiagnostic {
             (
                 "LeadTimeExceedsHorizon",
                 Self::LeadTimeExceedsHorizon {
-                    thermal_id: 7,
+                    thermal: angra(),
                     lead_time_hours: 1500.5,
                     total_horizon_hours: 744.0,
                 },
             ),
-            ("LeadStagesZero", Self::LeadStagesZero { thermal_id: 7 }),
+            ("LeadStagesZero", Self::LeadStagesZero { thermal: angra() }),
             (
                 "LeadStagesExceedHorizon",
                 Self::LeadStagesExceedHorizon {
-                    thermal_id: 7,
+                    thermal: angra(),
                     lead_stages: 6,
                     n_stages: 4,
                 },
@@ -351,21 +352,21 @@ impl ThermalDiagnostic {
             (
                 "CommitmentsMissing",
                 Self::CommitmentsMissing {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                 },
             ),
             (
                 "CommitmentsForUnanticipatedThermal",
                 Self::CommitmentsForUnanticipatedThermal {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                 },
             ),
             (
                 "CadenceTransitionInLeadWindow",
                 Self::CadenceTransitionInLeadWindow {
-                    thermal_id: 7,
+                    thermal: angra(),
                     lead_stages: 2,
                     stage_index: 3,
                     previous_hours: 168.0,
@@ -375,7 +376,7 @@ impl ThermalDiagnostic {
             (
                 "CommitmentWindowStraddlesHorizon",
                 Self::CommitmentWindowStraddlesHorizon {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start: crate::test_support::date(2024, 1, 31),
                     window_end: crate::test_support::date(2024, 3, 31),
@@ -385,7 +386,7 @@ impl ThermalDiagnostic {
             (
                 "CommitmentsDoNotTileLeadingStages",
                 Self::CommitmentsDoNotTileLeadingStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     leading_stage_count: 3,
                     uncovered_stage_ids: vec![1, 2],
@@ -394,7 +395,7 @@ impl ThermalDiagnostic {
             (
                 "CommitmentsCoverStagesBeyondLead",
                 Self::CommitmentsCoverStagesBeyondLead {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     leading_stage_count: 2,
                     stage_ids: vec![2, 3],
@@ -403,7 +404,7 @@ impl ThermalDiagnostic {
             (
                 "CommittedValueOutsidePlantBounds",
                 Self::CommittedValueOutsidePlantBounds {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start,
                     window_end,
@@ -415,7 +416,7 @@ impl ThermalDiagnostic {
             (
                 "DeliveryBoxEmpty",
                 Self::DeliveryBoxEmpty {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start,
                     window_end,
@@ -427,7 +428,7 @@ impl ThermalDiagnostic {
             (
                 "CommittedValueOutsideDeliveryBox",
                 Self::CommittedValueOutsideDeliveryBox {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start,
                     window_end,
@@ -440,7 +441,7 @@ impl ThermalDiagnostic {
             (
                 "CommittedValueOutsideCommissioningWindow",
                 Self::CommittedValueOutsideCommissioningWindow {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start,
                     window_end,
@@ -453,7 +454,7 @@ impl ThermalDiagnostic {
             (
                 "FixedCommitmentOutsideCommissioningWindow",
                 Self::FixedCommitmentOutsideCommissioningWindow {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start,
                     window_end,
@@ -467,20 +468,20 @@ impl ThermalDiagnostic {
                 "AnticipatedDecisionOnUnanticipatedThermal",
                 Self::AnticipatedDecisionOnUnanticipatedThermal {
                     constraint_name: "cap".to_string(),
-                    thermal_id: 7,
+                    thermal: angra(),
                 },
             ),
             (
                 "ThermalGenerationOnAnticipatedThermal",
                 Self::ThermalGenerationOnAnticipatedThermal {
                     constraint_name: "cap".to_string(),
-                    thermal_id: 7,
+                    thermal: angra(),
                 },
             ),
             (
                 "PostStudyBoundMissing",
                 Self::PostStudyBoundMissing {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     stage: (1, 5),
                 },
@@ -488,7 +489,7 @@ impl ThermalDiagnostic {
             (
                 "FixedCommitmentsDoNotTilePostStudyStages",
                 Self::FixedCommitmentsDoNotTilePostStudyStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     stages: vec![(0, 4), (1, 5)],
                 },
@@ -496,7 +497,7 @@ impl ThermalDiagnostic {
             (
                 "CommitmentsCoverStudyDecidedStages",
                 Self::CommitmentsCoverStudyDecidedStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     stages: vec![(0, 4), (1, 5)],
                 },
@@ -504,7 +505,7 @@ impl ThermalDiagnostic {
             (
                 "CommitmentsCoverStagesBeyondReach",
                 Self::CommitmentsCoverStagesBeyondReach {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     stages: vec![(0, 4), (1, 5)],
                 },
@@ -513,11 +514,11 @@ impl ThermalDiagnostic {
     }
 }
 
-fn commitments_subject(legacy_format: bool, thermal_id: i32) -> String {
+fn commitments_subject(legacy_format: bool, thermal: &EntityLabel) -> String {
     if legacy_format {
-        format!("Thermal {thermal_id}: past_anticipated_commitments")
+        format!("{thermal}: past_anticipated_commitments")
     } else {
-        format!("thermal {thermal_id}: commitments")
+        format!("{thermal}: commitments")
     }
 }
 
@@ -545,78 +546,78 @@ impl fmt::Display for ThermalDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::GenerationBoundsInverted {
-                thermal_id,
+                thermal,
                 min_generation_mw,
                 max_generation_mw,
             } => write!(
                 f,
-                "Thermal {thermal_id}: min_generation_mw ({min_generation_mw}) > max_generation_mw ({max_generation_mw}); generation bounds are inconsistent"
+                "{thermal}: min_generation_mw ({min_generation_mw}) > max_generation_mw ({max_generation_mw}); generation bounds are inconsistent"
             ),
             Self::LeadTimeExceedsHorizon {
-                thermal_id,
+                thermal,
                 lead_time_hours,
                 total_horizon_hours,
             } => write!(
                 f,
-                "Thermal {thermal_id}: lead_time exceeds study horizon \
+                "{thermal}: lead_time exceeds study horizon \
                  (lead_time={lead_time_hours}, total_horizon_hours={total_horizon_hours}); \
                  the plant can never deliver within the study horizon"
             ),
-            Self::LeadStagesZero { thermal_id } => write!(
+            Self::LeadStagesZero { thermal } => write!(
                 f,
-                "Thermal {thermal_id}: anticipated_config.lead_stages must be >= 1, got 0"
+                "{thermal}: anticipated_config.lead_stages must be >= 1, got 0"
             ),
             Self::LeadStagesExceedHorizon {
-                thermal_id,
+                thermal,
                 lead_stages,
                 n_stages,
             } => write!(
                 f,
-                "Thermal {thermal_id}: lead_stages exceeds study horizon \
+                "{thermal}: lead_stages exceeds study horizon \
                  (lead_stages={lead_stages}, n_stages={n_stages}); \
                  the plant can never deliver within the study horizon"
             ),
             Self::CommitmentsMissing {
-                thermal_id,
+                thermal,
                 legacy_format: true,
             } => write!(
                 f,
-                "Thermal {thermal_id}: missing entry in initial_conditions.past_anticipated_commitments; \
+                "{thermal}: missing entry in initial_conditions.past_anticipated_commitments; \
                  every anticipated thermal must have at least one commitment window"
             ),
             Self::CommitmentsMissing {
-                thermal_id,
+                thermal,
                 legacy_format: false,
             } => write!(
                 f,
-                "thermal {thermal_id}: no commitments in boundary_conditions.json; every anticipated thermal must have at \
+                "{thermal}: no commitments in boundary_conditions.json; every anticipated thermal must have at \
                  least one commitment window"
             ),
             Self::CommitmentsForUnanticipatedThermal {
-                thermal_id,
+                thermal,
                 legacy_format: true,
             } => write!(
                 f,
-                "Thermal {thermal_id}: referenced in past_anticipated_commitments \
+                "{thermal}: referenced in past_anticipated_commitments \
                  but is not an anticipated thermal (anticipated_config is None or thermal does not exist)"
             ),
             Self::CommitmentsForUnanticipatedThermal {
-                thermal_id,
+                thermal,
                 legacy_format: false,
             } => write!(
                 f,
-                "thermal {thermal_id}: referenced in commitments \
+                "{thermal}: referenced in commitments \
                  but is not an anticipated thermal (anticipated_config is None or thermal does not exist)"
             ),
             Self::CadenceTransitionInLeadWindow {
-                thermal_id,
+                thermal,
                 lead_stages,
                 stage_index,
                 previous_hours,
                 next_hours,
             } => write!(
                 f,
-                "Thermal {thermal_id}: anticipated_config.lead_stages={lead_stages} active window \
+                "{thermal}: anticipated_config.lead_stages={lead_stages} active window \
                  spans a stage-cadence transition between stage {stage_index} ({previous_hours}h) and stage \
                  {} ({next_hours}h); a fixed stage-count lead delivers a different physical \
                  lead on each side of the transition. Consider anticipated_config.lead_time, \
@@ -624,7 +625,7 @@ impl fmt::Display for ThermalDiagnostic {
                 stage_index + 1
             ),
             Self::CommitmentWindowStraddlesHorizon {
-                thermal_id,
+                thermal,
                 legacy_format,
                 window_start,
                 window_end,
@@ -636,10 +637,10 @@ impl fmt::Display for ThermalDiagnostic {
                  in-study and post-study delivery. Declare two windows split at the \
                  horizon instead: one ending at {horizon_end} for the in-study coverage, \
                  one starting at {horizon_end} for the post-study coverage.",
-                commitments_subject(*legacy_format, *thermal_id)
+                commitments_subject(*legacy_format, thermal)
             ),
             Self::CommitmentsDoNotTileLeadingStages {
-                thermal_id,
+                thermal,
                 legacy_format,
                 leading_stage_count,
                 uncovered_stage_ids,
@@ -649,10 +650,10 @@ impl fmt::Display for ThermalDiagnostic {
                  delivery stage(s) at coverage 1.0; study stage id(s) {uncovered_stage_ids:?} are not \
                  covered exactly once. Write a commitment window (a committed 0 MW is explicit) \
                  for every leading delivery stage.",
-                commitments_subject(*legacy_format, *thermal_id)
+                commitments_subject(*legacy_format, thermal)
             ),
             Self::CommitmentsCoverStagesBeyondLead {
-                thermal_id,
+                thermal,
                 legacy_format,
                 leading_stage_count,
                 stage_ids,
@@ -663,10 +664,10 @@ impl fmt::Display for ThermalDiagnostic {
                  may not cover a study stage the study itself decides. Shorten the plant's \
                  anticipated_config lead so its window stays within the leading {leading_stage_count} delivery \
                  stage(s).",
-                commitments_subject(*legacy_format, *thermal_id)
+                commitments_subject(*legacy_format, thermal)
             ),
             Self::CommittedValueOutsidePlantBounds {
-                thermal_id,
+                thermal,
                 legacy_format,
                 window_start,
                 window_end,
@@ -679,10 +680,10 @@ impl fmt::Display for ThermalDiagnostic {
                  is outside the plant's generation bounds [{min_generation_mw}, {max_generation_mw}]; \
                  the LP delivery equality on the covered stage(s) cannot be \
                  satisfied and the LP will be infeasible",
-                commitments_subject(*legacy_format, *thermal_id)
+                commitments_subject(*legacy_format, thermal)
             ),
             Self::DeliveryBoxEmpty {
-                thermal_id,
+                thermal,
                 legacy_format,
                 window_start,
                 window_end,
@@ -694,10 +695,10 @@ impl fmt::Display for ThermalDiagnostic {
                 "{} window [{window_start}, {window_end}) — \
                  delivery stage id {stage_id} has an empty resolved generation box \
                  [{lower_mw}, {upper_mw}] (lower > upper); the committed value cannot be delivered.",
-                commitments_subject(*legacy_format, *thermal_id)
+                commitments_subject(*legacy_format, thermal)
             ),
             Self::CommittedValueOutsideDeliveryBox {
-                thermal_id,
+                thermal,
                 legacy_format,
                 window_start,
                 window_end,
@@ -711,10 +712,10 @@ impl fmt::Display for ThermalDiagnostic {
                  value_mw = {value_mw} is outside the resolved generation box [{lower_mw}, {upper_mw}] at \
                  delivery stage id {stage_id}; the LP delivery equality on that stage \
                  cannot be satisfied and the LP will be infeasible.",
-                commitments_subject(*legacy_format, *thermal_id)
+                commitments_subject(*legacy_format, thermal)
             ),
             Self::CommittedValueOutsideCommissioningWindow {
-                thermal_id,
+                thermal,
                 legacy_format,
                 window_start,
                 window_end,
@@ -730,10 +731,10 @@ impl fmt::Display for ThermalDiagnostic {
                  the matured generation column is pinned to [0, 0] there, so the \
                  fishing equality reads 0 == {value_mw} and the LP is infeasible. \
                  Commit a zero rate at this stage or widen the window.",
-                commitments_subject(*legacy_format, *thermal_id)
+                commitments_subject(*legacy_format, thermal)
             ),
             Self::FixedCommitmentOutsideCommissioningWindow {
-                thermal_id,
+                thermal,
                 legacy_format,
                 window_start,
                 window_end,
@@ -748,61 +749,64 @@ impl fmt::Display for ThermalDiagnostic {
                  commissioning window [entry={entry_stage_id:?}, exit={exit_stage_id:?}); the plant is not \
                  in service for this stage and the fixed commitment cannot be delivered. \
                  Declare a zero commitment at this stage, or widen the commissioning window.",
-                commitments_subject(*legacy_format, *thermal_id),
+                commitments_subject(*legacy_format, thermal),
                 post_study_stage(*legacy_format, *stage)
             ),
             Self::AnticipatedDecisionOnUnanticipatedThermal {
                 constraint_name,
-                thermal_id,
+                thermal,
             } => write!(
                 f,
-                "Constraint \"{constraint_name}\": anticipated_decision({thermal_id}) references Thermal {thermal_id} \
+                "Constraint \"{constraint_name}\": anticipated_decision({id}) references {thermal} \
                  which is not an anticipated thermal (anticipated_config is None). \
                  The anticipated_decision column only exists for plants with \
-                 anticipated_config set."
+                 anticipated_config set.",
+                id = thermal.id().0
             ),
             Self::ThermalGenerationOnAnticipatedThermal {
                 constraint_name,
-                thermal_id,
+                thermal,
             } => write!(
                 f,
-                "Constraint \"{constraint_name}\": thermal_generation({thermal_id}) references an \
+                "Constraint \"{constraint_name}\": thermal_generation({id}) references {thermal}, an \
                  anticipated thermal. thermal_generation refers to the \
                  per-block generation at the delivery stage, not the \
                  forward commitment. If you intend to constrain the \
-                 commitment itself, use anticipated_decision({thermal_id}) instead."
+                 commitment itself, use anticipated_decision({id}) instead.",
+                id = thermal.id().0
             ),
             Self::PostStudyBoundMissing {
-                thermal_id,
+                thermal,
                 legacy_format: true,
                 stage: (index, _),
             } => write!(
                 f,
-                "Thermal {thermal_id}: anticipated lead reaches post-study stage index {index}, but \
-                 post_study_stages.json has no thermal_bounds entry for (thermal_id {thermal_id}, \
-                 post_study_stage_index {index})."
+                "{thermal}: anticipated lead reaches post-study stage index {index}, but \
+                 post_study_stages.json has no thermal_bounds entry for (thermal_id {}, \
+                 post_study_stage_index {index}).",
+                thermal.id().0
             ),
             Self::PostStudyBoundMissing {
-                thermal_id,
+                thermal,
                 legacy_format: false,
                 stage: (_, id),
             } => write!(
                 f,
-                "thermal {thermal_id}: stage {id} is decided in-study and needs a post_study_bounds row in boundary_conditions.json."
+                "{thermal}: stage {id} is decided in-study and needs a post_study_bounds row in boundary_conditions.json."
             ),
             Self::FixedCommitmentsDoNotTilePostStudyStages {
-                thermal_id,
+                thermal,
                 legacy_format,
                 stages,
             } => write!(
                 f,
                 "{} do not tile {} at coverage 1.0; declare the fixed commitment for \
                  each (a committed 0 MW is explicit).",
-                commitments_subject(*legacy_format, *thermal_id),
+                commitments_subject(*legacy_format, thermal),
                 post_study_stages(*legacy_format, stages)
             ),
             Self::CommitmentsCoverStudyDecidedStages {
-                thermal_id,
+                thermal,
                 legacy_format,
                 stages,
             } => write!(
@@ -811,11 +815,11 @@ impl fmt::Display for ThermalDiagnostic {
                  fixed value there contradicts the study's own decision. Remove the window, \
                  or lengthen anticipated_config's lead so the delivery becomes \
                  pre-study-decided.",
-                commitments_subject(*legacy_format, *thermal_id),
+                commitments_subject(*legacy_format, thermal),
                 post_study_stages(*legacy_format, stages)
             ),
             Self::CommitmentsCoverStagesBeyondReach {
-                thermal_id,
+                thermal,
                 legacy_format,
                 stages,
             } => write!(
@@ -823,7 +827,7 @@ impl fmt::Display for ThermalDiagnostic {
                 "{} cover {}, which are past the plant's decision \
                  reach and cannot be represented. Remove the window, or shorten \
                  anticipated_config's lead so the delivery falls inside the reach.",
-                commitments_subject(*legacy_format, *thermal_id),
+                commitments_subject(*legacy_format, thermal),
                 post_study_stages(*legacy_format, stages)
             ),
         }
@@ -836,9 +840,9 @@ pub(super) fn check_thermal_generation_bounds(data: &ParsedData, ctx: &mut Valid
         if thermal.min_generation_mw > thermal.max_generation_mw {
             ctx.record(
                 "system/thermals.json",
-                Some(format!("Thermal {}", thermal.id.0)),
+                Some(thermal.label().to_string()),
                 ThermalDiagnostic::GenerationBoundsInverted {
-                    thermal_id: thermal.id.0,
+                    thermal: thermal.label(),
                     min_generation_mw: thermal.min_generation_mw,
                     max_generation_mw: thermal.max_generation_mw,
                 },
@@ -932,7 +936,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
                     "system/thermals.json",
                     Some(&entity_str),
                     ThermalDiagnostic::LeadTimeExceedsHorizon {
-                        thermal_id,
+                        thermal: thermal.label(),
                         lead_time_hours: delta_hours,
                         total_horizon_hours,
                     },
@@ -949,7 +953,9 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
             ctx.record(
                 "system/thermals.json",
                 Some(&entity_str),
-                ThermalDiagnostic::LeadStagesZero { thermal_id },
+                ThermalDiagnostic::LeadStagesZero {
+                    thermal: thermal.label(),
+                },
             );
             continue;
         }
@@ -961,7 +967,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
                 "system/thermals.json",
                 Some(&entity_str),
                 ThermalDiagnostic::LeadStagesExceedHorizon {
-                    thermal_id,
+                    thermal: thermal.label(),
                     lead_stages: k,
                     n_stages,
                 },
@@ -989,6 +995,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
             continue;
         };
         let thermal_id = thermal.id;
+        let label = thermal.label();
 
         match windows_by_id.get(&thermal_id) {
             None => {
@@ -996,7 +1003,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
                     format.plant_values_file(),
                     Some(missing_commitments_entity(format, thermal_id)),
                     ThermalDiagnostic::CommitmentsMissing {
-                        thermal_id: thermal_id.0,
+                        thermal: label,
                         legacy_format,
                     },
                 );
@@ -1004,7 +1011,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
             Some(records) => {
                 if let Some(horizon_end) = horizon_end
                     && !check_no_straddling_commitment_window(
-                        thermal_id,
+                        &label,
                         records,
                         horizon_end,
                         format,
@@ -1021,7 +1028,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
                 };
                 let k_i = lead_delivery_stage_count(cfg, &study_durations, n_stages);
                 if check_commitment_coverage(
-                    thermal_id,
+                    &label,
                     records,
                     calendar,
                     k_i,
@@ -1037,7 +1044,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
                     };
                     check_committed_value_bounds(
                         thermal,
-                        thermal_id,
+                        &label,
                         records,
                         &delivery_box,
                         format,
@@ -1045,7 +1052,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
                     );
                     check_seed_within_window(
                         thermal,
-                        thermal_id,
+                        &label,
                         records,
                         calendar,
                         &study_stage_ids,
@@ -1076,7 +1083,7 @@ fn check_commitments_reference_anticipated_thermals(
                 format.plant_values_file(),
                 Some(unanticipated_commitments_entity(format, history.thermal_id)),
                 ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
-                    thermal_id: history.thermal_id.0,
+                    thermal: thermal_label(&data.thermals, history.thermal_id),
                     legacy_format,
                 },
             );
@@ -1167,7 +1174,7 @@ pub(super) fn check_anticipated_cadence_transition(data: &ParsedData, ctx: &mut 
                     "system/thermals.json",
                     Some(&entity_str),
                     ThermalDiagnostic::CadenceTransitionInLeadWindow {
-                        thermal_id,
+                        thermal: thermal.label(),
                         lead_stages: k,
                         stage_index: i,
                         previous_hours: prev,
@@ -1499,14 +1506,14 @@ fn classify_deliveries(
 /// split at the horizon. Returns whether every window passed, gating the
 /// bijection/bounds/seed checks the caller runs next for this plant.
 fn check_no_straddling_commitment_window(
-    thermal_id: EntityId,
+    label: &EntityLabel,
     records: &[&AnticipatedCommitmentHistory],
     horizon_end: NaiveDate,
     format: BoundaryFormat,
     ctx: &mut ValidationContext,
 ) -> bool {
     let mut valid = true;
-    let entity_str = format!("thermals[id={}].anticipated_config", thermal_id.0);
+    let entity_str = format!("thermals[id={}].anticipated_config", label.id().0);
     let legacy_format = matches!(format, BoundaryFormat::Legacy(_));
     for record in records {
         if record.start_date < horizon_end && record.end_date > horizon_end {
@@ -1514,7 +1521,7 @@ fn check_no_straddling_commitment_window(
                 format.plant_values_file(),
                 Some(&entity_str),
                 ThermalDiagnostic::CommitmentWindowStraddlesHorizon {
-                    thermal_id: thermal_id.0,
+                    thermal: label.clone(),
                     legacy_format,
                     window_start: record.start_date,
                     window_end: record.end_date,
@@ -1542,7 +1549,7 @@ fn check_no_straddling_commitment_window(
 /// against.
 #[allow(clippy::float_cmp)] // whole-day-hours coverage keeps the per-stage tiling fraction bit-exact (mirrors covers_exactly)
 fn check_commitment_coverage(
-    thermal_id: EntityId,
+    label: &EntityLabel,
     records: &[&AnticipatedCommitmentHistory],
     calendar: &StageCalendar,
     k_i: usize,
@@ -1565,7 +1572,7 @@ fn check_commitment_coverage(
         }
     }
 
-    let entity_str = format!("thermals[id={}].anticipated_config", thermal_id.0);
+    let entity_str = format!("thermals[id={}].anticipated_config", label.id().0);
     let legacy_format = matches!(format, BoundaryFormat::Legacy(_));
     let mut valid = true;
 
@@ -1578,7 +1585,7 @@ fn check_commitment_coverage(
             format.plant_values_file(),
             Some(&entity_str),
             ThermalDiagnostic::CommitmentsDoNotTileLeadingStages {
-                thermal_id: thermal_id.0,
+                thermal: label.clone(),
                 legacy_format,
                 leading_stage_count: k_i,
                 uncovered_stage_ids: uncovered,
@@ -1596,7 +1603,7 @@ fn check_commitment_coverage(
             format.plant_values_file(),
             Some(&entity_str),
             ThermalDiagnostic::CommitmentsCoverStagesBeyondLead {
-                thermal_id: thermal_id.0,
+                thermal: label.clone(),
                 legacy_format,
                 leading_stage_count: k_i,
                 stage_ids: over_covered,
@@ -1646,7 +1653,7 @@ struct DeliveryBoxContext<'a, 'b> {
 #[allow(clippy::float_cmp)] // day-aligned coverage is exactly 0 or nonzero per stage; the in-study/post-horizon split is a bit-exact test
 fn check_committed_value_bounds(
     thermal: &Thermal,
-    thermal_id: EntityId,
+    label: &EntityLabel,
     records: &[&AnticipatedCommitmentHistory],
     delivery_box: &DeliveryBoxContext<'_, '_>,
     format: BoundaryFormat,
@@ -1658,7 +1665,7 @@ fn check_committed_value_bounds(
     let max_tolerance = envelope_tolerance(max_mw);
     let entry = thermal.entry_stage_id;
     let exit = thermal.exit_stage_id;
-    let entity_str = format!("thermals[id={}].anticipated_config", thermal_id.0);
+    let entity_str = format!("thermals[id={}].anticipated_config", label.id().0);
     let legacy_format = matches!(format, BoundaryFormat::Legacy(_));
 
     for record in records {
@@ -1675,7 +1682,7 @@ fn check_committed_value_bounds(
                     format.plant_values_file(),
                     Some(&entity_str),
                     ThermalDiagnostic::CommittedValueOutsidePlantBounds {
-                        thermal_id: thermal_id.0,
+                        thermal: label.clone(),
                         legacy_format,
                         window_start: record.start_date,
                         window_end: record.end_date,
@@ -1706,7 +1713,7 @@ fn check_committed_value_bounds(
                     format.plant_values_file(),
                     Some(&entity_str),
                     ThermalDiagnostic::DeliveryBoxEmpty {
-                        thermal_id: thermal_id.0,
+                        thermal: label.clone(),
                         legacy_format,
                         window_start: record.start_date,
                         window_end: record.end_date,
@@ -1724,7 +1731,7 @@ fn check_committed_value_bounds(
                     format.plant_values_file(),
                     Some(&entity_str),
                     ThermalDiagnostic::CommittedValueOutsideDeliveryBox {
-                        thermal_id: thermal_id.0,
+                        thermal: label.clone(),
                         legacy_format,
                         window_start: record.start_date,
                         window_end: record.end_date,
@@ -1753,7 +1760,7 @@ fn check_committed_value_bounds(
 #[allow(clippy::float_cmp)] // day-aligned coverage is exactly 0 or nonzero per stage; the zero-rate skip is a bit-exact test
 fn check_seed_within_window(
     thermal: &Thermal,
-    thermal_id: EntityId,
+    label: &EntityLabel,
     records: &[&AnticipatedCommitmentHistory],
     calendar: &StageCalendar,
     study_stage_ids: &[i32],
@@ -1765,7 +1772,7 @@ fn check_seed_within_window(
     if entry.is_none() && exit.is_none() {
         return;
     }
-    let entity_str = format!("thermals[id={}].anticipated_config", thermal_id.0);
+    let entity_str = format!("thermals[id={}].anticipated_config", label.id().0);
     let legacy_format = matches!(format, BoundaryFormat::Legacy(_));
     for record in records {
         let v = record.value_mw;
@@ -1786,7 +1793,7 @@ fn check_seed_within_window(
                     format.plant_values_file(),
                     Some(&entity_str),
                     ThermalDiagnostic::CommittedValueOutsideCommissioningWindow {
-                        thermal_id: thermal_id.0,
+                        thermal: label.clone(),
                         legacy_format,
                         window_start: record.start_date,
                         window_end: record.end_date,
@@ -1820,7 +1827,7 @@ fn check_seed_within_window(
 #[allow(clippy::float_cmp)] // whole-day-hours coverage keeps the per-stage fraction bit-exact (mirrors check_seed_within_window)
 fn check_fixed_commitment_within_window(
     thermal: &Thermal,
-    thermal_id: EntityId,
+    label: &EntityLabel,
     records: &[&AnticipatedCommitmentHistory],
     post_calendar: &StageCalendar,
     commissioning_inactive: &[usize],
@@ -1832,7 +1839,7 @@ fn check_fixed_commitment_within_window(
     if entry.is_none() && exit.is_none() {
         return;
     }
-    let entity_str = format!("thermals[id={}].anticipated_config", thermal_id.0);
+    let entity_str = format!("thermals[id={}].anticipated_config", label.id().0);
     for record in records {
         let v = record.value_mw;
         if v == 0.0 {
@@ -1851,7 +1858,7 @@ fn check_fixed_commitment_within_window(
                 names.format.post_study_bounds_file(),
                 Some(&entity_str),
                 ThermalDiagnostic::FixedCommitmentOutsideCommissioningWindow {
-                    thermal_id: thermal_id.0,
+                    thermal: label.clone(),
                     legacy_format: names.legacy_format(),
                     window_start: record.start_date,
                     window_end: record.end_date,
@@ -1890,7 +1897,7 @@ pub(super) fn check_anticipated_decision_target_is_anticipated(
                     Some(&entity_str),
                     ThermalDiagnostic::AnticipatedDecisionOnUnanticipatedThermal {
                         constraint_name: constraint.name.clone(),
-                        thermal_id: thermal_id.0,
+                        thermal: thermal_label(&data.thermals, thermal_id),
                     },
                 );
             }
@@ -1926,7 +1933,7 @@ pub(super) fn warn_thermal_generation_on_anticipated_thermal(
                     Some(&entity_str),
                     ThermalDiagnostic::ThermalGenerationOnAnticipatedThermal {
                         constraint_name: constraint.name.clone(),
-                        thermal_id: thermal_id.0,
+                        thermal: thermal_label(&data.thermals, thermal_id),
                     },
                 );
             }
@@ -2036,6 +2043,7 @@ pub(super) fn check_post_study_stages(data: &ParsedData, ctx: &mut ValidationCon
             (thermal.entry_stage_id, thermal.exit_stage_id),
         );
         let entity_str = format!("thermals[id={}].anticipated_config", thermal.id.0);
+        let label = thermal.label();
 
         for &j in &classes.carried {
             if !bound_cells.contains(&(thermal.id, j)) {
@@ -2043,7 +2051,7 @@ pub(super) fn check_post_study_stages(data: &ParsedData, ctx: &mut ValidationCon
                     format.post_study_bounds_file(),
                     Some(&entity_str),
                     ThermalDiagnostic::PostStudyBoundMissing {
-                        thermal_id: thermal.id.0,
+                        thermal: label.clone(),
                         legacy_format: names.legacy_format(),
                         stage: names.stage(j),
                     },
@@ -2057,15 +2065,9 @@ pub(super) fn check_post_study_stages(data: &ParsedData, ctx: &mut ValidationCon
             .unwrap_or_default();
         let per_stage =
             post_study_coverage_per_stage(windows, &post_calendar, calendar_stages.len());
-        check_fixed_post_study_tiling(
-            thermal.id,
-            &per_stage,
-            &classes.fixed_post_study,
-            names,
-            ctx,
-        );
+        check_fixed_post_study_tiling(&label, &per_stage, &classes.fixed_post_study, names, ctx);
         check_post_study_window_excludes_unreachable_stages(
-            thermal.id,
+            &label,
             &per_stage,
             &classes.carried,
             &classes.beyond_reach,
@@ -2074,7 +2076,7 @@ pub(super) fn check_post_study_stages(data: &ParsedData, ctx: &mut ValidationCon
         );
         check_fixed_commitment_within_window(
             thermal,
-            thermal.id,
+            &label,
             windows,
             &post_calendar,
             &classes.commissioning_inactive,
@@ -2119,7 +2121,7 @@ fn post_study_coverage_per_stage(
 /// `fixed_post_study` is empty — the common case, every existing deck.
 #[allow(clippy::float_cmp)] // whole-day-hours coverage keeps the per-stage tiling fraction bit-exact (mirrors check_commitment_coverage)
 fn check_fixed_post_study_tiling(
-    thermal_id: EntityId,
+    label: &EntityLabel,
     per_stage: &[f64],
     fixed_post_study: &[usize],
     names: PostStudyNames<'_>,
@@ -2134,12 +2136,12 @@ fn check_fixed_post_study_tiling(
         return;
     }
 
-    let entity_str = format!("thermals[id={}].anticipated_config", thermal_id.0);
+    let entity_str = format!("thermals[id={}].anticipated_config", label.id().0);
     ctx.record(
         names.format.post_study_bounds_file(),
         Some(&entity_str),
         ThermalDiagnostic::FixedCommitmentsDoNotTilePostStudyStages {
-            thermal_id: thermal_id.0,
+            thermal: label.clone(),
             legacy_format: names.legacy_format(),
             stages: names.stages(&uncovered),
         },
@@ -2156,14 +2158,14 @@ fn check_fixed_post_study_tiling(
 /// class has a covered index — the common case, every existing deck.
 #[allow(clippy::float_cmp)] // whole-day-hours coverage keeps the per-stage tiling fraction bit-exact (mirrors check_commitment_coverage)
 fn check_post_study_window_excludes_unreachable_stages(
-    thermal_id: EntityId,
+    label: &EntityLabel,
     per_stage: &[f64],
     carried: &[usize],
     beyond_reach: &[usize],
     names: PostStudyNames<'_>,
     ctx: &mut ValidationContext,
 ) {
-    let entity_str = format!("thermals[id={}].anticipated_config", thermal_id.0);
+    let entity_str = format!("thermals[id={}].anticipated_config", label.id().0);
 
     let covered_carried: Vec<usize> = carried
         .iter()
@@ -2175,7 +2177,7 @@ fn check_post_study_window_excludes_unreachable_stages(
             names.format.post_study_bounds_file(),
             Some(&entity_str),
             ThermalDiagnostic::CommitmentsCoverStudyDecidedStages {
-                thermal_id: thermal_id.0,
+                thermal: label.clone(),
                 legacy_format: names.legacy_format(),
                 stages: names.stages(&covered_carried),
             },
@@ -2192,7 +2194,7 @@ fn check_post_study_window_excludes_unreachable_stages(
             names.format.post_study_bounds_file(),
             Some(&entity_str),
             ThermalDiagnostic::CommitmentsCoverStagesBeyondReach {
-                thermal_id: thermal_id.0,
+                thermal: label.clone(),
                 legacy_format: names.legacy_format(),
                 stages: names.stages(&covered_beyond_reach),
             },
@@ -2213,8 +2215,8 @@ fn check_post_study_window_excludes_unreachable_stages(
 mod tests {
     use novomodelo_core::temporal::{Block, PolicyGraphType, Stage};
     use novomodelo_core::{
-        AnticipatedCommitmentHistory, AnticipatedConfig, EntityId, HorizonGraph, PostStudyStage,
-        PostStudyStages, PostStudyThermalBound, Thermal, WaterBucketStages,
+        AnticipatedCommitmentHistory, AnticipatedConfig, EntityId, EntityLabel, HorizonGraph,
+        PostStudyStage, PostStudyStages, PostStudyThermalBound, Thermal, WaterBucketStages,
     };
 
     use chrono::{NaiveDate, TimeDelta};
@@ -2516,7 +2518,8 @@ mod tests {
     /// thermal id and "missing".
     #[test]
     fn test_missing_history_entry_error() {
-        let thermal = make_anticipated_thermal(1, 2, None, None);
+        let mut thermal = make_anticipated_thermal(1, 2, None, None);
+        thermal.name = "ANGRA 1".to_string();
         let data = make_data_anticipated(vec![thermal], 5, vec![]);
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
@@ -2532,8 +2535,8 @@ mod tests {
         );
         let msg = &relevant[0].message();
         assert!(
-            msg.contains("Thermal 1"),
-            "message should contain 'Thermal 1', got: {msg}"
+            msg.contains(r#"Thermal "ANGRA 1" (id=1)"#),
+            "message should name thermal 1, got: {msg}"
         );
         assert!(
             msg.contains("missing"),
@@ -2559,10 +2562,15 @@ mod tests {
     #[test]
     fn test_history_entry_for_non_anticipated_thermal_error() {
         // thermal 1 is NOT anticipated
-        let thermal = make_thermal(1, 0.0, 500.0);
+        let mut thermal = make_thermal(1, 0.0, 500.0);
+        thermal.name = "ANGRA 1".to_string();
         let data = make_data_anticipated(vec![thermal], 5, commitments(1, &[100.0, 200.0]));
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=1): referenced in past_anticipated_commitments but is not an anticipated thermal (anticipated_config is None or thermal does not exist)"#,
+        );
         assert!(ctx.has_errors());
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
@@ -2681,10 +2689,15 @@ mod tests {
     /// that a window may not extend past the horizon.
     #[test]
     fn commitment_coverage_rejects_a_window_on_a_study_decided_stage() {
-        let thermal = make_anticipated_thermal(1, 2, None, None);
+        let mut thermal = make_anticipated_thermal(1, 2, None, None);
+        thermal.name = "ANGRA 1".to_string();
         let data = make_data_anticipated(vec![thermal], 4, commitments(1, &[0.0, 0.0, 0.0]));
         let mut ctx = ValidationContext::new();
         check_anticipated_thermals(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=1): past_anticipated_commitments cover study stage id(s) [2] beyond the leading 2 calendar-derived delivery stage(s); a commitment window may not cover a study stage the study itself decides. Shorten the plant's anticipated_config lead so its window stays within the leading 2 delivery stage(s)."#,
+        );
         assert!(ctx.has_errors());
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
@@ -2719,7 +2732,8 @@ mod tests {
     /// stage id `2`, its full text pinned.
     #[test]
     fn commitment_coverage_gap_message_pins_its_full_text() {
-        let thermal = make_anticipated_thermal(1, 3, None, None);
+        let mut thermal = make_anticipated_thermal(1, 3, None, None);
+        thermal.name = "ANGRA 1".to_string();
         let data = make_data_anticipated(vec![thermal], 5, commitments(1, &[0.0, 0.0]));
         let mut ctx = ValidationContext::new();
         check_anticipated_thermals(&data, &mut ctx);
@@ -2739,7 +2753,7 @@ mod tests {
         );
         assert_eq!(
             relevant[0].message(),
-            "Thermal 1: past_anticipated_commitments do not tile the leading 3 delivery \
+            "Thermal \"ANGRA 1\" (id=1): past_anticipated_commitments do not tile the leading 3 delivery \
              stage(s) at coverage 1.0; study stage id(s) [2] are not covered exactly once. \
              Write a commitment window (a committed 0 MW is explicit) for every leading \
              delivery stage."
@@ -2771,6 +2785,20 @@ mod tests {
         );
     }
 
+    /// A plant built in memory with `lead_stages = 0`, which `thermals.json` cannot carry.
+    #[test]
+    fn test_zero_lead_stages_is_rejected() {
+        let mut thermal = make_anticipated_thermal(1, 0, None, None);
+        thermal.name = "ANGRA 1".to_string();
+        let data = make_data_anticipated(vec![thermal], 5, vec![]);
+        let mut ctx = ValidationContext::new();
+        validate_semantic_hydro_thermal(&data, &mut ctx);
+        assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=1): anticipated_config.lead_stages must be >= 1, got 0"#,
+        );
+    }
+
     // ── Boundary: lead_stages == n_stages is accepted (strict-greater check) ──
 
     /// Boundary case of the horizon check: lead_stages == n_stages must NOT error.
@@ -2798,7 +2826,8 @@ mod tests {
     /// id, `delta_hours`, and the total horizon hours.
     #[test]
     fn test_lead_time_exceeds_study_horizon_error() {
-        let thermal = make_lead_time_anticipated_thermal(1, 3000.0, None, None);
+        let mut thermal = make_lead_time_anticipated_thermal(1, 3000.0, None, None);
+        thermal.name = "ANGRA 1".to_string();
         let data = make_data_anticipated_with_durations(
             vec![thermal],
             &[168.0, 168.0, 168.0, 168.0, 720.0, 720.0],
@@ -2821,8 +2850,8 @@ mod tests {
         );
         let msg = &relevant[0].message();
         assert!(
-            msg.contains("Thermal 1"),
-            "message should contain 'Thermal 1', got: {msg}"
+            msg.contains(r#"Thermal "ANGRA 1" (id=1)"#),
+            "message should name thermal 1, got: {msg}"
         );
         assert!(
             msg.contains("3000"),
@@ -2928,12 +2957,17 @@ mod tests {
     /// stage with `LeadTime(2000)` decides its only post-study stage pre-study.
     #[test]
     fn lead_exceeding_the_horizon_is_accepted_when_it_reaches_a_fixed_post_study_stage() {
-        let thermal = make_lead_time_anticipated_thermal(1, 2000.0, None, None);
+        let mut thermal = make_lead_time_anticipated_thermal(1, 2000.0, None, None);
+        thermal.name = "ANGRA 1".to_string();
         let durations = [720.0];
         let post_study = post_study_from(&durations, &[720.0], &[(1, 0, 0.0, 500.0)]);
         let data = data_with_post_study(vec![thermal], &durations, vec![], post_study);
         let mut ctx = ValidationContext::new();
         check_anticipated_thermals(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=1): missing entry in initial_conditions.past_anticipated_commitments; every anticipated thermal must have at least one commitment window"#,
+        );
         let errors = ctx.errors();
         let lead_cap_errors: Vec<_> = errors
             .iter()
@@ -3049,7 +3083,8 @@ mod tests {
     /// missing-bound defect.
     #[test]
     fn lead_stages_short_lead_reaching_carried_stage_without_bound_rejected() {
-        let thermal = make_anticipated_thermal(1, 5, None, None);
+        let mut thermal = make_anticipated_thermal(1, 5, None, None);
+        thermal.name = "ANGRA 1".to_string();
         let study_durations = [720.0; 4];
         let post_durations = [720.0, 720.0];
         let post_study = post_study_from(&study_durations, &post_durations, &[]);
@@ -3062,6 +3097,10 @@ mod tests {
         let data = data_with_post_study(vec![thermal], &study_durations, commitments, post_study);
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=1): anticipated lead reaches post-study stage index 1, but post_study_stages.json has no thermal_bounds entry for (thermal_id 1, post_study_stage_index 1)."#,
+        );
         let errors = ctx.errors();
         assert!(
             !errors
@@ -3446,7 +3485,8 @@ mod tests {
     /// naming the plant and the stage.
     #[test]
     fn test_missing_post_study_bound_cell_rejected() {
-        let thermal = make_lead_time_anticipated_thermal(1, 3000.0, None, None);
+        let mut thermal = make_lead_time_anticipated_thermal(1, 3000.0, None, None);
+        thermal.name = "ANGRA 1".to_string();
         let durations = [168.0, 168.0, 168.0, 168.0, 720.0, 720.0];
         // Post-study stage 0 is reached (see the exemption test) but no bound cell
         // is declared for it.
@@ -3474,7 +3514,7 @@ mod tests {
         );
         let msg = &relevant[0].message();
         assert!(
-            msg.contains("Thermal 1") && msg.contains("post_study_stage_index 0"),
+            msg.contains(r#"Thermal "ANGRA 1" (id=1)"#) && msg.contains("post_study_stage_index 0"),
             "message should name the plant and post-study stage 0, got: {msg}"
         );
     }
@@ -3594,7 +3634,8 @@ mod tests {
     /// the thermal and citing `lead_time`, and validation still succeeds.
     #[test]
     fn lead_stages_cadence_transition_emits_advisory() {
-        let thermal = make_anticipated_thermal(1, 2, None, None);
+        let mut thermal = make_anticipated_thermal(1, 2, None, None);
+        thermal.name = "ANGRA 1".to_string();
         let durations = [168.0, 168.0, 168.0, 744.0, 744.0];
         let data = make_data_anticipated_with_durations(
             vec![thermal],
@@ -3603,6 +3644,10 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=1): anticipated_config.lead_stages=2 active window spans a stage-cadence transition between stage 2 (168h) and stage 3 (744h); a fixed stage-count lead delivers a different physical lead on each side of the transition. Consider anticipated_config.lead_time, which anchors the lead to physical hours instead of a stage count."#,
+        );
 
         assert!(
             !ctx.has_errors(),
@@ -3612,7 +3657,10 @@ mod tests {
         let relevant: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("Thermal 1"))
+            .filter(|w| {
+                w.kind() == ErrorKind::ModelQuality
+                    && w.message().contains(r#"Thermal "ANGRA 1" (id=1)"#)
+            })
             .collect();
         assert_eq!(
             relevant.len(),
@@ -3820,7 +3868,8 @@ mod tests {
     /// consistent at any stage and emits no error.
     #[test]
     fn test_nonzero_seed_outside_window_rejected() {
-        let thermal = make_anticipated_thermal(1, 2, Some(2), Some(4));
+        let mut thermal = make_anticipated_thermal(1, 2, Some(2), Some(4));
+        thermal.name = "ANGRA 1".to_string();
         let data = make_data_anticipated(vec![thermal], 5, commitments(1, &[100.0, 0.0]));
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
@@ -3840,8 +3889,8 @@ mod tests {
         );
         let msg = &relevant[0].message();
         assert!(
-            msg.contains("study stage id 0") && msg.contains("Thermal 1"),
-            "error must identify study stage 0 of Thermal 1, got: {msg}"
+            msg.contains("study stage id 0") && msg.contains(r#"Thermal "ANGRA 1" (id=1)"#),
+            "error must identify study stage 0 of thermal 1, got: {msg}"
         );
     }
 
@@ -3926,10 +3975,11 @@ mod tests {
     ///
     /// Expected: one BusinessRuleViolation whose message contains
     /// "outside the resolved generation box" (the window is in-study), names
-    /// "Thermal 3", and the offending window.
+    /// thermal 3, and the offending window.
     #[test]
     fn test_committed_value_out_of_bounds_error() {
-        let thermal = make_anticipated_thermal(3, 2, None, None); // min=0.0, max=500.0
+        let mut thermal = make_anticipated_thermal(3, 2, None, None); // min=0.0, max=500.0
+        thermal.name = "ANGRA 1".to_string();
         let data = make_data_anticipated(vec![thermal], 5, commitments(3, &[600.0, 200.0]));
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
@@ -3949,8 +3999,8 @@ mod tests {
         );
         let msg0 = &relevant[0].message();
         assert!(
-            msg0.contains("Thermal 3"),
-            "message should contain 'Thermal 3', got: {msg0}"
+            msg0.contains(r#"Thermal "ANGRA 1" (id=3)"#),
+            "message should name thermal 3, got: {msg0}"
         );
         assert!(
             msg0.contains("2024-01-01"),
@@ -3982,6 +4032,7 @@ mod tests {
     fn test_committed_value_below_min_gen_bounds_error() {
         // Build a thermal with min_mw=100.0.
         let mut thermal = make_thermal(5, 100.0, 500.0);
+        thermal.name = "ANGRA 1".to_string();
         thermal.anticipated_config = Some(AnticipatedConfig::LeadStages(2));
         let data = make_data_anticipated(vec![thermal], 5, commitments(5, &[200.0, 50.0]));
         let mut ctx = ValidationContext::new();
@@ -4002,8 +4053,8 @@ mod tests {
         );
         let msg1 = &relevant[0].message();
         assert!(
-            msg1.contains("Thermal 5"),
-            "message should contain 'Thermal 5', got: {msg1}"
+            msg1.contains(r#"Thermal "ANGRA 1" (id=5)"#),
+            "message should name thermal 5, got: {msg1}"
         );
         assert!(
             msg1.contains("50"),
@@ -4055,6 +4106,7 @@ mod tests {
     #[test]
     fn test_committed_value_above_max_bounds_error() {
         let mut thermal = make_thermal(11, 100.0, 350.0);
+        thermal.name = "ANGRA 1".to_string();
         thermal.anticipated_config = Some(AnticipatedConfig::LeadStages(1));
         let data = make_data_anticipated(vec![thermal], 5, commitments(11, &[400.0]));
         let mut ctx = ValidationContext::new();
@@ -4075,8 +4127,8 @@ mod tests {
         );
         let msg = &relevant[0].message();
         assert!(
-            msg.contains("Thermal 11"),
-            "message should contain 'Thermal 11', got: {msg}"
+            msg.contains(r#"Thermal "ANGRA 1" (id=11)"#),
+            "message should name thermal 11, got: {msg}"
         );
         assert!(
             msg.contains("400"),
@@ -4161,6 +4213,7 @@ mod tests {
     #[test]
     fn committed_value_bounds_reject_an_out_of_envelope_post_horizon_window() {
         let mut thermal = make_thermal(21, 0.0, 200.0);
+        thermal.name = "ANGRA 1".to_string();
         thermal.anticipated_config = Some(AnticipatedConfig::LeadStages(1));
         let mut records = commitments(21, &[0.0]);
         records.push(AnticipatedCommitmentHistory {
@@ -4172,6 +4225,10 @@ mod tests {
         let data = make_data_anticipated(vec![thermal], 2, records);
         let mut ctx = ValidationContext::new();
         check_anticipated_thermals(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=21): past_anticipated_commitments window [2025-01-01, 2025-02-01) value_mw = 350 is outside the plant's generation bounds [0, 200]; the LP delivery equality on the covered stage(s) cannot be satisfied and the LP will be infeasible"#,
+        );
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
@@ -4290,7 +4347,8 @@ mod tests {
     /// the committed value.
     #[test]
     fn delivery_box_empty_box_rejected() {
-        let thermal = make_anticipated_thermal(32, 1, None, None); // min=0.0, max=500.0
+        let mut thermal = make_anticipated_thermal(32, 1, None, None); // min=0.0, max=500.0
+        thermal.name = "ANGRA 1".to_string();
         let mut data = make_data_anticipated(vec![thermal], 5, commitments(32, &[0.0]));
         data.thermal_bounds = vec![ThermalBoundsRow {
             thermal_id: EntityId::from(32),
@@ -4302,6 +4360,10 @@ mod tests {
         }];
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=32): past_anticipated_commitments window [2024-01-01, 2024-01-31) — delivery stage id 0 has an empty resolved generation box [600, 500] (lower > upper); the committed value cannot be delivered."#,
+        );
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
             .iter()
@@ -4507,7 +4569,8 @@ mod tests {
     /// min_generation_mw > max_generation_mw produces InvalidValue with "Thermal <id>".
     #[test]
     fn test_thermal_generation_min_greater_than_max() {
-        let thermal = make_thermal(10, 500.0, 100.0); // min > max — violation
+        let mut thermal = make_thermal(10, 500.0, 100.0); // min > max — violation
+        thermal.name = "ANGRA 1".to_string();
         let data = make_data(
             vec![],
             vec![thermal],
@@ -4518,6 +4581,10 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "ANGRA 1" (id=10): min_generation_mw (500) > max_generation_mw (100); generation bounds are inconsistent"#,
+        );
         assert!(ctx.has_errors());
         let errors = ctx.errors();
         let relevant: Vec<_> = errors
@@ -4527,7 +4594,7 @@ mod tests {
         assert_eq!(relevant.len(), 1, "exactly 1 InvalidValue error expected");
         let msg = &relevant[0].message();
         assert!(
-            msg.contains("Thermal 10"),
+            msg.contains(r#"Thermal "ANGRA 1" (id=10)"#),
             "message should contain 'Thermal 10', got: {msg}"
         );
     }
@@ -4558,7 +4625,7 @@ mod tests {
     fn test_anticipated_decision_on_non_anticipated_thermal_error() {
         use novomodelo_core::{ConstraintExpression, GenericConstraint, LinearTerm, VariableRef};
 
-        let thermal = make_thermal(7, 0.0, 500.0); // NOT anticipated
+        let mut thermal = make_thermal(7, 0.0, 500.0); // NOT anticipated
         let constraint = GenericConstraint {
             id: EntityId::from(1),
             name: "bad_constraint".to_string(),
@@ -4575,6 +4642,7 @@ mod tests {
             bound_lower: None,
             bound_upper: None,
         };
+        thermal.name = "ANGRA 1".to_string();
         let stage_ids: Vec<i32> = (0..5).collect();
         let mut data = make_data(
             vec![],
@@ -4588,6 +4656,10 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Constraint "bad_constraint": anticipated_decision(7) references Thermal "ANGRA 1" (id=7) which is not an anticipated thermal (anticipated_config is None). The anticipated_decision column only exists for plants with anticipated_config set."#,
+        );
         assert!(
             ctx.has_errors(),
             "expected error for non-anticipated thermal"
@@ -4679,6 +4751,7 @@ mod tests {
         use novomodelo_core::{ConstraintExpression, GenericConstraint, LinearTerm, VariableRef};
 
         let mut thermal = make_thermal(5, 0.0, 300.0);
+        thermal.name = "ANGRA 1".to_string();
         thermal.anticipated_config = Some(AnticipatedConfig::LeadStages(1));
         let constraint = GenericConstraint {
             id: EntityId::from(20),
@@ -4702,6 +4775,10 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Constraint "ambiguous_constraint": thermal_generation(5) references Thermal "ANGRA 1" (id=5), an anticipated thermal. thermal_generation refers to the per-block generation at the delivery stage, not the forward commitment. If you intend to constrain the commitment itself, use anticipated_decision(5) instead."#,
+        );
 
         // No hard errors from the new validator.
         let errors = ctx.errors();
@@ -4832,25 +4909,26 @@ mod tests {
     fn current_format_missing_bound_names_stage_id() {
         let durations = [720.0; 12];
         let post_study = post_study_from(&durations, &[720.0], &[]);
-        let data = current(data_with_post_study(
+        let mut data = current(data_with_post_study(
             vec![make_anticipated_thermal(86, 1, None, None)],
             &durations,
             vec![],
             post_study,
         ));
+        data.thermals[0].name = "ANGRA 1".to_string();
         let emitted = emitted(&data, check_post_study_stages);
         assert_eq!(emitted.len(), 1, "got: {emitted:?}");
         let (file, message) = &emitted[0];
         assert_eq!(file, "boundary_conditions.json");
         assert!(
-            message.contains("thermal 86:")
+            message.contains("Thermal \"ANGRA 1\" (id=86):")
                 && message.contains("stage 12")
                 && !message.contains("post_study_stage_index"),
             "got: {message}"
         );
         assert_eq!(
             message,
-            "thermal 86: stage 12 is decided in-study and needs a post_study_bounds row in \
+            "Thermal \"ANGRA 1\" (id=86): stage 12 is decided in-study and needs a post_study_bounds row in \
              boundary_conditions.json."
         );
     }
@@ -4859,16 +4937,17 @@ mod tests {
     fn current_format_untiled_fixed_window_names_stage_ids() {
         let durations = [720.0, 720.0];
         let post_study = post_study_from(&durations, &[720.0, 720.0], &[(1, 1, 0.0, 500.0)]);
-        let data = current(data_with_post_study(
+        let mut data = current(data_with_post_study(
             vec![make_lead_time_anticipated_thermal(1, 2500.0, None, None)],
             &durations,
             vec![],
             post_study,
         ));
+        data.thermals[0].name = "ANGRA 1".to_string();
         assert_emits(
             &emitted(&data, check_post_study_stages),
             "boundary_conditions.json",
-            "thermal 1: commitments do not tile post-study stage(s) [2] at coverage 1.0;",
+            "Thermal \"ANGRA 1\" (id=1): commitments do not tile post-study stage(s) [2] at coverage 1.0;",
         );
     }
 
@@ -4876,22 +4955,23 @@ mod tests {
     fn current_format_windows_on_unreachable_stages_name_stage_ids() {
         let durations = [720.0, 720.0];
         let post_study = post_study_from(&durations, &[720.0, 720.0], &[(1, 0, 0.0, 500.0)]);
-        let data = current(data_with_post_study(
+        let mut data = current(data_with_post_study(
             vec![make_lead_time_anticipated_thermal(1, 800.0, None, None)],
             &durations,
             commitments_on(1, &[0.0; 4], &[720.0; 4]),
             post_study,
         ));
+        data.thermals[0].name = "ANGRA 1".to_string();
         let emitted = emitted(&data, check_post_study_stages);
         assert_emits(
             &emitted,
             "boundary_conditions.json",
-            "thermal 1: commitments cover post-study stage(s) [2], which the study itself decides;",
+            "Thermal \"ANGRA 1\" (id=1): commitments cover post-study stage(s) [2], which the study itself decides;",
         );
         assert_emits(
             &emitted,
             "boundary_conditions.json",
-            "thermal 1: commitments cover post-study stage(s) [3], which are past the plant's \
+            "Thermal \"ANGRA 1\" (id=1): commitments cover post-study stage(s) [3], which are past the plant's \
              decision reach",
         );
     }
@@ -4900,16 +4980,17 @@ mod tests {
     fn current_format_inactive_stage_window_names_stage_id() {
         let durations = [720.0, 720.0];
         let post_study = post_study_from(&durations, &[720.0], &[]);
-        let data = current(data_with_post_study(
+        let mut data = current(data_with_post_study(
             vec![make_anticipated_thermal(1, 1, None, Some(1))],
             &durations,
             commitments_on(1, &[0.0, 0.0, 50.0], &[720.0; 3]),
             post_study,
         ));
+        data.thermals[0].name = "ANGRA 1".to_string();
         assert_emits(
             &emitted(&data, check_post_study_stages),
             "boundary_conditions.json",
-            "thermal 1: commitments window [2024-03-01, 2024-03-31) value_mw = 50 covers \
+            "Thermal \"ANGRA 1\" (id=1): commitments window [2024-03-01, 2024-03-31) value_mw = 50 covers \
              post-study stage 2, which is outside the plant's commissioning window",
         );
     }
@@ -4934,70 +5015,75 @@ mod tests {
 
     #[test]
     fn current_format_missing_and_stray_commitments_name_the_new_key() {
-        let data = current(make_data_anticipated(
+        let mut data = current(make_data_anticipated(
             vec![make_anticipated_thermal(1, 2, None, None)],
             5,
             commitments(9, &[0.0]),
         ));
+        data.thermals[0].name = "ANGRA 1".to_string();
         let emitted = emitted(&data, check_anticipated_thermals);
         assert_emits(
             &emitted,
             "boundary_conditions.json",
-            "thermal 1: no commitments in boundary_conditions.json;",
+            "Thermal \"ANGRA 1\" (id=1): no commitments in boundary_conditions.json;",
         );
         assert_emits(
             &emitted,
             "boundary_conditions.json",
-            "thermal 9: referenced in commitments but is not an anticipated thermal",
+            "Thermal (id=9): referenced in commitments but is not an anticipated thermal",
         );
     }
 
     #[test]
     fn current_format_coverage_errors_lead_with_the_thermal() {
-        let gap = current(make_data_anticipated(
+        let mut gap = current(make_data_anticipated(
             vec![make_anticipated_thermal(1, 2, None, None)],
             5,
             commitments(1, &[0.0]),
         ));
+        gap.thermals[0].name = "ANGRA 1".to_string();
         assert_emits(
             &emitted(&gap, check_anticipated_thermals),
             "boundary_conditions.json",
-            "thermal 1: commitments do not tile the leading 2 delivery stage(s)",
+            "Thermal \"ANGRA 1\" (id=1): commitments do not tile the leading 2 delivery stage(s)",
         );
-        let over = current(make_data_anticipated(
+        let mut over = current(make_data_anticipated(
             vec![make_anticipated_thermal(1, 2, None, None)],
             5,
             commitments(1, &[0.0, 0.0, 0.0]),
         ));
+        over.thermals[0].name = "ANGRA 1".to_string();
         assert_emits(
             &emitted(&over, check_anticipated_thermals),
             "boundary_conditions.json",
-            "thermal 1: commitments cover study stage id(s) [2] beyond the leading 2",
+            "Thermal \"ANGRA 1\" (id=1): commitments cover study stage id(s) [2] beyond the leading 2",
         );
     }
 
     #[test]
     fn current_format_value_rules_lead_with_the_thermal() {
-        let out_of_box = current(make_data_anticipated(
+        let mut out_of_box = current(make_data_anticipated(
             vec![make_anticipated_thermal(3, 2, None, None)],
             5,
             commitments(3, &[600.0, 200.0]),
         ));
+        out_of_box.thermals[0].name = "ANGRA 1".to_string();
         assert_emits(
             &emitted(&out_of_box, check_anticipated_thermals),
             "boundary_conditions.json",
-            "thermal 3: commitments window [2024-01-01, 2024-01-31) value_mw = 600 is outside \
+            "Thermal \"ANGRA 1\" (id=3): commitments window [2024-01-01, 2024-01-31) value_mw = 600 is outside \
              the resolved generation box [0, 500] at delivery stage id 0",
         );
-        let seed = current(make_data_anticipated(
+        let mut seed = current(make_data_anticipated(
             vec![make_anticipated_thermal(1, 2, Some(2), Some(4))],
             5,
             commitments(1, &[100.0, 0.0]),
         ));
+        seed.thermals[0].name = "ANGRA 1".to_string();
         assert_emits(
             &emitted(&seed, check_anticipated_thermals),
             "boundary_conditions.json",
-            "thermal 1: commitments window [2024-01-01, 2024-01-31) value_mw = 100 matures at \
+            "Thermal \"ANGRA 1\" (id=1): commitments window [2024-01-01, 2024-01-31) value_mw = 100 matures at \
              study stage id 0",
         );
     }
@@ -5011,15 +5097,16 @@ mod tests {
             end_date: boundaries[3],
             value_mw: 0.0,
         }];
-        let data = current(make_data_anticipated(
+        let mut data = current(make_data_anticipated(
             vec![make_anticipated_thermal(1, 1, None, None)],
             2,
             straddling,
         ));
+        data.thermals[0].name = "ANGRA 1".to_string();
         assert_emits(
             &emitted(&data, check_anticipated_thermals),
             "boundary_conditions.json",
-            "thermal 1: commitments window [2024-01-31, 2024-03-31) straddles the study horizon \
+            "Thermal \"ANGRA 1\" (id=1): commitments window [2024-01-31, 2024-03-31) straddles the study horizon \
              end (2024-03-01)",
         );
     }
@@ -5030,109 +5117,110 @@ mod tests {
 
         let start = date(2024, 1, 1);
         let end = date(2024, 1, 31);
-        let legacy = "Thermal 7: past_anticipated_commitments";
-        let current = "thermal 7: commitments";
+        let angra = || EntityLabel::thermal("ANGRA 1", EntityId(7));
+        let legacy = r#"Thermal "ANGRA 1" (id=7): past_anticipated_commitments"#;
+        let current = r#"Thermal "ANGRA 1" (id=7): commitments"#;
         let table: Vec<(D, &str, String)> = vec![
             (
                 D::GenerationBoundsInverted {
-                    thermal_id: 7,
+                    thermal: angra(),
                     min_generation_mw: 250.5,
                     max_generation_mw: 100.0,
                 },
                 "semantic.5a.13",
-                "Thermal 7: min_generation_mw (250.5) > max_generation_mw (100); generation bounds are inconsistent".into(),
+                "Thermal \"ANGRA 1\" (id=7): min_generation_mw (250.5) > max_generation_mw (100); generation bounds are inconsistent".into(),
             ),
             (
                 D::LeadTimeExceedsHorizon {
-                    thermal_id: 7,
+                    thermal: angra(),
                     lead_time_hours: 1500.5,
                     total_horizon_hours: 744.0,
                 },
                 "semantic.5a.14",
-                "Thermal 7: lead_time exceeds study horizon (lead_time=1500.5, total_horizon_hours=744); the plant can never deliver within the study horizon".into(),
+                "Thermal \"ANGRA 1\" (id=7): lead_time exceeds study horizon (lead_time=1500.5, total_horizon_hours=744); the plant can never deliver within the study horizon".into(),
             ),
             (
-                D::LeadStagesZero { thermal_id: 7 },
+                D::LeadStagesZero { thermal: angra() },
                 "semantic.5a.14",
-                "Thermal 7: anticipated_config.lead_stages must be >= 1, got 0".into(),
+                "Thermal \"ANGRA 1\" (id=7): anticipated_config.lead_stages must be >= 1, got 0".into(),
             ),
             (
                 D::LeadStagesExceedHorizon {
-                    thermal_id: 7,
+                    thermal: angra(),
                     lead_stages: 6,
                     n_stages: 4,
                 },
                 "semantic.5a.14",
-                "Thermal 7: lead_stages exceeds study horizon (lead_stages=6, n_stages=4); the plant can never deliver within the study horizon".into(),
+                "Thermal \"ANGRA 1\" (id=7): lead_stages exceeds study horizon (lead_stages=6, n_stages=4); the plant can never deliver within the study horizon".into(),
             ),
             (
                 D::CommitmentsMissing {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                 },
                 "semantic.5a.15",
-                "Thermal 7: missing entry in initial_conditions.past_anticipated_commitments; every anticipated thermal must have at least one commitment window".into(),
+                "Thermal \"ANGRA 1\" (id=7): missing entry in initial_conditions.past_anticipated_commitments; every anticipated thermal must have at least one commitment window".into(),
             ),
             (
                 D::CommitmentsMissing {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                 },
                 "semantic.5a.15",
-                "thermal 7: no commitments in boundary_conditions.json; every anticipated thermal must have at least one commitment window".into(),
+                "Thermal \"ANGRA 1\" (id=7): no commitments in boundary_conditions.json; every anticipated thermal must have at least one commitment window".into(),
             ),
             (
                 D::CommitmentsForUnanticipatedThermal {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                 },
                 "semantic.5a.15",
-                "Thermal 7: referenced in past_anticipated_commitments but is not an anticipated thermal (anticipated_config is None or thermal does not exist)".into(),
+                "Thermal \"ANGRA 1\" (id=7): referenced in past_anticipated_commitments but is not an anticipated thermal (anticipated_config is None or thermal does not exist)".into(),
             ),
             (
                 D::CommitmentsForUnanticipatedThermal {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                 },
                 "semantic.5a.15",
-                "thermal 7: referenced in commitments but is not an anticipated thermal (anticipated_config is None or thermal does not exist)".into(),
+                "Thermal \"ANGRA 1\" (id=7): referenced in commitments but is not an anticipated thermal (anticipated_config is None or thermal does not exist)".into(),
             ),
             (
                 D::CadenceTransitionInLeadWindow {
-                    thermal_id: 7,
+                    thermal: angra(),
                     lead_stages: 2,
                     stage_index: 3,
                     previous_hours: 168.0,
                     next_hours: 720.5,
                 },
                 "semantic.5a.28",
-                "Thermal 7: anticipated_config.lead_stages=2 active window spans a stage-cadence transition between stage 3 (168h) and stage 4 (720.5h); a fixed stage-count lead delivers a different physical lead on each side of the transition. Consider anticipated_config.lead_time, which anchors the lead to physical hours instead of a stage count.".into(),
+                "Thermal \"ANGRA 1\" (id=7): anticipated_config.lead_stages=2 active window spans a stage-cadence transition between stage 3 (168h) and stage 4 (720.5h); a fixed stage-count lead delivers a different physical lead on each side of the transition. Consider anticipated_config.lead_time, which anchors the lead to physical hours instead of a stage count.".into(),
             ),
             (
                 D::CommitmentWindowStraddlesHorizon {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     window_start: date(2024, 1, 31),
                     window_end: date(2024, 3, 31),
                     horizon_end: date(2024, 3, 1),
                 },
                 "semantic.5a.15",
-                "Thermal 7: past_anticipated_commitments window [2024-01-31, 2024-03-31) straddles the study horizon end (2024-03-01); a single window may not cover both in-study and post-study delivery. Declare two windows split at the horizon instead: one ending at 2024-03-01 for the in-study coverage, one starting at 2024-03-01 for the post-study coverage.".into(),
+                "Thermal \"ANGRA 1\" (id=7): past_anticipated_commitments window [2024-01-31, 2024-03-31) straddles the study horizon end (2024-03-01); a single window may not cover both in-study and post-study delivery. Declare two windows split at the horizon instead: one ending at 2024-03-01 for the in-study coverage, one starting at 2024-03-01 for the post-study coverage.".into(),
             ),
             (
                 D::CommitmentWindowStraddlesHorizon {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start: date(2024, 1, 31),
                     window_end: date(2024, 3, 31),
                     horizon_end: date(2024, 3, 1),
                 },
                 "semantic.5a.15",
-                "thermal 7: commitments window [2024-01-31, 2024-03-31) straddles the study horizon end (2024-03-01); a single window may not cover both in-study and post-study delivery. Declare two windows split at the horizon instead: one ending at 2024-03-01 for the in-study coverage, one starting at 2024-03-01 for the post-study coverage.".into(),
+                "Thermal \"ANGRA 1\" (id=7): commitments window [2024-01-31, 2024-03-31) straddles the study horizon end (2024-03-01); a single window may not cover both in-study and post-study delivery. Declare two windows split at the horizon instead: one ending at 2024-03-01 for the in-study coverage, one starting at 2024-03-01 for the post-study coverage.".into(),
             ),
             (
                 D::CommitmentsDoNotTileLeadingStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     leading_stage_count: 3,
                     uncovered_stage_ids: vec![1, 2],
@@ -5142,7 +5230,7 @@ mod tests {
             ),
             (
                 D::CommitmentsDoNotTileLeadingStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     leading_stage_count: 3,
                     uncovered_stage_ids: vec![1, 2],
@@ -5152,7 +5240,7 @@ mod tests {
             ),
             (
                 D::CommitmentsCoverStagesBeyondLead {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     leading_stage_count: 2,
                     stage_ids: vec![2, 3],
@@ -5162,7 +5250,7 @@ mod tests {
             ),
             (
                 D::CommitmentsCoverStagesBeyondLead {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     leading_stage_count: 2,
                     stage_ids: vec![2, 3],
@@ -5172,7 +5260,7 @@ mod tests {
             ),
             (
                 D::CommittedValueOutsidePlantBounds {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     window_start: start,
                     window_end: end,
@@ -5185,7 +5273,7 @@ mod tests {
             ),
             (
                 D::CommittedValueOutsidePlantBounds {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start: start,
                     window_end: end,
@@ -5198,7 +5286,7 @@ mod tests {
             ),
             (
                 D::DeliveryBoxEmpty {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     window_start: start,
                     window_end: end,
@@ -5211,7 +5299,7 @@ mod tests {
             ),
             (
                 D::DeliveryBoxEmpty {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start: start,
                     window_end: end,
@@ -5224,7 +5312,7 @@ mod tests {
             ),
             (
                 D::CommittedValueOutsideDeliveryBox {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     window_start: start,
                     window_end: end,
@@ -5238,7 +5326,7 @@ mod tests {
             ),
             (
                 D::CommittedValueOutsideDeliveryBox {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start: start,
                     window_end: end,
@@ -5252,7 +5340,7 @@ mod tests {
             ),
             (
                 D::CommittedValueOutsideCommissioningWindow {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     window_start: start,
                     window_end: end,
@@ -5266,7 +5354,7 @@ mod tests {
             ),
             (
                 D::CommittedValueOutsideCommissioningWindow {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start: start,
                     window_end: end,
@@ -5280,7 +5368,7 @@ mod tests {
             ),
             (
                 D::FixedCommitmentOutsideCommissioningWindow {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     window_start: start,
                     window_end: end,
@@ -5294,7 +5382,7 @@ mod tests {
             ),
             (
                 D::FixedCommitmentOutsideCommissioningWindow {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     window_start: start,
                     window_end: end,
@@ -5309,40 +5397,40 @@ mod tests {
             (
                 D::AnticipatedDecisionOnUnanticipatedThermal {
                     constraint_name: "cap".to_string(),
-                    thermal_id: 7,
+                    thermal: angra(),
                 },
                 "semantic.5a.17",
-                "Constraint \"cap\": anticipated_decision(7) references Thermal 7 which is not an anticipated thermal (anticipated_config is None). The anticipated_decision column only exists for plants with anticipated_config set.".into(),
+                "Constraint \"cap\": anticipated_decision(7) references Thermal \"ANGRA 1\" (id=7) which is not an anticipated thermal (anticipated_config is None). The anticipated_decision column only exists for plants with anticipated_config set.".into(),
             ),
             (
                 D::ThermalGenerationOnAnticipatedThermal {
                     constraint_name: "cap".to_string(),
-                    thermal_id: 7,
+                    thermal: angra(),
                 },
                 "semantic.5a.18",
-                "Constraint \"cap\": thermal_generation(7) references an anticipated thermal. thermal_generation refers to the per-block generation at the delivery stage, not the forward commitment. If you intend to constrain the commitment itself, use anticipated_decision(7) instead.".into(),
+                "Constraint \"cap\": thermal_generation(7) references Thermal \"ANGRA 1\" (id=7), an anticipated thermal. thermal_generation refers to the per-block generation at the delivery stage, not the forward commitment. If you intend to constrain the commitment itself, use anticipated_decision(7) instead.".into(),
             ),
             (
                 D::PostStudyBoundMissing {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     stage: (1, 5),
                 },
                 "semantic.5a.47",
-                "Thermal 7: anticipated lead reaches post-study stage index 1, but post_study_stages.json has no thermal_bounds entry for (thermal_id 7, post_study_stage_index 1).".into(),
+                "Thermal \"ANGRA 1\" (id=7): anticipated lead reaches post-study stage index 1, but post_study_stages.json has no thermal_bounds entry for (thermal_id 7, post_study_stage_index 1).".into(),
             ),
             (
                 D::PostStudyBoundMissing {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     stage: (1, 5),
                 },
                 "semantic.5a.47",
-                "thermal 7: stage 5 is decided in-study and needs a post_study_bounds row in boundary_conditions.json.".into(),
+                "Thermal \"ANGRA 1\" (id=7): stage 5 is decided in-study and needs a post_study_bounds row in boundary_conditions.json.".into(),
             ),
             (
                 D::FixedCommitmentsDoNotTilePostStudyStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     stages: vec![(0, 4), (1, 5)],
                 },
@@ -5351,7 +5439,7 @@ mod tests {
             ),
             (
                 D::FixedCommitmentsDoNotTilePostStudyStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     stages: vec![(0, 4), (1, 5)],
                 },
@@ -5360,7 +5448,7 @@ mod tests {
             ),
             (
                 D::CommitmentsCoverStudyDecidedStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     stages: vec![(0, 4), (1, 5)],
                 },
@@ -5369,7 +5457,7 @@ mod tests {
             ),
             (
                 D::CommitmentsCoverStudyDecidedStages {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     stages: vec![(0, 4), (1, 5)],
                 },
@@ -5378,7 +5466,7 @@ mod tests {
             ),
             (
                 D::CommitmentsCoverStagesBeyondReach {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: true,
                     stages: vec![(0, 4), (1, 5)],
                 },
@@ -5387,7 +5475,7 @@ mod tests {
             ),
             (
                 D::CommitmentsCoverStagesBeyondReach {
-                    thermal_id: 7,
+                    thermal: angra(),
                     legacy_format: false,
                     stages: vec![(0, 4), (1, 5)],
                 },

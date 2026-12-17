@@ -115,7 +115,7 @@ fn test_load_case_rejects_conflict() {
     };
     let description = err.to_string();
     assert!(
-        description.contains("conflict for (hydro_id=1, stage_id=0)"),
+        description.contains("conflict for Hydro \"HYDRO_1\" (id=1) at stage_id=0"),
         "description should identify the offending pair, got: {description}"
     );
     assert!(
@@ -146,7 +146,9 @@ fn test_load_case_rejects_gap() {
     };
     let description = err.to_string();
     assert!(
-        description.contains("no productivity_mw_per_m3s available for (hydro_id=1, stage_id=0)"),
+        description.contains(
+            "no productivity_mw_per_m3s available for Hydro \"HYDRO_1\" (id=1) at stage_id=0"
+        ),
         "description should identify the missing pair, got: {description}"
     );
 }

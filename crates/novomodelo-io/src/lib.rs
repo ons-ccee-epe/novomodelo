@@ -53,6 +53,7 @@ pub mod output;
 pub(crate) mod parquet_helpers;
 pub mod parse_detail;
 pub mod penalties;
+pub(crate) mod penalty_range;
 pub(crate) mod pipeline;
 pub mod report;
 pub mod resolution;
@@ -69,7 +70,8 @@ pub(crate) mod windowed_history;
 
 pub use broadcast::{BroadcastComputedParameter, BroadcastParameterKind, BroadcastScalarParameter};
 pub use config::{
-    BoundaryPolicy, Config, EstimationConfig, OrderSelectionMethod, PolicyMode, parse_config,
+    BoundaryPolicy, BoundaryRowSet, Config, EstimationConfig, OrderSelectionMethod, PolicyMode,
+    parse_config,
 };
 pub use constraint_reason::{ConstraintReason, ResidualDerivationReason};
 pub use constraints::{

@@ -1992,10 +1992,10 @@ fn referential_error_order_survives_the_post_validation_sort() {
     let description = err.to_string();
 
     let pos_h1 = description
-        .find("Hydro 1 unit group 0 references non-existent Bus 999")
+        .find("(id=1) unit group 0 references non-existent Bus 999")
         .expect("description must mention Hydro 1's bad bus reference");
     let pos_h2 = description
-        .find("Hydro 2 unit group 0 references non-existent Bus 999")
+        .find("(id=2) unit group 0 references non-existent Bus 999")
         .expect("description must mention Hydro 2's bad bus reference");
 
     assert!(

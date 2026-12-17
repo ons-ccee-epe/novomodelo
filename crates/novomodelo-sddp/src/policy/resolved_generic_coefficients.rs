@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use novomodelo_core::{
-    EntityId, GenericConstraint, Hydro, ResolvedHydroUnitGroupBounds, ScalarExpr, StageId,
+    Bus, EntityId, EntityLabel, GenericConstraint, Hydro, ResolvedHydroUnitGroupBounds, ScalarExpr,
+    StageId, entity_label::EntityKind,
 };
 use novomodelo_io::constraints::scenario::{AvailabilityAtom, ConditionalScalar, DataAtom};
 use novomodelo_io::constraints::{ConstraintScenario, ScenarioLayer};
@@ -154,11 +155,14 @@ pub enum ResolvedGenericCoefficientsError {
 
     /// A plant capacity read at a block some study stage does not have.
     #[error(
-        "the capacity of hydro {hydro_id} reads block {block}, which stage {stage_id} does not have"
+        "the capacity of {} reads block {block}, which stage {stage_id} does not have",
+        EntityLabel::new(EntityKind::Hydro, .hydro_name.as_deref(), *.hydro_id)
     )]
     AvailabilityBlockOutOfRange {
         /// The plant whose capacity is read.
         hydro_id: EntityId,
+        /// The plant's name; `None` when the plant is not in the system.
+        hydro_name: Option<String>,
         /// The block read.
         block: usize,
         /// The first study stage without that block.
@@ -193,7 +197,8 @@ pub enum ResolvedGenericCoefficientsError {
 
     /// A constraint reads the load of a bus that has none.
     #[error(
-        "generic constraint {constraint_id} '{constraint_name}' reads the load of bus {bus_id}, which has no load"
+        "generic constraint {constraint_id} '{constraint_name}' reads the load of {}, which has no load",
+        EntityLabel::new(EntityKind::Bus, .bus_name.as_deref(), *.bus_id)
     )]
     UnknownLoadBus {
         /// The constraint's id.
@@ -202,6 +207,8 @@ pub enum ResolvedGenericCoefficientsError {
         constraint_name: String,
         /// The bus read.
         bus_id: EntityId,
+        /// `None` until [`ResolvedGenericCoefficientsError::naming_buses`] finds the bus.
+        bus_name: Option<String>,
     },
 
     /// A constraint reads the load at a block some study stage does not have.
@@ -288,6 +295,7 @@ impl ResolvedGenericCoefficientsError {
                 "Availability::NoUnitGroups",
                 Self::Availability(AvailabilityError::NoUnitGroups {
                     hydro_id: EntityId(7),
+                    hydro_name: Some("Furnas".to_owned()),
                     stage_id: 3,
                 }),
             ),
@@ -295,6 +303,7 @@ impl ResolvedGenericCoefficientsError {
                 "Availability::NonFinite",
                 Self::Availability(AvailabilityError::NonFinite {
                     hydro_id: EntityId(7),
+                    hydro_name: "Furnas".to_owned(),
                     stage_id: 3,
                     block: 1,
                     value: f64::INFINITY,
@@ -304,6 +313,7 @@ impl ResolvedGenericCoefficientsError {
                 "AvailabilityBlockOutOfRange",
                 Self::AvailabilityBlockOutOfRange {
                     hydro_id: EntityId(7),
+                    hydro_name: Some("Furnas".to_owned()),
                     block: 2,
                     stage_id: 4,
                 },
@@ -330,6 +340,7 @@ impl ResolvedGenericCoefficientsError {
                     constraint_id: 500,
                     constraint_name: "ramp".to_owned(),
                     bus_id: EntityId(3),
+                    bus_name: Some("Sul".to_owned()),
                 },
             ),
             (
@@ -360,6 +371,22 @@ impl ResolvedGenericCoefficientsError {
                 },
             ),
         ]
+    }
+}
+
+impl ResolvedGenericCoefficientsError {
+    /// Names the bus of a load read that has no load, when `buses` holds it.
+    pub(crate) fn naming_buses(mut self, buses: &[Bus]) -> Self {
+        if let Self::UnknownLoadBus {
+            bus_id, bus_name, ..
+        } = &mut self
+        {
+            *bus_name = buses
+                .iter()
+                .find(|bus| bus.id == *bus_id)
+                .map(|bus| bus.name.clone());
+        }
+        self
     }
 }
 
@@ -584,6 +611,11 @@ impl ResolvedGenericCoefficients {
                 let &value = stage.get(block).ok_or(
                     ResolvedGenericCoefficientsError::AvailabilityBlockOutOfRange {
                         hydro_id: atom.hydro_id,
+                        hydro_name: sources
+                            .hydros
+                            .iter()
+                            .find(|hydro| hydro.id == atom.hydro_id)
+                            .map(|hydro| hydro.name.clone()),
                         block,
                         stage_id,
                     },
@@ -1177,6 +1209,7 @@ fn unknown_load_bus(
         constraint_id: constraint.id.0,
         constraint_name: constraint.name.clone(),
         bus_id,
+        bus_name: None,
     }
 }
 
@@ -1242,7 +1275,7 @@ fn non_finite(
 #[cfg(test)]
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
-    use novomodelo_core::test_support::{HydroSpec, make_hydro};
+    use novomodelo_core::test_support::{BusSpec, HydroSpec, make_bus, make_hydro};
     use novomodelo_core::{
         ConstraintExpression, EntityId, GenericConstraint, Hydro, HydroUnitGroupBoundsCountsSpec,
         LinearTerm, ResolvedHydroUnitGroupBounds, ScalarExpr, StageId, VariableRef,
@@ -1256,7 +1289,7 @@ mod tests {
     use super::{
         BoundSide, LoadBuses, NonFiniteRowBound, ResolvedGenericCoefficients,
         ResolvedGenericCoefficientsError, RowBoundScratch, RowEndpoints, ScenarioSources,
-        StageLoads, fold_endpoint,
+        StageLoads, fold_endpoint, unknown_load_bus,
     };
     use crate::lp::builder::{GenericConstraintRowEntry, PerSolveRow};
     use crate::policy::resolved_parameters::ResolvedParameters;
@@ -1519,6 +1552,7 @@ mod tests {
     fn plant_14() -> (Vec<Hydro>, ResolvedHydroUnitGroupBounds) {
         let hydros = vec![make_hydro(HydroSpec {
             id: 14,
+            name: "FURNAS".to_string(),
             max_generation_mw: DECLARED_MW,
             ..HydroSpec::default()
         })];
@@ -1748,7 +1782,7 @@ mod tests {
         let err = build_with_layer(probe(), &layer, &table(vec![], &[]), &[2, 1]).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "the capacity of hydro 14 reads block 1, which stage 4 does not have"
+            r#"the capacity of Hydro "FURNAS" (id=14) reads block 1, which stage 4 does not have"#
         );
     }
 
@@ -1767,7 +1801,7 @@ mod tests {
         let err = build_with_layer(probe(), &layer, &table(vec![], &[]), &[2, 2]).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "the capacity of hydro 14 reads block 3, which stage 3 does not have"
+            r#"the capacity of Hydro "FURNAS" (id=14) reads block 3, which stage 3 does not have"#
         );
     }
 
@@ -2330,8 +2364,8 @@ mod tests {
             assert_eq!(
                 reject(bus(bus_id, None)),
                 format!(
-                    "generic constraint 600 'first' reads the load of bus {bus_id}, which has no \
-                     load"
+                    "generic constraint 600 'first' reads the load of Bus (id={bus_id}), which \
+                     has no load"
                 )
             );
         }
@@ -2400,11 +2434,34 @@ mod tests {
                 err,
                 ResolvedGenericCoefficientsError::Availability(AvailabilityError::NoUnitGroups {
                     hydro_id: EntityId(99),
+                    hydro_name: None,
                     stage_id: 3,
                 })
             ),
             "{err:?}"
         );
+        assert_eq!(
+            err.to_string(),
+            "Hydro (id=99) has no unit group, so its availability at stage 3 has no capacity to sum"
+        );
+    }
+
+    #[test]
+    fn a_load_read_of_a_bus_without_load_names_the_bus_the_system_holds() {
+        let buses = [make_bus(BusSpec {
+            id: 2,
+            name: "D'OESTE".to_string(),
+            ..BusSpec::default()
+        })];
+        for (bus_id, label) in [(2, r#"Bus "D'OESTE" (id=2)"#), (3, "Bus (id=3)")] {
+            let error = unknown_load_bus(&probe(), EntityId(bus_id)).naming_buses(&buses);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "generic constraint 500 'probe' reads the load of {label}, which has no load"
+                )
+            );
+        }
     }
 
     const PISO: i32 = 5;
