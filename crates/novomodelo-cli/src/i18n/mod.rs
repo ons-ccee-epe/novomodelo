@@ -20,7 +20,6 @@ use novomodelo_stochastic::{
 };
 
 pub mod en;
-pub mod payload_en;
 pub mod pt_br;
 
 /// Rendering of numbers in terminal text.
