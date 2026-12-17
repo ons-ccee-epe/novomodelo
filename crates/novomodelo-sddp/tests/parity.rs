@@ -6,9 +6,11 @@
 //! `simulation_scenario_seed` (the simulation seed's effect on out-of-sample
 //! draws, its fallback to the training seed, and their declaration-order and
 //! thread-count invariance), `scenario_constraint_invariance` (the same invariances for the
-//! outputs of generic constraints that read the scenario and for stage LPs), and
+//! outputs of generic constraints that read the scenario and for stage LPs),
 //! `moment_matched_opening_tree`
-//! (properties of a moment-matched opening tree built from a committed deck) into one
+//! (properties of a moment-matched opening tree built from a committed deck), and
+//! `exported_external_inflow_model` (an external study's exported inflow and load models
+//! give an in-sample study the same opening inflows and loads) into one
 //! binary so the statically-linked solver links once rather than once per file.
 //! The two parity-hash sources carry mutually exclusive solver-backend gates, so
 //! each is a per-`mod` `#[cfg(feature = …)]`: `parity_hash_highs` compiles under
@@ -3600,6 +3602,475 @@ mod moment_matched_opening_tree {
                 );
             }
         }
+    }
+}
+
+mod exported_external_inflow_model {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use arrow::array::{Float64Array, Int32Array};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use novomodelo_core::System;
+    use novomodelo_sddp::StudySetup;
+    use novomodelo_sddp::policy::orchestration::export_stochastic_artifacts;
+    use novomodelo_stochastic::evaluate_par_batch;
+    use parquet::arrow::ArrowWriter;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::common::parquet_fixtures::write_seasonal_stats;
+    use super::common::{copy_toy_case, edit_json, fresh_system_and_setup_with};
+
+    const EXTERNAL_SCENARIOS: usize = 3;
+    const DECLARED_OPENINGS: usize = 5;
+
+    struct ExportedClass {
+        scheme_key: &'static str,
+        files: &'static [&'static str],
+        openings: fn(&StudySetup) -> Vec<Vec<Vec<f64>>>,
+    }
+
+    impl ExportedClass {
+        const INFLOW: Self = Self {
+            scheme_key: "inflow",
+            files: &[
+                "inflow_seasonal_stats.parquet",
+                "inflow_ar_coefficients.parquet",
+                "inflow_annual_component.parquet",
+            ],
+            openings: opening_inflows,
+        };
+        const LOAD: Self = Self {
+            scheme_key: "load",
+            files: &["load_seasonal_stats.parquet"],
+            openings: opening_loads,
+        };
+    }
+
+    /// `(hydro_id, stage_id, value per scenario)`; the last cell is constant, so its std is 0.
+    const EXTERNAL_INFLOWS: [(i32, i32, [f64; EXTERNAL_SCENARIOS]); 4] = [
+        (1, 0, [61.734_519, 83.172_941_3, 104.981_27]),
+        (1, 1, [72.318_443_7, 91.007_31, 117.643_029]),
+        (2, 0, [33.291_77, 58.620_913, 40.113_358_1]),
+        (2, 1, [47.318_264; EXTERNAL_SCENARIOS]),
+    ];
+
+    /// `(bus_id, stage_id, value per scenario)`.
+    const EXTERNAL_LOADS: [(i32, i32, [f64; EXTERNAL_SCENARIOS]); 2] = [
+        (1, 0, [118.271_53, 126.904_8, 141.650_27]),
+        (1, 1, [133.419_06, 128.337_2, 149.022_91]),
+    ];
+
+    /// Constant in every scenario, and exact in binary so that the mean is the value and the std 0.
+    const CONSTANT_EXTERNAL_LOADS: [(i32, i32, [f64; EXTERNAL_SCENARIOS]); 2] = [
+        (1, 0, [120.0; EXTERNAL_SCENARIOS]),
+        (1, 1, [135.5; EXTERNAL_SCENARIOS]),
+    ];
+
+    fn write_external_scenarios(
+        dest: &Path,
+        id_column: &str,
+        value_column: &str,
+        rows: &[(i32, i32, [f64; EXTERNAL_SCENARIOS])],
+    ) {
+        let mut columns = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for &(id, stage_id, values) in rows {
+            for (scenario_id, value) in (0_i32..).zip(values) {
+                columns.0.push(stage_id);
+                columns.1.push(scenario_id);
+                columns.2.push(id);
+                columns.3.push(value);
+            }
+        }
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("stage_id", DataType::Int32, false),
+            Field::new("scenario_id", DataType::Int32, false),
+            Field::new(id_column, DataType::Int32, false),
+            Field::new(value_column, DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int32Array::from(columns.0)),
+                Arc::new(Int32Array::from(columns.1)),
+                Arc::new(Int32Array::from(columns.2)),
+                Arc::new(Float64Array::from(columns.3)),
+            ],
+        )
+        .expect("valid external scenario batch");
+        let file = fs::File::create(dest).expect("create external scenario file");
+        let mut writer =
+            ArrowWriter::try_new(file, schema, None).expect("external scenario writer");
+        writer.write(&batch).expect("write external scenarios");
+        writer.close().expect("close external scenario writer");
+    }
+
+    fn set_openings_per_stage(case: &Path, num_openings: usize) {
+        edit_json(&case.join("stages.json"), |stages| {
+            for stage in stages["stages"].as_array_mut().expect("a stages array") {
+                stage["num_openings"] = json!(num_openings);
+            }
+        });
+    }
+
+    fn set_scheme(case: &Path, class: &str, scheme: &str) {
+        edit_json(&case.join("config.json"), |config| {
+            config["training"]["scenario_source"][class] = json!({ "scheme": scheme });
+        });
+    }
+
+    /// d56 with a second hydro, correlated inflows, a stochastic `in_sample` load, one SAA
+    /// and one LHS stage, and fewer external scenarios than declared openings.
+    fn external_case() -> TempDir {
+        let case = TempDir::new().expect("tempdir");
+        let root = case.path();
+        copy_toy_case(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/deterministic/d56-external-authoritative"),
+            root,
+        );
+
+        for (file, list, id_key) in [
+            ("system/hydros.json", "hydros", "id"),
+            ("boundary_conditions.json", "hydros", "hydro_id"),
+            (
+                "system/hydro_production_models.json",
+                "production_models",
+                "hydro_id",
+            ),
+        ] {
+            edit_json(&root.join(file), |document| {
+                let entries = document[list].as_array_mut().expect("an entity array");
+                let mut second = entries[0].clone();
+                second[id_key] = json!(2);
+                if second.get("name").is_some() {
+                    second["name"] = json!("H2");
+                }
+                entries.push(second);
+            });
+        }
+
+        edit_json(&root.join("config.json"), |config| {
+            config["training"]["scenario_source"]["load"] = json!({ "scheme": "in_sample" });
+        });
+        set_openings_per_stage(root, DECLARED_OPENINGS);
+        // Distinct seasons keep the two stages out of one noise group.
+        edit_json(&root.join("stages.json"), |stages| {
+            stages["stages"][0]["sampling_method"] = json!("saa");
+            stages["stages"][1]["sampling_method"] = json!("lhs");
+            stages["stages"][1]["season_id"] = json!(1);
+        });
+
+        let scenarios = root.join("scenarios");
+        fs::remove_file(scenarios.join("external_load_scenarios.parquet"))
+            .expect("d56 holds an external load file");
+        write_seasonal_stats(
+            &scenarios.join("load_seasonal_stats.parquet"),
+            "bus_id",
+            "mean_mw",
+            "std_mw",
+            &[(1, 0, 123.456, 7.89), (1, 1, 131.072, 6.54)],
+        );
+        fs::write(
+            scenarios.join("correlation.json"),
+            json!({
+                "method": "spectral",
+                "profiles": { "default": { "correlation_groups": [{
+                    "name": "inflow",
+                    "entities": [{ "type": "inflow", "id": 1 }, { "type": "inflow", "id": 2 }],
+                    "matrix": [[1.0, 0.37], [0.37, 1.0]]
+                }]}}
+            })
+            .to_string(),
+        )
+        .expect("write correlation.json");
+        write_external_scenarios(
+            &scenarios.join("external_inflow_scenarios.parquet"),
+            "hydro_id",
+            "value_m3s",
+            &EXTERNAL_INFLOWS,
+        );
+        case
+    }
+
+    /// `external_case` with its load external too: `EXTERNAL_LOADS` in place of the declared
+    /// load stats.
+    fn external_load_case() -> TempDir {
+        let case = external_case();
+        let scenarios = case.path().join("scenarios");
+        fs::remove_file(scenarios.join("load_seasonal_stats.parquet"))
+            .expect("external_case declares load stats");
+        write_external_scenarios(
+            &scenarios.join("external_load_scenarios.parquet"),
+            "bus_id",
+            "value_mw",
+            &EXTERNAL_LOADS,
+        );
+        set_scheme(case.path(), "load", "external");
+        case
+    }
+
+    /// `external_load_case` over a deterministic declared load model, with
+    /// `CONSTANT_EXTERNAL_LOADS` as the external samples.
+    fn constant_external_load_case() -> TempDir {
+        let case = external_load_case();
+        let scenarios = case.path().join("scenarios");
+        write_external_scenarios(
+            &scenarios.join("external_load_scenarios.parquet"),
+            "bus_id",
+            "value_mw",
+            &CONSTANT_EXTERNAL_LOADS,
+        );
+        write_seasonal_stats(
+            &scenarios.join("load_seasonal_stats.parquet"),
+            "bus_id",
+            "mean_mw",
+            "std_mw",
+            &[(1, 0, 999.0, 0.0), (1, 1, 999.0, 0.0)],
+        );
+        case
+    }
+
+    /// `external` as a study with `class` `in_sample`, reading the files exported from it.
+    fn in_sample_case_from_export(
+        external: &Path,
+        system: &System,
+        setup: &StudySetup,
+        class: &ExportedClass,
+    ) -> TempDir {
+        let output = TempDir::new().expect("tempdir");
+        let mut warnings = Vec::new();
+        export_stochastic_artifacts(
+            output.path(),
+            &setup.inputs.stochastic,
+            system,
+            None,
+            &mut |message| warnings.push(message.to_string()),
+        );
+        assert!(warnings.is_empty(), "the export warned: {warnings:?}");
+
+        let case = TempDir::new().expect("tempdir");
+        copy_toy_case(external, case.path());
+        let scenarios = case.path().join("scenarios");
+        fs::remove_file(scenarios.join(format!("external_{}_scenarios.parquet", class.scheme_key)))
+            .expect("the source case holds an external file for the class");
+        for file in class.files {
+            fs::copy(
+                output.path().join("stochastic").join(file),
+                scenarios.join(file),
+            )
+            .expect("every file of the class is exported");
+        }
+        set_scheme(case.path(), class.scheme_key, "in_sample");
+        set_openings_per_stage(case.path(), DECLARED_OPENINGS.min(EXTERNAL_SCENARIOS));
+        case
+    }
+
+    /// Inflow of each hydro at every opening, by `[stage][opening][hydro]`.
+    fn opening_inflows(setup: &StudySetup) -> Vec<Vec<Vec<f64>>> {
+        let stochastic = &setup.inputs.stochastic;
+        let par = stochastic.par();
+        assert_eq!(par.max_order(), 0, "the openings must not depend on lags");
+        let tree = stochastic.tree_view();
+        let hydros = stochastic.class_dimensions().hydro_range();
+        (0..tree.n_stages())
+            .map(|stage| {
+                (0..tree.n_openings(stage))
+                    .map(|opening| {
+                        let mut inflow = vec![0.0; par.n_hydros()];
+                        evaluate_par_batch(
+                            par,
+                            stage,
+                            &[],
+                            &tree.opening(stage, opening)[hydros.clone()],
+                            &mut inflow,
+                        );
+                        inflow
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Each load bus's `[std * eta, mean, std, eta]` at every opening, by `[stage][opening]`.
+    fn opening_loads(setup: &StudySetup) -> Vec<Vec<Vec<f64>>> {
+        let stochastic = &setup.inputs.stochastic;
+        let normal = stochastic.normal();
+        let tree = stochastic.tree_view();
+        let buses = stochastic.class_dimensions().load_bus_range();
+        (0..tree.n_stages())
+            .map(|stage| {
+                (0..tree.n_openings(stage))
+                    .map(|opening| {
+                        tree.opening(stage, opening)[buses.clone()]
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(bus, &eta)| {
+                                let (mean, std) = (normal.mean(stage, bus), normal.std(stage, bus));
+                                [std * eta, mean, std, eta]
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The load each bus and block of every stage LP is solved at, by `[stage][bus * n_blocks +
+    /// block]`: the template's deterministic load, and the mean of a load-noise member, whose std
+    /// must be 0.
+    fn constant_stage_loads(setup: &StudySetup) -> Vec<Vec<f64>> {
+        let templates = &setup.inputs.stage_data.stage_templates;
+        let normal = setup.inputs.stochastic.normal();
+        let mut loads = templates.deterministic_loads_per_stage.clone();
+        for (stage, stage_loads) in loads.iter_mut().enumerate() {
+            let n_blocks = templates.block_hours_per_stage[stage].len();
+            for (member, &bus) in templates.load_bus_indices.iter().enumerate() {
+                assert_eq!(
+                    normal.std(stage, member).to_bits(),
+                    0.0_f64.to_bits(),
+                    "stage {stage}: the load noise of a constant load has no spread"
+                );
+                for block in 0..n_blocks {
+                    let load = &mut stage_loads[bus * n_blocks + block];
+                    assert_eq!(
+                        load.to_bits(),
+                        0.0_f64.to_bits(),
+                        "a member's template load"
+                    );
+                    *load = normal.mean(stage, member) * normal.block_factor(stage, member, block);
+                }
+            }
+        }
+        loads
+    }
+
+    fn assert_round_trip_reproduces_the_backward_openings(
+        external: &TempDir,
+        class: &ExportedClass,
+    ) {
+        let (system, external_setup) = fresh_system_and_setup_with(external.path(), |_| {});
+        let expected = (class.openings)(&external_setup);
+        for (stage, openings) in expected.iter().enumerate() {
+            assert_eq!(openings.len(), EXTERNAL_SCENARIOS, "stage {stage}");
+            assert!(
+                openings[0][0] != openings[1][0],
+                "stage {stage}: entity 0 must vary across openings, or its std is untested"
+            );
+        }
+
+        let in_sample =
+            in_sample_case_from_export(external.path(), &system, &external_setup, class);
+        let (_, in_sample_setup) = fresh_system_and_setup_with(in_sample.path(), |_| {});
+        let actual = (class.openings)(&in_sample_setup);
+
+        let bits = |inflows: &[Vec<Vec<f64>>]| -> Vec<Vec<Vec<u64>>> {
+            inflows
+                .iter()
+                .map(|stage| {
+                    stage
+                        .iter()
+                        .map(|opening| opening.iter().map(|v| v.to_bits()).collect())
+                        .collect()
+                })
+                .collect()
+        };
+        assert!(
+            bits(&actual) == bits(&expected),
+            "openings by [stage][opening][entity]\n external: {expected:?}\nin_sample: {actual:?}"
+        );
+    }
+
+    #[test]
+    fn external_export_reproduces_the_backward_openings_in_sample() {
+        assert_round_trip_reproduces_the_backward_openings(
+            &external_case(),
+            &ExportedClass::INFLOW,
+        );
+    }
+
+    #[test]
+    fn external_export_over_a_declared_model_reproduces_the_backward_openings_in_sample() {
+        let external = external_case();
+        write_seasonal_stats(
+            &external
+                .path()
+                .join("scenarios/inflow_seasonal_stats.parquet"),
+            "hydro_id",
+            "mean_m3s",
+            "std_m3s",
+            &[
+                (1, 0, 0.0, 1.0),
+                (1, 1, 0.0, 1.0),
+                (2, 0, 0.0, 1.0),
+                (2, 1, 0.0, 1.0),
+            ],
+        );
+        assert_round_trip_reproduces_the_backward_openings(&external, &ExportedClass::INFLOW);
+    }
+
+    #[test]
+    fn external_load_export_reproduces_the_backward_loads_in_sample() {
+        assert_round_trip_reproduces_the_backward_openings(
+            &external_load_case(),
+            &ExportedClass::LOAD,
+        );
+    }
+
+    #[test]
+    fn external_load_export_over_a_deterministic_declared_model_reproduces_the_backward_loads_in_sample()
+     {
+        let external = external_load_case();
+        write_seasonal_stats(
+            &external
+                .path()
+                .join("scenarios/load_seasonal_stats.parquet"),
+            "bus_id",
+            "mean_mw",
+            "std_mw",
+            &[(1, 0, 999.0, 0.0), (1, 1, 999.0, 0.0)],
+        );
+        assert_round_trip_reproduces_the_backward_openings(&external, &ExportedClass::LOAD);
+    }
+
+    #[test]
+    fn a_constant_external_load_export_gives_the_in_sample_study_the_same_stage_loads() {
+        let external = constant_external_load_case();
+        let (system, external_setup) = fresh_system_and_setup_with(external.path(), |_| {});
+        let in_sample = in_sample_case_from_export(
+            external.path(),
+            &system,
+            &external_setup,
+            &ExportedClass::LOAD,
+        );
+        let (_, in_sample_setup) = fresh_system_and_setup_with(in_sample.path(), |_| {});
+
+        let load_bus_indices = |setup: &StudySetup| {
+            setup
+                .inputs
+                .stage_data
+                .stage_templates
+                .load_bus_indices
+                .clone()
+        };
+        assert_eq!(load_bus_indices(&external_setup), [0]);
+        assert!(load_bus_indices(&in_sample_setup).is_empty());
+
+        let bits = |loads: Vec<Vec<f64>>| -> Vec<Vec<u64>> {
+            loads
+                .iter()
+                .map(|stage| stage.iter().map(|v| v.to_bits()).collect())
+                .collect()
+        };
+        let derived: Vec<Vec<u64>> = CONSTANT_EXTERNAL_LOADS
+            .iter()
+            .map(|&(_, _, values)| vec![values[0].to_bits()])
+            .collect();
+        assert_eq!(bits(constant_stage_loads(&external_setup)), derived);
+        assert_eq!(bits(constant_stage_loads(&in_sample_setup)), derived);
     }
 }
 

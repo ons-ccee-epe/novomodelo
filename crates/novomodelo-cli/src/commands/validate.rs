@@ -164,12 +164,11 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
     let mut lines = vec![T.validation_header(0, warnings.len(), case_dir.display())];
     for entry in warnings {
         let line = match &entry.diagnostic {
-            Some(diagnostic) => ReportEntry {
-                entity: T.entity(diagnostic, entry.entity.as_deref()),
-                message: T.diagnostic(diagnostic),
-                ..entry.clone()
-            }
-            .line(),
+            Some(diagnostic) => entry.line_at(
+                T.entity(entry.locator.as_ref(), entry.entity.as_deref())
+                    .as_deref(),
+                T.diagnostic(diagnostic),
+            ),
             None => entry.line(),
         };
         lines.push(format!(
@@ -491,12 +490,14 @@ fn boundary_reconciliation_line(report: &BoundaryReconciliationReport) -> String
 mod tests {
     use novomodelo_core::{EntityId, EntityLabel};
     use novomodelo_io::config::RawSamplingScheme;
+    #[cfg(feature = "pt-br")]
+    use novomodelo_io::generate_report;
     use novomodelo_io::schema_reason::config::ConfigReason;
+    use novomodelo_io::validation::EntityLocator;
     use novomodelo_io::validation::ValidationContext;
     use novomodelo_io::validation::diagnostic::{
         Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
     };
-    use novomodelo_io::validation::referential::EntityLocator;
     use novomodelo_io::{ReportEntry, SchemaReason, ValidationReport};
     use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
     use novomodelo_sddp::validate_phases::PrepPhase;
@@ -515,6 +516,7 @@ mod tests {
                 file: "system/thermals.json".to_string(),
                 entity: None,
                 message: "thermal has zero capacity".to_string(),
+                locator: None,
                 diagnostic: None,
             }],
         }
@@ -719,15 +721,16 @@ mod tests {
 
     #[test]
     fn validate_renders_the_entity_from_the_locator() {
+        let location = EntityLocator::UnitGroup {
+            hydro: EntityLabel::hydro("FURNAS", EntityId(5)),
+            unit_group_id: 2,
+        };
         let mut ctx = ValidationContext::new();
-        ctx.record(
+        ctx.record_at(
             "system/hydros.json",
-            Some(r#"Hydro "FURNAS" (id=5) unit group 2"#),
+            location.clone(),
             ReferentialDiagnostic::UndeclaredEntity {
-                location: EntityLocator::UnitGroup {
-                    hydro: EntityLabel::hydro("FURNAS", EntityId(5)),
-                    unit_group_id: 2,
-                },
+                location,
                 target_entity: "Bus",
                 id: 42,
                 field: "bus_id",
@@ -741,19 +744,31 @@ mod tests {
 
         let rendered = constraint_failure_texts(&reason).0;
 
-        let entity = T.entity(entry.diagnostic(), entry.entity.as_deref());
+        let entity = T.entity(entry.locator(), entry.entity.as_deref());
         assert_eq!(
             rendered,
             entry.line_at(entity.as_deref(), T.diagnostic(entry.diagnostic()))
         );
+        assert_eq!(
+            entry.entity.as_deref(),
+            Some(r#"Hydro "FURNAS" (id=5) unit group 2"#)
+        );
         #[cfg(not(feature = "pt-br"))]
-        assert_eq!(rendered, entry.line(entry.message()));
+        {
+            assert_eq!(rendered, entry.line(entry.message()));
+            assert_eq!(
+                entity.as_deref(),
+                Some(r#"Hydro "FURNAS" (id=5) unit group 2"#)
+            );
+        }
+        #[cfg(feature = "pt-br")]
+        assert_eq!(
+            entity.as_deref(),
+            Some(r#"grupo de unidades geradoras 2 da UHE "FURNAS" (id=5)"#)
+        );
 
-        let structural = Diagnostic::from(StructuralDiagnostic::RequiredFileMissing {
-            file: "system/hydros.json",
-        });
-        assert_eq!(T.entity(&structural, Some("x")), Some("x".to_owned()));
-        assert_eq!(T.entity(&structural, None), None);
+        assert_eq!(T.entity(None, Some("x")), Some("x".to_owned()));
+        assert_eq!(T.entity(None, None), None);
     }
 
     #[test]
@@ -763,17 +778,22 @@ mod tests {
             term_index: 0,
             contract_id: 3,
         });
+        let locator = EntityLocator::ConstraintTerm {
+            constraint_id: 1,
+            term_index: 0,
+        };
         let warning = ReportEntry {
             kind: "UnusedEntity".to_string(),
             file: "constraints/generic_constraints.json".to_string(),
             entity: Some("GenericConstraint 1 term[0]".to_string()),
             message: diagnostic.to_string(),
+            locator: Some(locator.clone()),
             diagnostic: Some(diagnostic.clone()),
         };
 
         let lines = report_lines(&[warning], Path::new("/case/dir"));
 
-        let entity = T.entity(&diagnostic, Some("GenericConstraint 1 term[0]"));
+        let entity = T.entity(Some(&locator), Some("GenericConstraint 1 term[0]"));
         let expected = format!(
             "{} constraints/generic_constraints.json ({}): {}",
             style(T::WARNING_LABEL).yellow().bold(),
@@ -781,6 +801,33 @@ mod tests {
             T.diagnostic(&diagnostic)
         );
         assert_eq!(lines[1], expected);
+    }
+
+    #[cfg(feature = "pt-br")]
+    #[test]
+    fn report_lines_render_the_warning_locator() {
+        let mut ctx = ValidationContext::new();
+        ctx.record_at(
+            "system/hydros.json",
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: 0,
+            },
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+
+        let report = generate_report(&ctx);
+        let lines = report_lines(&report.warnings, Path::new("/case/dir"));
+
+        assert!(
+            lines[1].contains("(UHE 0)") && !lines[1].contains("Hydro 0"),
+            "{}",
+            lines[1]
+        );
     }
 
     fn boundary_envelope(report: BoundaryReconciliationReport) -> serde_json::Value {
@@ -849,6 +896,7 @@ mod tests {
             file: "system/hydros.json".to_string(),
             entity: Some(label.to_string()),
             message: format!("{label}: max_storage_hm3 is 0"),
+            locator: None,
             diagnostic: None,
         };
 
@@ -874,6 +922,7 @@ mod tests {
                 file: "system/buses.json".to_string(),
                 entity: Some("bus_01".to_string()),
                 message: "bus is unreferenced".to_string(),
+                locator: None,
                 diagnostic: None,
             }],
         };
@@ -892,6 +941,7 @@ mod tests {
             file: file.to_string(),
             entity: entity.map(str::to_string),
             message: message.to_string(),
+            locator: None,
             diagnostic: None,
         };
         let cases = [

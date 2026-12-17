@@ -41,7 +41,7 @@ pub(crate) mod warning_codes;
 
 pub use context::{
     ClassSchemes, NoiseEntityOrder, OpeningTreeInputs, StochasticContext, build_inflow_par,
-    build_stochastic_context, noise_entity_order,
+    build_stochastic_context, effective_inflow_models, noise_entity_order,
 };
 pub use correlation::{DecomposedCorrelation, EntityClass, GroupFactor, SpectralFactor};
 pub use error::{

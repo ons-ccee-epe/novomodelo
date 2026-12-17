@@ -5,6 +5,7 @@ use std::fmt::Display;
 use std::num::IntErrorKind;
 
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_core::entity_label::EntityKind;
 use novomodelo_core::{EntityLabel, SeasonCycleType};
 use novomodelo_io::config::InflowNonNegativityMethod;
 use novomodelo_io::validation::diagnostic::{
@@ -16,8 +17,8 @@ use novomodelo_io::validation::diagnostic::{
     SeasonDiagnostic, SobolDiagnostic, StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
     TravelTimeDiagnostic,
 };
-use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
+use novomodelo_io::validation::{DataReadKind, EntityLocator};
 use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{ForwardPassExportError, SddpError, SimulationError};
@@ -51,6 +52,62 @@ pub(super) fn plural<N: Copy + PartialEq + From<u8>, T>(n: N, one: T, many: T) -
     if n == N::from(1) { one } else { many }
 }
 
+pub(crate) const ENTITY_TYPES: &[(&str, &str, &str)] = &[
+    ("Hydro", "UHE", "a UHE"),
+    ("hydro", "UHE", "a UHE"),
+    ("Thermal", "UTE", "a UTE"),
+    ("thermal", "UTE", "a UTE"),
+    ("Bus", "barramento", "o barramento"),
+    ("Line", "linha", "a linha"),
+    (
+        "NonControllableSource",
+        "fonte não despachável",
+        "a fonte não despachável",
+    ),
+    ("PumpingStation", "usina elevatória", "a usina elevatória"),
+    (
+        "EnergyContract",
+        "contrato de energia",
+        "o contrato de energia",
+    ),
+    (
+        "GenericConstraint",
+        "restrição genérica",
+        "a restrição genérica",
+    ),
+    ("Stage", "estágio", "o estágio"),
+    ("stage", "estágio", "o estágio"),
+    ("node", "nó", "o nó"),
+];
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+pub(super) fn entity_type_label(label: &str) -> &str {
+    ENTITY_TYPES
+        .iter()
+        .find(|(known, ..)| *known == label)
+        .map_or(label, |(_, term, _)| term)
+}
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+fn entity_type_reference(label: &str) -> &str {
+    ENTITY_TYPES
+        .iter()
+        .find(|(known, ..)| *known == label)
+        .map_or(label, |(_, _, term)| term)
+}
+
 #[cfg_attr(
     not(feature = "pt-br"),
     allow(
@@ -63,6 +120,47 @@ pub(super) fn join_ids(ids: impl IntoIterator<Item = impl Display>) -> String {
         .map(|id| id.to_string())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+pub(super) fn cite(label: &EntityLabel) -> String {
+    let term = match label.kind() {
+        EntityKind::Hydro => "UHE",
+        EntityKind::Thermal => "UTE",
+        EntityKind::Bus => "barramento",
+    };
+    label.display_with(term).to_string()
+}
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+pub(super) fn cite_all(labels: &[EntityLabel]) -> String {
+    labels.iter().map(cite).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+fn rendered_entity(rendered: &str) -> String {
+    rendered.split_once(' ').map_or_else(
+        || rendered.to_owned(),
+        |(kind, rest)| format!("{} {rest}", entity_type_label(kind)),
+    )
 }
 
 impl NumberText for PtBr {
@@ -1552,10 +1650,16 @@ impl PtBr {
     fn dimensional(d: &DimensionalDiagnostic) -> String {
         match d {
             DimensionalDiagnostic::InflowStatsMissing { hydro, stage_id } => {
-                format!("{hydro} sem estatísticas sazonais de afluência para o estágio {stage_id}")
+                format!(
+                    "{hydro} sem estatísticas sazonais de afluência para o estágio {stage_id}",
+                    hydro = cite(hydro)
+                )
             }
             DimensionalDiagnostic::LoadStatsMissing { bus, stage_id } => {
-                format!("{bus} sem estatísticas sazonais de carga para o estágio {stage_id}")
+                format!(
+                    "{bus} sem estatísticas sazonais de carga para o estágio {stage_id}",
+                    bus = cite(bus)
+                )
             }
             DimensionalDiagnostic::CorrelationRowCountMismatch {
                 group,
@@ -1589,11 +1693,15 @@ impl PtBr {
                  profiles"
             ),
             DimensionalDiagnostic::FphaHyperplanesMissing { hydro } => {
-                format!("{hydro} tem o modelo FPHA configurado, mas não tem hiperplanos da FPHA")
+                format!(
+                    "{hydro} tem o modelo FPHA configurado, mas não tem hiperplanos da FPHA",
+                    hydro = cite(hydro)
+                )
             }
             DimensionalDiagnostic::GeometryRowsMissing { hydro } => format!(
                 "{hydro} usa o modelo de produção fpha, mas não tem linhas de geometria \
-                 do reservatório (exige-se no mínimo 1)"
+                 do reservatório (exige-se no mínimo 1)",
+                hydro = cite(hydro)
             ),
         }
     }
@@ -1606,15 +1714,17 @@ impl PtBr {
                 parquet_value,
                 json_value,
             } => format!(
-                "conflito para {hydro} em stage_id={stage_id}: o valor \
+                "conflito para a {hydro} em stage_id={stage_id}: o valor \
                  {parquet_value} de system/hydro_energy_productivity.parquet conflita com o \
                  valor {json_value} de system/hydro_production_models.json; forneça o valor em \
-                 apenas uma das fontes"
+                 apenas uma das fontes",
+                hydro = cite(hydro)
             ),
             ProductivityResolutionDiagnostic::NotSupplied { hydro, stage_id } => format!(
-                "nenhum valor de productivity_mw_per_m3s disponível para {hydro} em \
+                "nenhum valor de productivity_mw_per_m3s disponível para a {hydro} em \
                  stage_id={stage_id}: não informado em system/hydro_production_models.json e \
-                 ausente de system/hydro_energy_productivity.parquet"
+                 ausente de system/hydro_energy_productivity.parquet",
+                hydro = cite(hydro)
             ),
         }
     }
@@ -1656,8 +1766,9 @@ impl PtBr {
                 id,
                 field,
             } => format!(
-                "{} referencia, pelo campo '{field}', {target_entity} {id}, que não existe",
-                entity_locator(location)
+                "{} referencia, pelo campo '{field}', {} {id}, que não existe",
+                entity_locator(location),
+                entity_type_reference(target_entity)
             ),
             ReferentialDiagnostic::UnknownCorrelationEntityType { entity_type } => format!(
                 "entity_type '{entity_type}' desconhecido; os tipos válidos são: inflow, load, ncs"
@@ -1668,9 +1779,10 @@ impl PtBr {
                 hydro,
             } => format!(
                 "HydroUnitGroupBoundsRow[{row}] referencia, pelo campo 'hydro_unit_group_id', o \
-                 grupo de unidades geradoras {unit_group_id}, que não existe em {hydro}; \
+                 grupo de unidades geradoras {unit_group_id}, que não existe na {hydro}; \
                  os ids de grupo de unidades geradoras são únicos dentro de uma usina, não \
-                 globalmente"
+                 globalmente",
+                hydro = cite(hydro)
             ),
             ReferentialDiagnostic::GenericBoundsWithoutEndpoint { row, constraint_id } => format!(
                 "GenericConstraintBoundsRow[{row}] na restrição {constraint_id} não tem \
@@ -1687,7 +1799,7 @@ impl PtBr {
                  invertido não é permitido"
             ),
             ReferentialDiagnostic::GenericBoundReferenceWithoutRows { constraint_id } => format!(
-                "GenericConstraint {constraint_id} declara uma referência de limite, mas não tem \
+                "restrição genérica {constraint_id} declara uma referência de limite, mas não tem \
                  linhas de ativação em generic_constraint_bounds.parquet: a referência não se \
                  aplicaria a nada"
             ),
@@ -1704,8 +1816,9 @@ impl PtBr {
                 entity,
                 id,
             } => format!(
-                "{} referencia {entity} {id}, que não existe",
-                entity_locator(location)
+                "{} referencia {} {id}, que não existe",
+                entity_locator(location),
+                entity_type_reference(entity)
             ),
             ReferentialDiagnostic::BusWithoutUnitGroup {
                 constraint_id,
@@ -1713,21 +1826,23 @@ impl PtBr {
                 bus,
                 hydro,
             } => format!(
-                "{} referencia, pelo campo 'bus_id', {bus}, no qual {hydro} não tem grupo de \
+                "{} referencia, pelo campo 'bus_id', o {bus}, no qual a {hydro} não tem grupo de \
                  unidades geradoras; um seletor de barramento indica um dos lados de uma usina \
                  dividida entre barramentos, e não qualquer barramento do sistema",
                 entity_locator(&EntityLocator::ConstraintTerm {
                     constraint_id: *constraint_id,
                     term_index: *term_index,
-                })
+                }),
+                bus = cite(bus),
+                hydro = cite(hydro)
             ),
             ReferentialDiagnostic::UndeclaredStubContract {
                 constraint_id,
                 term_index,
                 contract_id,
             } => format!(
-                "{} referencia Contract {contract_id}, que é uma entidade fictícia (stub) sem \
-                 efeito no PL",
+                "{} referencia o contrato de energia {contract_id}, que é uma entidade fictícia \
+                 (stub) sem efeito no PL",
                 entity_locator(&EntityLocator::ConstraintTerm {
                     constraint_id: *constraint_id,
                     term_index: *term_index,
@@ -1770,7 +1885,7 @@ impl PtBr {
         match d {
             HydroDiagnostic::CascadeCycle { hydros } => format!(
                 "a cascata de usinas hidrelétricas contém um ciclo envolvendo: [{}]",
-                join_ids(hydros)
+                cite_all(hydros)
             ),
             HydroDiagnostic::StorageBoundsInverted {
                 hydro,
@@ -1778,7 +1893,8 @@ impl PtBr {
                 max_storage_hm3,
             } => format!(
                 "{hydro}: min_storage_hm3 ({min_storage_hm3}) > max_storage_hm3 \
-                 ({max_storage_hm3}); os limites de armazenamento são inconsistentes"
+                 ({max_storage_hm3}); os limites de armazenamento são inconsistentes",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::TurbinedBoundsInverted {
                 hydro,
@@ -1786,7 +1902,8 @@ impl PtBr {
                 max_turbined_m3s,
             } => format!(
                 "{hydro}: min_turbined_m3s ({min_turbined_m3s}) > max_turbined_m3s \
-                 ({max_turbined_m3s}); os limites de vazão turbinada são inconsistentes"
+                 ({max_turbined_m3s}); os limites de vazão turbinada são inconsistentes",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::OutflowBoundsInverted {
                 hydro,
@@ -1794,7 +1911,8 @@ impl PtBr {
                 max_outflow_m3s,
             } => format!(
                 "{hydro}: min_outflow_m3s ({min_outflow_m3s}) > max_outflow_m3s \
-                 ({max_outflow_m3s}); os limites de vazão defluente são inconsistentes"
+                 ({max_outflow_m3s}); os limites de vazão defluente são inconsistentes",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::SpillageBoundsInverted {
                 hydro,
@@ -1802,7 +1920,8 @@ impl PtBr {
                 max_spillage_m3s,
             } => format!(
                 "{hydro}: min_spillage_m3s ({min_spillage_m3s}) > max_spillage_m3s \
-                 ({max_spillage_m3s}); os limites de vertimento são inconsistentes"
+                 ({max_spillage_m3s}); os limites de vertimento são inconsistentes",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::GenerationBoundsInverted {
                 hydro,
@@ -1810,7 +1929,8 @@ impl PtBr {
                 max_generation_mw,
             } => format!(
                 "{hydro}: min_generation_mw ({min_generation_mw}) > max_generation_mw \
-                 ({max_generation_mw}); os limites de geração são inconsistentes"
+                 ({max_generation_mw}); os limites de geração são inconsistentes",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::StageStorageBoundsInverted { pairs } => {
                 let pair_word = plural(pairs.len(), "par", "pares");
@@ -1821,7 +1941,10 @@ impl PtBr {
                     pairs
                         .iter()
                         .map(|(hydro, stage_id, floor, ceiling)| {
-                            format!("{hydro} no estágio {stage_id} ({floor} > {ceiling})")
+                            format!(
+                                "{hydro} no estágio {stage_id} ({floor} > {ceiling})",
+                                hydro = cite(hydro)
+                            )
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
@@ -1838,7 +1961,8 @@ impl PtBr {
                 format!(
                     "{hydro}: a linha de hydro_bounds em stage_id={stage_id}{block} \
                      define {field}={value}, mas a usina hidrelétrica não declara canal de \
-                     desvio; sem canal, a coluna de desvio é [0, 0]"
+                     desvio; sem canal, a coluna de desvio é [0, 0]",
+                    hydro = cite(hydro)
                 )
             }
             HydroDiagnostic::EntryNotBeforeExit {
@@ -1847,20 +1971,23 @@ impl PtBr {
                 exit_stage_id,
             } => format!(
                 "{entity}: entry_stage_id ({entry_stage_id}) >= exit_stage_id \
-                 ({exit_stage_id}); a entrada deve preceder a saída"
+                 ({exit_stage_id}); a entrada deve preceder a saída",
+                entity = entity_locator(entity)
             ),
             HydroDiagnostic::FillingStartStageUnknown {
                 hydro,
                 start_stage_id,
             } => format!(
                 "{hydro}: filling.start_stage_id ({start_stage_id}) não é um id de \
-                 estágio válido do estudo"
+                 estágio válido do estudo",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FillingWithoutEntry { hydro } => format!(
                 "{hydro}: filling está definido, mas entry_stage_id está ausente; uma \
                  configuração de filling exige um entry_stage_id como destino do enchimento (um \
                  entry_stage_id sozinho, sem filling, é uma janela de entrada em operação válida, \
-                 sem fase de enchimento)"
+                 sem fase de enchimento)",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FillingStartNotBeforeEntry {
                 hydro,
@@ -1868,7 +1995,8 @@ impl PtBr {
                 entry_stage_id,
             } => format!(
                 "{hydro}: filling.start_stage_id ({start_stage_id}) deve ser menor que \
-                 entry_stage_id ({entry_stage_id}); a fase de enchimento deve preceder a operação"
+                 entry_stage_id ({entry_stage_id}); a fase de enchimento deve preceder a operação",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FillingSeedNotBelowDeadVolume {
                 hydro,
@@ -1878,7 +2006,8 @@ impl PtBr {
             } => format!(
                 "{hydro}: {} deve estar em [0, min_storage_hm3) = [0, {min_storage_hm3}); \
                  o valor inicial deve ser estritamente menor que o volume morto",
-                Self::filling_seed_label(*legacy_format, *seed)
+                Self::filling_seed_label(*legacy_format, *seed),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FillingHydroHasExit {
                 hydro,
@@ -1886,7 +2015,8 @@ impl PtBr {
             } => format!(
                 "{hydro}: exit_stage_id ({exit_stage_id}) está definido em uma usina \
                  hidrelétrica com fase de enchimento; uma usina com fase de enchimento só tem \
-                 entrada, e a saída é mal posta para um reservatório que carrega estado"
+                 entrada, e a saída é mal posta para um reservatório que carrega estado",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FillingSeedNotEmpty {
                 hydro,
@@ -1897,7 +2027,8 @@ impl PtBr {
                 "{hydro}: {} deve ser 0 (reservatório vazio) quando start_stage_id \
                  ({start_stage_id}) > 0; uma fase PreFilling mantém o armazenamento fixo no \
                  valor inicial antes de a barragem existir",
-                Self::filling_seed_label(*legacy_format, *seed)
+                Self::filling_seed_label(*legacy_format, *seed),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::InitialStorageOutOfRange {
                 hydro,
@@ -1908,15 +2039,18 @@ impl PtBr {
             } => format!(
                 "{hydro}: {} deve estar em [min_storage_hm3, max_storage_hm3] = \
                  [{min_storage_hm3}, {max_storage_hm3}]",
-                Self::initial_storage_label(*legacy_format, *seed)
+                Self::initial_storage_label(*legacy_format, *seed),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FillingHydroSeedInStorage { hydro } => format!(
                 "{hydro}: tem uma configuração de filling, então seu armazenamento \
-                 inicial pertence a filling_storage, não a storage"
+                 inicial pertence a filling_storage, não a storage",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::NonFillingHydroSeedInFillingStorage { hydro } => format!(
                 "{hydro}: não tem configuração de filling, então seu armazenamento \
-                 inicial pertence a storage, não a filling_storage"
+                 inicial pertence a storage, não a filling_storage",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::InitialStorageBelowFirstStageMinimum {
                 hydro,
@@ -1928,7 +2062,8 @@ impl PtBr {
                 "{hydro}: {} está abaixo do armazenamento mínimo ({min_storage_hm3}) ao \
                  fim do estágio {stage_id}, seu primeiro estágio em operação; esse estágio deve \
                  atingi-lo com a própria afluência",
-                Self::initial_storage_label(*legacy_format, *seed)
+                Self::initial_storage_label(*legacy_format, *seed),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::InitialStorageAboveFirstStageMaximum {
                 hydro,
@@ -1940,7 +2075,8 @@ impl PtBr {
                 "{hydro}: {} está acima do armazenamento máximo ({max_storage_hm3}) ao \
                  fim do estágio {stage_id}, seu primeiro estágio em operação; esse estágio deve \
                  liberar o excedente",
-                Self::initial_storage_label(*legacy_format, *seed)
+                Self::initial_storage_label(*legacy_format, *seed),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::HardStorageFloorRises { rises } => {
                 let pair_word = plural(rises.len(), "par", "pares");
@@ -1952,7 +2088,10 @@ impl PtBr {
                     rises
                         .iter()
                         .map(|(hydro, stage_id, floor, incoming)| {
-                            format!("{hydro} no estágio {stage_id} ({floor} > {incoming})")
+                            format!(
+                                "{hydro} no estágio {stage_id} ({floor} > {incoming})",
+                                hydro = cite(hydro)
+                            )
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
@@ -1968,7 +2107,10 @@ impl PtBr {
                     ignored
                         .iter()
                         .map(|(hydro, stage_id, min_outflow)| {
-                            format!("{hydro} no estágio {stage_id} ({min_outflow})")
+                            format!(
+                                "{hydro} no estágio {stage_id} ({min_outflow})",
+                                hydro = cite(hydro)
+                            )
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
@@ -1981,7 +2123,8 @@ impl PtBr {
             } => format!(
                 "{hydro}: os valores de volume_hm3 não são estritamente crescentes \
                  ({previous_volume_hm3} e depois {volume_hm3}); a curva de geometria deve ter \
-                 volume estritamente crescente"
+                 volume estritamente crescente",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::GeometryHeightDecreasing {
                 hydro,
@@ -1989,7 +2132,8 @@ impl PtBr {
                 height_m,
             } => format!(
                 "{hydro}: os valores de height_m decrescem ({previous_height_m} e depois \
-                 {height_m}); a curva de geometria deve ter altura não decrescente com o volume"
+                 {height_m}); a curva de geometria deve ter altura não decrescente com o volume",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::GeometryAreaDecreasing {
                 hydro,
@@ -1997,12 +2141,14 @@ impl PtBr {
                 area_km2,
             } => format!(
                 "{hydro}: os valores de area_km2 decrescem ({previous_area_km2} e depois \
-                 {area_km2}); a curva de geometria deve ter área não decrescente com o volume"
+                 {area_km2}); a curva de geometria deve ter área não decrescente com o volume",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::EvaporationWithoutGeometry { hydro } => format!(
                 "{hydro} tem evaporation_coefficients_mm, mas não tem dados de geometria em \
                  hydro_geometry.parquet; a linearização da evaporação exige dados da curva \
-                 área-volume"
+                 área-volume",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FphaGeometryDoesNotCoverStorage {
                 hydro,
@@ -2014,7 +2160,8 @@ impl PtBr {
                 "{hydro}: o intervalo de volume de hydro_geometry.parquet [{geometry_min_hm3}, \
                  {geometry_max_hm3}] hm³ não cobre seu intervalo de armazenamento \
                  [{min_storage_hm3}, {max_storage_hm3}] hm³, no qual seus planos da FPHA \
-                 calculados são ajustados; estenda a geometria para cobri-lo"
+                 calculados são ajustados; estenda a geometria para cobri-lo",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FphaVolumeCoefficientNegative {
                 hydro,
@@ -2025,7 +2172,8 @@ impl PtBr {
                 "{hydro} (estágio={}, plano={plane_id}): gamma_v ({gamma_v}) deve ser \
                  não negativo (>= 0); a potência não deve diminuir com o volume/a queda (zero é \
                  válido para usinas de queda constante)",
-                Self::stage_label(*stage_id)
+                Self::stage_label(*stage_id),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FphaSpillageCoefficientPositive {
                 hydro,
@@ -2035,17 +2183,20 @@ impl PtBr {
             } => format!(
                 "{hydro} (estágio={}, plano={plane_id}): gamma_s ({gamma_s}) deve ser \
                  não positivo (<= 0); a potência não deve aumentar com o vertimento",
-                Self::stage_label(*stage_id)
+                Self::stage_label(*stage_id),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::FphaStageWithoutPlanes { hydro, stage_id } => format!(
                 "{hydro} (estágio={}): nenhum plano da FPHA definido; é necessário pelo menos \
                  1 plano",
-                Self::stage_label(*stage_id)
+                Self::stage_label(*stage_id),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::TailraceFlowNoEffect { hydro } => format!(
                 "{hydro}: tailrace_flow não tem efeito porque a usina hidrelétrica não usa a FPHA \
                  em nenhum estágio do estudo; selecione a FPHA em \
-                 extensions/production_models.json ou remova tailrace_flow"
+                 extensions/production_models.json ou remova tailrace_flow",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::UnitGroupDuplicateId {
                 hydro,
@@ -2053,7 +2204,8 @@ impl PtBr {
             } => format!(
                 "{hydro}: o id de grupo de unidades geradoras {unit_group_id} é \
                  declarado mais de uma vez; os ids de grupo de unidades geradoras devem ser \
-                 únicos dentro de uma usina"
+                 únicos dentro de uma usina",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::UnitGroupTurbinedBoundsInverted {
                 hydro,
@@ -2061,9 +2213,10 @@ impl PtBr {
                 min_turbined_m3s,
                 max_turbined_m3s,
             } => format!(
-                "grupo de unidades geradoras {unit_group_id} de {hydro}: \
+                "grupo de unidades geradoras {unit_group_id} da {hydro}: \
                  min_turbined_m3s ({min_turbined_m3s}) > max_turbined_m3s ({max_turbined_m3s}); \
-                 os limites de vazão turbinada do grupo de unidades geradoras são inconsistentes"
+                 os limites de vazão turbinada do grupo de unidades geradoras são inconsistentes",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::UnitGroupGenerationBoundsInverted {
                 hydro,
@@ -2071,10 +2224,11 @@ impl PtBr {
                 min_generation_mw,
                 max_generation_mw,
             } => format!(
-                "grupo de unidades geradoras {unit_group_id} de {hydro}: \
+                "grupo de unidades geradoras {unit_group_id} da {hydro}: \
                  min_generation_mw ({min_generation_mw}) > max_generation_mw \
                  ({max_generation_mw}); os limites de geração do grupo de unidades geradoras são \
-                 inconsistentes"
+                 inconsistentes",
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::UnitGroupTurbinedMaximaExceedPlant {
                 hydro,
@@ -2086,7 +2240,8 @@ impl PtBr {
                  {unit_group_sum_m3s}, excedendo o max_turbined_m3s da própria usina \
                  ({plant_max_turbined_m3s}); o valor da usina é o envelope, então declarar \
                  grupos de unidades geradoras não pode aumentar a capacidade de uma usina",
-                Self::unit_groups_word(*unit_group_count)
+                Self::unit_groups_word(*unit_group_count),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::UnitGroupGenerationMaximaExceedPlant {
                 hydro,
@@ -2098,7 +2253,8 @@ impl PtBr {
                  {unit_group_sum_mw}, excedendo o max_generation_mw da própria usina \
                  ({plant_max_generation_mw}); o valor da usina é o envelope, então declarar \
                  grupos de unidades geradoras não pode aumentar a capacidade de uma usina",
-                Self::unit_groups_word(*unit_group_count)
+                Self::unit_groups_word(*unit_group_count),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::UnitGroupTurbinedMinimaBelowPlant {
                 hydro,
@@ -2110,7 +2266,8 @@ impl PtBr {
                  {unit_group_sum_m3s}, abaixo do min_turbined_m3s da própria usina \
                  ({plant_min_turbined_m3s}); o mínimo declarado da usina é um piso que seus \
                  grupos de unidades geradoras devem conseguir cobrir",
-                Self::unit_groups_word(*unit_group_count)
+                Self::unit_groups_word(*unit_group_count),
+                hydro = cite(hydro)
             ),
             HydroDiagnostic::UnitGroupGenerationMinimaBelowPlant {
                 hydro,
@@ -2122,7 +2279,8 @@ impl PtBr {
                  {unit_group_sum_mw}, abaixo do min_generation_mw da própria usina \
                  ({plant_min_generation_mw}); o mínimo declarado da usina é um piso que seus \
                  grupos de unidades geradoras devem conseguir cobrir",
-                Self::unit_groups_word(*unit_group_count)
+                Self::unit_groups_word(*unit_group_count),
+                hydro = cite(hydro)
             ),
         }
     }
@@ -2327,7 +2485,8 @@ impl PtBr {
                 "{hydro} tem {observation_count} {} para o período sazonal {season_id} do ano \
                  {year} em inflow_history.parquet; elas serão agregadas à resolução do período \
                  sazonal durante a estimação do modelo PAR",
-                plural(*observation_count, "observação", "observações")
+                plural(*observation_count, "observação", "observações"),
+                hydro = cite(hydro)
             ),
             SeasonDiagnostic::HistoryCoarserThanSeason {
                 hydro,
@@ -2337,7 +2496,8 @@ impl PtBr {
                 "{hydro} não tem observações para o período sazonal {season_id} do ano {year} em \
                  inflow_history.parquet, o que sugere uma resolução de observação mais grossa que \
                  a do período sazonal; observações mais grossas que o período sazonal não podem \
-                 ser desagregadas e não são suportadas"
+                 ser desagregadas e não são suportadas",
+                hydro = cite(hydro)
             ),
             SeasonDiagnostic::SeasonWithoutObservations { season_id, label } => format!(
                 "o período sazonal {season_id} ('{label}') não tem observações de afluência em \
@@ -2354,9 +2514,12 @@ impl PtBr {
 
     fn commitments_subject(legacy_format: bool, thermal: &EntityLabel) -> String {
         if legacy_format {
-            format!("{thermal}: past_anticipated_commitments")
+            format!(
+                "{thermal}: past_anticipated_commitments",
+                thermal = cite(thermal)
+            )
         } else {
-            format!("{thermal}: commitments")
+            format!("{thermal}: commitments", thermal = cite(thermal))
         }
     }
 
@@ -2412,7 +2575,8 @@ impl PtBr {
                 max_generation_mw,
             } => format!(
                 "{thermal}: min_generation_mw ({min_generation_mw}) > \
-                 max_generation_mw ({max_generation_mw}); os limites de geração são inconsistentes"
+                 max_generation_mw ({max_generation_mw}); os limites de geração são inconsistentes",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::LeadTimeExceedsHorizon {
                 thermal,
@@ -2421,11 +2585,13 @@ impl PtBr {
             } => format!(
                 "{thermal}: lead_time excede o horizonte de estudo \
                  (lead_time={lead_time_hours}, total_horizon_hours={total_horizon_hours}); \
-                 a usina nunca consegue entregar dentro do horizonte de estudo"
+                 a usina nunca consegue entregar dentro do horizonte de estudo",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::LeadStagesZero { thermal } => format!(
                 "{thermal}: anticipated_config.lead_stages deve ser >= 1, mas o valor \
-                 recebido é 0"
+                 recebido é 0",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::LeadStagesExceedHorizon {
                 thermal,
@@ -2434,7 +2600,8 @@ impl PtBr {
             } => format!(
                 "{thermal}: lead_stages excede o horizonte de estudo \
                  (lead_stages={lead_stages}, n_stages={n_stages}); \
-                 a usina nunca consegue entregar dentro do horizonte de estudo"
+                 a usina nunca consegue entregar dentro do horizonte de estudo",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::CommitmentsMissing {
                 thermal,
@@ -2442,7 +2609,8 @@ impl PtBr {
             } => format!(
                 "{thermal}: falta uma entrada em \
                  initial_conditions.past_anticipated_commitments; toda usina termelétrica com \
-                 despacho antecipado deve ter ao menos uma janela de compromisso"
+                 despacho antecipado deve ter ao menos uma janela de compromisso",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::CommitmentsMissing {
                 thermal,
@@ -2450,7 +2618,8 @@ impl PtBr {
             } => format!(
                 "{thermal}: nenhum compromisso de despacho em boundary_conditions.json; \
                  toda usina termelétrica com despacho antecipado deve ter ao menos uma \
-                 janela de compromisso"
+                 janela de compromisso",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
                 thermal,
@@ -2458,7 +2627,8 @@ impl PtBr {
             } => format!(
                 "{thermal}: é referenciada em past_anticipated_commitments, mas não é \
                  uma usina termelétrica com despacho antecipado (anticipated_config é None \
-                 ou a usina termelétrica não existe)"
+                 ou a usina termelétrica não existe)",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
                 thermal,
@@ -2466,7 +2636,8 @@ impl PtBr {
             } => format!(
                 "{thermal}: é referenciada em commitments, mas não é uma usina \
                  termelétrica com despacho antecipado (anticipated_config é None ou a usina \
-                 termelétrica não existe)"
+                 termelétrica não existe)",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::CadenceTransitionInLeadWindow {
                 thermal,
@@ -2481,7 +2652,8 @@ impl PtBr {
                  número de estágios corresponde a uma antecedência física diferente de cada lado \
                  da transição. Considere anticipated_config.lead_time, que ancora a antecedência \
                  em horas físicas em vez de um número de estágios.",
-                stage_index + 1
+                stage_index + 1,
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::CommitmentWindowStraddlesHorizon {
                 thermal,
@@ -2616,22 +2788,24 @@ impl PtBr {
                 constraint_name,
                 thermal,
             } => format!(
-                "Constraint \"{constraint_name}\": anticipated_decision({id}) referencia \
+                "Constraint \"{constraint_name}\": anticipated_decision({id}) referencia a \
                  {thermal}, que não é uma usina termelétrica com despacho \
                  antecipado (anticipated_config é None). A coluna anticipated_decision só existe \
                  para usinas com anticipated_config definido.",
-                id = thermal.id().0
+                id = thermal.id().0,
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::ThermalGenerationOnAnticipatedThermal {
                 constraint_name,
                 thermal,
             } => format!(
-                "Constraint \"{constraint_name}\": thermal_generation({id}) referencia \
+                "Constraint \"{constraint_name}\": thermal_generation({id}) referencia a \
                  {thermal}, uma usina termelétrica com despacho antecipado. thermal_generation se \
                  refere à geração por patamar no estágio de entrega, e não ao compromisso \
                  antecipado. Para restringir o próprio compromisso, use \
                  anticipated_decision({id}).",
-                id = thermal.id().0
+                id = thermal.id().0,
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::PostStudyBoundMissing {
                 thermal,
@@ -2641,7 +2815,8 @@ impl PtBr {
                 "{thermal}: a antecedência alcança o estágio pós-estudo de índice \
                  {index}, mas post_study_stages.json não tem entrada em thermal_bounds para \
                  (thermal_id {}, post_study_stage_index {index}).",
-                thermal.id().0
+                thermal.id().0,
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::PostStudyBoundMissing {
                 thermal,
@@ -2649,7 +2824,8 @@ impl PtBr {
                 stage: (_, id),
             } => format!(
                 "{thermal}: o estágio {id} é decidido dentro do estudo e precisa de \
-                 uma linha de post_study_bounds em boundary_conditions.json."
+                 uma linha de post_study_bounds em boundary_conditions.json.",
+                thermal = cite(thermal)
             ),
             ThermalDiagnostic::FixedCommitmentsDoNotTilePostStudyStages {
                 thermal,
@@ -2693,7 +2869,7 @@ impl PtBr {
                 station_id,
                 hydro_id,
             } => format!(
-                "PumpingStation {station_id} tem source_hydro_id == destination_hydro_id \
+                "usina elevatória {station_id} tem source_hydro_id == destination_hydro_id \
                  ({hydro_id}): uma usina elevatória deve transferir água entre dois \
                  reservatórios distintos"
             ),
@@ -2705,10 +2881,11 @@ impl PtBr {
             } => {
                 let side = if *destination { "destino" } else { "origem" };
                 format!(
-                    "PumpingStation {station_id}: ativa no estágio {stage_id} enquanto sua usina de \
+                    "usina elevatória {station_id}: ativa no estágio {stage_id} enquanto sua usina de \
                      {side} {hydro} não está em operação nesse estágio (antes de entry_stage_id, a \
                      partir de exit_stage_id, ou em enchimento); uma usina elevatória só pode operar \
-                     dentro das janelas de operação das usinas hidrelétricas de origem e de destino"
+                     dentro das janelas de operação das usinas hidrelétricas de origem e de destino",
+                    hydro = cite(hydro)
                 )
             }
         }
@@ -2732,18 +2909,18 @@ impl PtBr {
     }
 
     fn bound_family(family: BoundFamily) -> &'static str {
-        match family {
+        entity_type_label(match family {
             BoundFamily::Line => "Line",
-            BoundFamily::Pumping => "Pumping",
-            BoundFamily::Contract => "Contract",
+            BoundFamily::Pumping => "PumpingStation",
+            BoundFamily::Contract => "EnergyContract",
             BoundFamily::GenericConstraint => "GenericConstraint",
             BoundFamily::NonControllableSource => "NonControllableSource",
-        }
+        })
     }
 
     fn bound_subject(subject: &BoundSubject) -> String {
         match subject {
-            BoundSubject::Named(label) => label.to_string(),
+            BoundSubject::Named(label) => cite(label),
             BoundSubject::ById { family, id } => format!("{} {id}", Self::bound_family(*family)),
         }
     }
@@ -2758,7 +2935,8 @@ impl PtBr {
         format!(
             "{hydro}: a linha de hydro_bounds em stage_id={stage_id} define {column} com \
              block_id={block_id}, mas {reason}; remova o block_id ou mova o valor para uma linha \
-             no nível do estágio"
+             no nível do estágio",
+            hydro = cite(hydro)
         )
     }
 
@@ -2800,7 +2978,8 @@ impl PtBr {
             } => format!(
                 "{bus}: penalty_overrides_bus_deficit define depth_mw de \
                  segment_index={segment_index} duas vezes para stage_id={stage_id}, {}",
-                Self::block_scope(*block_id)
+                Self::block_scope(*block_id),
+                bus = cite(bus)
             ),
             BlockBoundsDiagnostic::ColumnDuplicate {
                 subject,
@@ -2862,7 +3041,8 @@ impl PtBr {
                  anticipated_config; a sua decisão de compromisso é tomada no nível do estágio, \
                  enquanto a reconciliação do estágio de entrega compara os limites de cada \
                  patamar, de modo que limites por patamar podem tornar um compromisso válido \
-                 impossível de satisfazer durante o treinamento"
+                 impossível de satisfazer durante o treinamento",
+                thermal = cite(thermal)
             ),
             BlockBoundsDiagnostic::BoundRaisesPlantCapacity {
                 hydro,
@@ -2877,7 +3057,8 @@ impl PtBr {
                  system/hydros.json; declare a usina com o valor final de {column} \
                  (pós-repotenciação) e adicione linhas de hydro_bounds que restrinjam os \
                  estágios anteriores ao seu valor real",
-                Self::block_id_clause(*block_id)
+                Self::block_id_clause(*block_id),
+                hydro = cite(hydro)
             ),
             BlockBoundsDiagnostic::BoundAboveReservoirMaximum {
                 hydro,
@@ -2890,7 +3071,8 @@ impl PtBr {
                  max_storage_hm3={value}, acima do max_storage_hm3 do reservatório \
                  ({reservoir_max_storage_hm3}) em system/hydros.json; os limites de armazenamento \
                  de um estágio devem estar dentro do intervalo do reservatório",
-                Self::block_id_clause(*block_id)
+                Self::block_id_clause(*block_id),
+                hydro = cite(hydro)
             ),
             BlockBoundsDiagnostic::BoundBelowReservoirMinimum {
                 hydro,
@@ -2903,7 +3085,8 @@ impl PtBr {
                  min_storage_hm3={value}, abaixo do min_storage_hm3 do reservatório \
                  ({reservoir_min_storage_hm3}) em system/hydros.json; os limites de armazenamento \
                  de um estágio devem estar dentro do intervalo do reservatório",
-                Self::block_id_clause(*block_id)
+                Self::block_id_clause(*block_id),
+                hydro = cite(hydro)
             ),
             BlockBoundsDiagnostic::BoundRaisesGroupCapacity {
                 hydro,
@@ -2914,13 +3097,14 @@ impl PtBr {
                 value,
                 declared,
             } => format!(
-                "grupo de unidades geradoras {group_id} de {hydro}: a linha de \
+                "grupo de unidades geradoras {group_id} da {hydro}: a linha de \
                  hydro_unit_group_bounds em stage_id={stage_id}{} define {column}={value}, acima \
                  do valor declarado de {column} do grupo ({declared}) em system/hydros.json; \
                  declare o grupo com o valor final de {column} (pós-repotenciação) e adicione \
                  linhas de hydro_unit_group_bounds que restrinjam os estágios anteriores ao seu \
                  valor real",
-                Self::block_id_clause(*block_id)
+                Self::block_id_clause(*block_id),
+                hydro = cite(hydro)
             ),
         }
     }
@@ -2928,7 +3112,8 @@ impl PtBr {
     fn bus_deficit_key_site(bus: &EntityLabel, stage_id: i32, block_id: Option<i32>) -> String {
         format!(
             "{bus}: curva de penalty_overrides_bus_deficit (stage_id={stage_id}, {})",
-            Self::block_scope(block_id)
+            Self::block_scope(block_id),
+            bus = cite(bus)
         )
     }
 
@@ -3006,7 +3191,8 @@ impl PtBr {
                  ({max_deficit_cost}) deve ser > generation_violation_below_cost \
                  ({generation_violation_cost}) (ambos em $/MWh) -- {hydro_count} {}, pior caso: \
                  {worst_hydro}",
-                Self::affected_hydros(*hydro_count)
+                Self::affected_hydros(*hydro_count),
+                worst_hydro = cite(worst_hydro)
             ),
             ScenariosDiagnostic::FlowViolationNotAboveResource {
                 min_flow_violation_cost,
@@ -3018,7 +3204,8 @@ impl PtBr {
                  ({min_flow_violation_cost}) deve ser > max(resource_costs) \
                  ({max_resource_cost}) (ambos em $/(m³/s·h)) -- {hydro_count} {}, pior caso: \
                  {worst_hydro}",
-                Self::affected_hydros(*hydro_count)
+                Self::affected_hydros(*hydro_count),
+                worst_hydro = cite(worst_hydro)
             ),
             ScenariosDiagnostic::FphaPriceNotAboveDeficitPlusGeneration {
                 fpha_violation_cost,
@@ -3036,7 +3223,8 @@ impl PtBr {
                  estágio) em estágios com FPHA, {hydro_count} {}, menor margem: {hydro} \
                  no estágio {stage_id}",
                 plural(*pair_count, "par", "pares"),
-                Self::affected_hydros(*hydro_count)
+                Self::affected_hydros(*hydro_count),
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::FphaPlaneNegativeAtZeroTurbining {
                 hydro,
@@ -3057,12 +3245,14 @@ impl PtBr {
                      de 0 MW sem vazão turbinada e sem vertimento; o menor valor é {power_mw} MW \
                      (estágio {stage_id}, plano {plane_id}, armazenamento {storage_hm3} hm³), de \
                      modo que a usina hidrelétrica turbina água gerando 0 MW ou reporta \
-                     fpha_violation_mw onde a vazão turbinada não consegue elevar o plano a 0 MW"
+                     fpha_violation_mw onde a vazão turbinada não consegue elevar o plano a 0 MW",
+                    hydro = cite(hydro)
                 )
             }
             ScenariosDiagnostic::InflowStdZero { hydro, stage_id } => format!(
                 "{hydro} estágio {stage_id}: std_m3s é 0.0, o que indica afluência \
-                 determinística (sem componente estocástico); verifique se isso é intencional"
+                 determinística (sem componente estocástico); verifique se isso é intencional",
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::ArCoefficientSeasonUnresolved { hydro, stage_ids } => format!(
                 "{hydro}: a verificação de estacionariedade do PAR não consegue \
@@ -3074,12 +3264,14 @@ impl PtBr {
                     stage_ids.len(),
                     "no estágio afetado",
                     "nos estágios afetados"
-                )
+                ),
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::ArCoefficientClosureSingular { hydro } => format!(
                 "{hydro}: a verificação de estacionariedade do PAR constatou que o \
                  fechamento da autocorrelação periódica é singular para os coeficientes AR em \
-                 inflow_ar_coefficients.parquet"
+                 inflow_ar_coefficients.parquet",
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::ArCoefficientAutocorrelationOutOfRange {
                 hydro,
@@ -3089,7 +3281,8 @@ impl PtBr {
             } => format!(
                 "{hydro} período sazonal {season}: a verificação de estacionariedade do \
                  PAR rejeitou inflow_ar_coefficients.parquet -- a autocorrelação implícita \
-                 ρ(defasagem {lag}) = {rho} está fora de [-1, 1]"
+                 ρ(defasagem {lag}) = {rho} está fora de [-1, 1]",
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::ArCoefficientResidualVarianceNotPositive {
                 hydro,
@@ -3098,7 +3291,8 @@ impl PtBr {
             } => format!(
                 "{hydro} período sazonal {season}: a verificação de estacionariedade do \
                  PAR rejeitou inflow_ar_coefficients.parquet -- a variância residual implícita \
-                 r² = {r_squared} é igual ou inferior ao piso numérico"
+                 r² = {r_squared} é igual ou inferior ao piso numérico",
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::ArCoefficientMonodromyNotStable {
                 hydro,
@@ -3106,7 +3300,8 @@ impl PtBr {
             } => format!(
                 "{hydro}: a verificação de estacionariedade do PAR rejeitou \
                  inflow_ar_coefficients.parquet -- o raio espectral da monodromia periódica = \
-                 {spectral_radius} é igual ou superior a 1"
+                 {spectral_radius} é igual ou superior a 1",
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::ExternalSchemeWithoutData { class } => format!(
                 "a classe {class} usa o esquema 'external', mas nenhum dado de \
@@ -3185,7 +3380,8 @@ impl PtBr {
             ScenariosDiagnostic::EstimationHydroWithoutHistory { hydro } => format!(
                 "{hydro} não tem observações em inflow_history.parquet, \
                  mas a estimação é necessária; adicione dados históricos de afluência para essa \
-                 usina"
+                 usina",
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::EstimationFewObservations {
                 hydro,
@@ -3196,7 +3392,8 @@ impl PtBr {
                 "{hydro} tem {observation_count} {} no período sazonal \
                  {season_id} (mínimo recomendado: {min_observations}); a precisão da estimação \
                  pode ser insuficiente com tão poucas observações",
-                plural(*observation_count, "observação", "observações")
+                plural(*observation_count, "observação", "observações"),
+                hydro = cite(hydro)
             ),
             ScenariosDiagnostic::EstimationHistoryYearsOutsideHistory {
                 from_year,
@@ -3221,7 +3418,8 @@ impl PtBr {
                  volume morto antes do estágio {entry_stage_id}; a capacidade acumulada à taxa \
                  mínima nos estágios [{start_stage_id}, {entry_stage_id}) é {capacity_hm3} hm3, \
                  mas são necessários {required_hm3} hm3 (min_storage {min_storage_hm3} - valor \
-                 inicial {seed_hm3})"
+                 inicial {seed_hm3})",
+                hydro = cite(hydro)
             ),
         }
     }
@@ -3234,7 +3432,7 @@ impl PtBr {
                 value,
                 tolerance,
             } => format!(
-                "CorrelationGroup '{group}': a entrada diagonal matrix[{index}][{index}] é \
+                "grupo de correlação '{group}': a entrada diagonal matrix[{index}][{index}] é \
                  {value}, esperado 1.0 (±{tolerance}); a diagonal da matriz de correlação deve \
                  ser 1.0"
             ),
@@ -3244,7 +3442,7 @@ impl PtBr {
                 column,
                 value,
             } => format!(
-                "CorrelationGroup '{group}': a entrada fora da diagonal matrix[{row}][{column}] é \
+                "grupo de correlação '{group}': a entrada fora da diagonal matrix[{row}][{column}] é \
                  {value}, fora do intervalo válido [-1.0, 1.0]; os coeficientes de correlação \
                  devem estar em [-1.0, 1.0]"
             ),
@@ -3256,7 +3454,7 @@ impl PtBr {
                 mirrored_value,
                 tolerance,
             } => format!(
-                "CorrelationGroup '{group}': a matriz de correlação não é simétrica em \
+                "grupo de correlação '{group}': a matriz de correlação não é simétrica em \
                  ({row},{column}): matrix[{row}][{column}]={value}, mas \
                  matrix[{column}][{row}]={mirrored_value}; a tolerância é {tolerance}"
             ),
@@ -3267,7 +3465,7 @@ impl PtBr {
                 entity_id,
                 entity_type,
             } => format!(
-                "CorrelationGroup '{group}': a entidade {first_entity_id} tem o tipo \
+                "grupo de correlação '{group}': a entidade {first_entity_id} tem o tipo \
                  '{first_entity_type}', mas a entidade {entity_id} tem o tipo '{entity_type}'; \
                  todas as entidades de um grupo devem compartilhar o mesmo entity_type"
             ),
@@ -3287,7 +3485,7 @@ impl PtBr {
                     "considere uma potência de 2 positiva".to_owned()
                 };
                 format!(
-                    "Stage {stage_id}: qmc_sobol com num_openings={num_openings}, que não é uma \
+                    "estágio {stage_id}: qmc_sobol com num_openings={num_openings}, que não é uma \
                      potência de 2; as sequências de Sobol têm uniformidade ótima em potências de \
                      2 ({suggestion})"
                 )
@@ -3346,7 +3544,8 @@ impl PtBr {
                 plural(*count, "valor", "valores"),
                 plural(*count, "é negativo", "são negativos"),
                 plural(*count, "aceito", "aceitos"),
-                Self::negative_inflow_treatment(*method)
+                Self::negative_inflow_treatment(*method),
+                worst_hydro = cite(worst_hydro)
             ),
             InflowSeedingDiagnostic::AnnualComponentNotMonthly {
                 annual_component_row_count,
@@ -3369,7 +3568,7 @@ impl PtBr {
                  (coverage == 1.0) na carga de dados, mas não está totalmente coberta para: {}; \
                  forneça janelas de inflow_history/{} que abranjam a ocorrência do período \
                  sazonal do slot {slot}",
-                join_ids(hydros),
+                cite_all(hydros),
                 Self::recent_inflows_key(*legacy_format)
             ),
             InflowSeedingDiagnostic::UnreadSlotUncovered { slot, hydros } => format!(
@@ -3377,7 +3576,7 @@ impl PtBr {
                  para: {}; o slot {slot} excede max(max_AR_order, L_state - n_fin) e nunca é \
                  lido na fronteira terminal, de modo que a tendência parcial ou nula nele é \
                  inofensiva",
-                join_ids(hydros)
+                cite_all(hydros)
             ),
             InflowSeedingDiagnostic::ConditioningPastStudyStart {
                 hydro,
@@ -3389,7 +3588,8 @@ impl PtBr {
                 "{hydro}: a janela de {} [{window_start}, {window_end}) se estende além do \
                  início do estudo {study_start}, para dentro do próprio estudo resolvido; uma \
                  janela de condicionamento deve ficar inteiramente no período pré-estudo",
-                Self::recent_inflows_key(*legacy_format)
+                Self::recent_inflows_key(*legacy_format),
+                hydro = cite(hydro)
             ),
             InflowSeedingDiagnostic::PartialCurrentPeriod {
                 hydro,
@@ -3401,7 +3601,8 @@ impl PtBr {
                 "{hydro}: o período em andamento [{period_start}, {period_end}) tem apenas a \
                  fração {coverage} coberta por inflow_history/{}; a tendência hidrológica do \
                  acumulador reflete esse período parcial",
-                Self::recent_inflows_key(*legacy_format)
+                Self::recent_inflows_key(*legacy_format),
+                hydro = cite(hydro)
             ),
             InflowSeedingDiagnostic::FirstSeasonUnresolved {
                 hydros,
@@ -3409,7 +3610,7 @@ impl PtBr {
             } => format!(
                 "{}: as defasagens iniciais de afluência são inicializadas em 0 — nenhum \
                  período sazonal pode ser resolvido; forneça season_map/season_id ou {}",
-                join_ids(hydros),
+                cite_all(hydros),
                 Self::recent_inflows_key(*legacy_format)
             ),
         }
@@ -3481,8 +3682,9 @@ impl PtBr {
                  antecipado."
             ),
             PostStudyFormatDiagnostic::WaterCalendarMissing { file, key, hydro } => format!(
-                "{file} omite `{key}`, mas {hydro} declara um arco com tempo de viagem; \
-                 declare um calendário da água que cubra o seu travel_time_hours."
+                "{file} omite `{key}`, mas a {hydro} declara um arco com tempo de viagem; \
+                 declare um calendário da água que cubra o seu travel_time_hours.",
+                hydro = cite(hydro)
             ),
             PostStudyFormatDiagnostic::WaterCalendarUnused { file, key } => format!(
                 "{file} declara `{key}`, mas nenhuma usina hidrelétrica declara um arco com tempo \
@@ -3494,9 +3696,10 @@ impl PtBr {
                 hydro,
                 travel_time_hours,
             } => format!(
-                "`{key}` cobre {declared_hours} h, mas {hydro} declara um arco com tempo de \
+                "`{key}` cobre {declared_hours} h, mas a {hydro} declara um arco com tempo de \
                  viagem de {travel_time_hours} h; estenda o calendário da água para pelo menos \
-                 {travel_time_hours} h."
+                 {travel_time_hours} h.",
+                hydro = cite(hydro)
             ),
         }
     }
@@ -3508,11 +3711,13 @@ impl PtBr {
                 travel_time_hours,
             } => format!(
                 "{hydro}: travel_time_hours deve ser finito e >= 0.0, mas o valor \
-                 recebido é {travel_time_hours}"
+                 recebido é {travel_time_hours}",
+                hydro = cite(hydro)
             ),
             TravelTimeDiagnostic::ZeroTreatedAsUndeclared { hydro } => format!(
                 "{hydro}: travel_time_hours == 0.0 é tratado como não declarado \
-                 (transferência instantânea); nenhum arco entre estágios é criado"
+                 (transferência instantânea); nenhum arco entre estágios é criado",
+                hydro = cite(hydro)
             ),
             TravelTimeDiagnostic::Negligible {
                 hydro,
@@ -3522,7 +3727,8 @@ impl PtBr {
             } => format!(
                 "{hydro}: travel_time_hours ({travel_time_hours}) é desprezível em \
                  relação à duração de todos os estágios do estudo (máx t_v/h_t = {max_ratio:.4} \
-                 < {threshold}); considere não declarar esse arco"
+                 < {threshold}); considere não declarar esse arco",
+                hydro = cite(hydro)
             ),
             TravelTimeDiagnostic::BeyondHorizon {
                 hydro,
@@ -3531,7 +3737,8 @@ impl PtBr {
             } => format!(
                 "{hydro}: travel_time_hours ({travel_time_hours}) excede o horizonte de \
                  estudo restante a partir do estágio {stage}; o arco é economicamente inerte do \
-                 estágio {stage} em diante"
+                 estágio {stage} em diante",
+                hydro = cite(hydro)
             ),
             TravelTimeDiagnostic::DefluencesUncovered {
                 hydro,
@@ -3545,7 +3752,8 @@ impl PtBr {
                  deixando ({covered_hours}, {travel_time_hours}] sem cobertura — forneça janelas \
                  de defluência pré-estudo contíguas que terminem em {study_start} e recuem \
                  {travel_time_hours} horas",
-                plural(*covered_hours, "hora", "horas")
+                plural(*covered_hours, "hora", "horas"),
+                hydro = cite(hydro)
             ),
             TravelTimeDiagnostic::DefluenceFutureDated {
                 hydro,
@@ -3555,12 +3763,15 @@ impl PtBr {
             } => format!(
                 "{hydro}: a janela de past_defluences [{window_start}, {window_end}) \
                  termina após o início do estudo {study_start}; uma janela de defluência deve ser \
-                 inteiramente pré-estudo"
+                 inteiramente pré-estudo",
+                hydro = cite(hydro)
             ),
             TravelTimeDiagnostic::HeterogeneousConfluence { downstream, arcs } => {
                 let arc_desc = arcs
                     .iter()
-                    .map(|(hydro, t)| format!("{hydro} (travel_time_hours={t})"))
+                    .map(|(hydro, t)| {
+                        format!("{hydro} (travel_time_hours={t})", hydro = cite(hydro))
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
@@ -3569,7 +3780,8 @@ impl PtBr {
                      usina de jusante com travel_time_hours diferentes ({arc_desc}); alinhe os \
                      travel_time_hours dos arcos ou mantenha todos os estágios do estudo no modo \
                      paralelo",
-                    arcs.len()
+                    arcs.len(),
+                    downstream = cite(downstream)
                 )
             }
             TravelTimeDiagnostic::DownstreamNotOperating {
@@ -3579,13 +3791,15 @@ impl PtBr {
                 anchor_stage,
                 window_end_stage,
             } => format!(
-                "{downstream}: o arco declarado de {hydro} \
+                "{downstream}: o arco declarado da {hydro} \
                  (travel_time_hours={travel_time_hours}) libera água no estágio {anchor_stage} \
                  (janela de chegada [estágio {anchor_stage}, estágio {window_end_stage}]) \
-                 enquanto {downstream} ainda não entrou em operação \
+                 enquanto a {downstream} ainda não entrou em operação \
                  (Operating) nesse estágio (PreFilling/Filling, ou antes de entry_stage_id); um \
                  curto-circuito no mesmo estágio não consegue levar uma entrega atrasada a uma \
-                 linha de balanço inexistente"
+                 linha de balanço inexistente",
+                downstream = cite(downstream),
+                hydro = cite(hydro)
             ),
         }
     }
@@ -3648,9 +3862,10 @@ impl PtBr {
                 matching_tag,
             } => format!(
                 "Constraint \"{constraint_name}\": combina {ceiling_tag}({hid}) com \
-                 {productivity_tag}({hid}) para {hydro}; os dois diferem em escopo ou avaliador e \
+                 {productivity_tag}({hid}) para a {hydro}; os dois diferem em escopo ou avaliador e \
                  não se cancelariam. O coeficiente correspondente a {ceiling_tag} é {matching_tag}.",
-                hid = hydro.id()
+                hid = hydro.id(),
+                hydro = cite(hydro)
             ),
             ConstraintsDiagnostic::MixedEnergyUnits {
                 constraint_name,
@@ -3719,14 +3934,20 @@ impl PtBr {
 fn entity_locator(l: &EntityLocator) -> String {
     match l {
         EntityLocator::Row { row_type, index } => format!("{row_type}[{index}]"),
-        EntityLocator::Entity { entity_type, id } => format!("{entity_type} {id}"),
-        EntityLocator::Labelled { label } => label.to_string(),
+        EntityLocator::Entity { entity_type, id } => {
+            format!("{} {id}", entity_type_label(entity_type))
+        }
+        EntityLocator::Labelled { label } => cite(label),
+        EntityLocator::Season { id } => format!("período sazonal {id}"),
         EntityLocator::UnitGroup {
             hydro,
             unit_group_id,
-        } => format!("grupo de unidades geradoras {unit_group_id} de {hydro}"),
+        } => format!(
+            "grupo de unidades geradoras {unit_group_id} da {hydro}",
+            hydro = cite(hydro)
+        ),
         EntityLocator::CorrelationEntity { entity_type, id } => {
-            format!("CorrelationEntity({entity_type}, {id})")
+            format!("entidade de correlação ({entity_type}, {id})")
         }
         EntityLocator::BoundaryPlant {
             collection,
@@ -3736,7 +3957,7 @@ fn entity_locator(l: &EntityLocator) -> String {
         EntityLocator::ConstraintTerm {
             constraint_id,
             term_index,
-        } => format!("GenericConstraint {constraint_id} term[{term_index}]"),
+        } => format!("restrição genérica {constraint_id} termo[{term_index}]"),
         EntityLocator::DataRead {
             constraint_id,
             kind,
@@ -3747,10 +3968,29 @@ fn entity_locator(l: &EntityLocator) -> String {
                 DataReadKind::HydroAvailability => "hydro_availability",
             };
             match constraint_id {
-                Some(constraint_id) => format!("GenericConstraint {constraint_id} {kind}({id})"),
+                Some(constraint_id) => format!("restrição genérica {constraint_id} {kind}({id})"),
                 None => format!("{kind}({id})"),
             }
         }
+        EntityLocator::CorrelationGroup { name, quoted: true } => {
+            format!("grupo de correlação '{name}'")
+        }
+        EntityLocator::CorrelationGroup {
+            name,
+            quoted: false,
+        } => format!("grupo de correlação {name}"),
+        EntityLocator::CorrelationProfileGroup { group, profile } => {
+            format!("grupo '{group}' do perfil '{profile}'")
+        }
+        EntityLocator::ScenarioTransition {
+            source_id,
+            target_id,
+        } => format!("transição {source_id}->{target_id}"),
+        EntityLocator::ExternalScenarioEntity {
+            class,
+            entity_id,
+            stage_id,
+        } => format!("entidade {entity_id} de {class} no estágio {stage_id}"),
     }
 }
 
@@ -4103,7 +4343,7 @@ impl PtBr {
             "io.estimation.std_ratio_diverges" => format!(
                 "{hydro} período sazonal {season_a}->{season_b}: a razão de desvio padrão diverge \
                  {divergence}x entre o valor do usuário ({user_ratio}) e o estimado ({estimated_ratio})",
-                hydro = args.get("hydro")?,
+                hydro = rendered_entity(&args.get("hydro")?.to_string()),
                 season_a = args.get("season_a")?,
                 season_b = args.get("season_b")?,
                 divergence = self.num_fixed(args.float("divergence")?, 1),
@@ -4142,13 +4382,10 @@ impl DiagnosticText for PtBr {
         }
     }
 
-    fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String> {
-        if let Diagnostic::Referential(d) = diagnostic
-            && let Some(locator) = d.locator()
-        {
-            return Some(entity_locator(&locator));
-        }
-        entity.map(str::to_owned)
+    fn entity(&self, locator: Option<&EntityLocator>, entity: Option<&str>) -> Option<String> {
+        locator
+            .map(entity_locator)
+            .or_else(|| entity.map(str::to_owned))
     }
 
     fn library_warning(&self, code: &str, args: &[(&'static str, WarningValue)]) -> Option<String> {

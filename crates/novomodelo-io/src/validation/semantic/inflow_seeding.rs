@@ -534,9 +534,9 @@ fn check_conditioning_window_bound(data: &ParsedData, ctx: &mut ValidationContex
             continue;
         }
         let label = hydro_label(&data.hydros, obs.hydro_id);
-        ctx.record(
+        ctx.record_at(
             format.plant_values_file(),
-            Some(label.to_string()),
+            label.clone().into(),
             InflowSeedingDiagnostic::ConditioningPastStudyStart {
                 hydro: label,
                 window_start: obs.start_date,
@@ -574,9 +574,9 @@ fn check_inprogress_partial_coverage(
             continue;
         }
         let label = hydro.label();
-        ctx.record(
+        ctx.record_at(
             "scenarios/inflow_history.parquet",
-            Some(label.to_string()),
+            label.clone().into(),
             InflowSeedingDiagnostic::PartialCurrentPeriod {
                 hydro: label,
                 period_start: in_progress.start,

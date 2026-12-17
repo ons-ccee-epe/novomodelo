@@ -6,7 +6,7 @@
 use std::fmt;
 
 use super::super::{
-    ValidationContext,
+    EntityLocator, ValidationContext,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -91,9 +91,12 @@ pub(super) fn check_sobol_power_of_2(data: &ParsedData, ctx: &mut ValidationCont
         }
         let bf = stage.scenario_config.branching_factor;
         if stage.scenario_config.noise_method == NoiseMethod::QmcSobol && !bf.is_power_of_two() {
-            ctx.record(
+            ctx.record_at(
                 "stages.json",
-                Some(format!("Stage {}", stage.id)),
+                EntityLocator::Entity {
+                    entity_type: "Stage",
+                    id: stage.id,
+                },
                 SobolDiagnostic::OpeningCountNotPowerOfTwo {
                     stage_id: stage.id,
                     num_openings: bf,

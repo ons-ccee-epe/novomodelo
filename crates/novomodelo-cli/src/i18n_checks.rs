@@ -2,16 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_core::entity_label::EntityKind;
 use novomodelo_core::{EntityId, EntityLabel, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::column::{ColumnReason, RetiredColumnInstruction};
 use novomodelo_io::schema_reason::common::{CommonReason, CycleKind};
 use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::schema_reason::stages::StagesReason;
+#[cfg(feature = "pt-br")]
+use novomodelo_io::validation::ValidationContext;
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BoundFamily, BoundSubject, ConstraintsDiagnostic, Diagnostic,
     HydroDiagnostic, InflowSeedingDiagnostic, PostStudyCalendarDiagnostic,
@@ -19,7 +22,7 @@ use novomodelo_io::validation::diagnostic::{
     SeasonDiagnostic, StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
     TravelTimeDiagnostic,
 };
-use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
+use novomodelo_io::validation::{DataReadKind, EntityLocator};
 use novomodelo_io::{
     ConstraintReason, JsonSyntaxError, LoadError, OutputError, ParseDetail, SchemaReason,
     StateFamily,
@@ -47,7 +50,7 @@ use novomodelo_stochastic::{
 use crate::ColorWhen;
 use crate::commands::run::CommBackendArg;
 use crate::i18n::en::En;
-use crate::i18n::pt_br::PtBr;
+use crate::i18n::pt_br::{ENTITY_TYPES, PtBr};
 use crate::i18n::{
     Active, CommandText, DiagnosticText, ErrorText, HelpText, NumberText, PayloadText,
     ProgressText, SummaryText, WarningValue,
@@ -544,16 +547,11 @@ fn diagnostic_cases() -> Vec<Case> {
     let structural = Diagnostic::Structural(StructuralDiagnostic::RequiredFileMissing {
         file: "system/hydros.json",
     });
-    let undeclared = Diagnostic::Referential(ReferentialDiagnostic::UndeclaredEntity {
-        location: EntityLocator::UnitGroup {
-            hydro: EntityLabel::hydro("Furnas", EntityId(5)),
-            unit_group_id: 2,
-        },
-        target_entity: "Bus",
-        id: 99,
-        field: "bus_id",
-    });
-    let recorded = Some("Hydro 5 unit group 2");
+    let located = EntityLocator::UnitGroup {
+        hydro: EntityLabel::hydro("Furnas", EntityId(5)),
+        unit_group_id: 2,
+    };
+    let recorded = Some(r#"Hydro "Furnas" (id=5) unit group 2"#);
     let warning_code = "sddp.setup.max_active_below_forward_passes";
     let warning_args = [
         ("max_active", WarningValue::UInt(5)),
@@ -569,10 +567,10 @@ fn diagnostic_cases() -> Vec<Case> {
         Case {
             name: "entity",
             en: En
-                .entity(&undeclared, recorded)
+                .entity(Some(&located), recorded)
                 .expect("a located finding has an entity"),
             pt: PtBr
-                .entity(&undeclared, recorded)
+                .entity(Some(&located), recorded)
                 .expect("a located finding has an entity"),
         },
     ]
@@ -958,43 +956,57 @@ fn payload_lines_match_golden() {
 }
 
 #[test]
-fn pt_br_bound_subjects_open_with_the_english_entity_name() {
-    const REPLACED: [&str; 8] = [
-        "Usina termelétrica",
-        "Usina hidrelétrica",
-        "Linha",
-        "Usina elevatória",
-        "Contrato de energia",
-        "Grupo de unidades geradoras",
-        "Barramento",
-        "Fonte não despachável",
-    ];
-    for subject in [
-        BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
-        BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
-        BoundSubject::Named(EntityLabel::bus("SE", EntityId(3))),
-        BoundSubject::ById {
-            family: BoundFamily::Line,
-            id: 3,
-        },
-        BoundSubject::ById {
-            family: BoundFamily::Pumping,
-            id: 3,
-        },
-        BoundSubject::ById {
-            family: BoundFamily::Contract,
-            id: 3,
-        },
-        BoundSubject::ById {
-            family: BoundFamily::GenericConstraint,
-            id: 3,
-        },
-        BoundSubject::ById {
-            family: BoundFamily::NonControllableSource,
-            id: 3,
-        },
+fn pt_br_bound_subjects_open_with_the_glossary_term() {
+    for (subject, opening) in [
+        (
+            BoundSubject::Named(EntityLabel::thermal("ANGRA 1", EntityId(3))),
+            r#"UTE "ANGRA 1" (id=3)"#,
+        ),
+        (
+            BoundSubject::Named(EntityLabel::hydro("FURNAS", EntityId(3))),
+            r#"UHE "FURNAS" (id=3)"#,
+        ),
+        (
+            BoundSubject::Named(EntityLabel::bus("SE", EntityId(3))),
+            r#"barramento "SE" (id=3)"#,
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Line,
+                id: 3,
+            },
+            "linha 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Pumping,
+                id: 3,
+            },
+            "usina elevatória 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::Contract,
+                id: 3,
+            },
+            "contrato de energia 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::GenericConstraint,
+                id: 3,
+            },
+            "restrição genérica 3",
+        ),
+        (
+            BoundSubject::ById {
+                family: BoundFamily::NonControllableSource,
+                id: 3,
+            },
+            "fonte não despachável 3",
+        ),
     ] {
-        let label = subject.to_string();
+        let english = subject.to_string();
         let text = PtBr.diagnostic(&Diagnostic::BlockBounds(
             BlockBoundsDiagnostic::BlockIdOutOfRange {
                 subject,
@@ -1005,9 +1017,113 @@ fn pt_br_bound_subjects_open_with_the_english_entity_name() {
                 block_count: 3,
             },
         ));
-        assert!(text.starts_with(&label), "{text}");
-        assert!(REPLACED.iter().all(|old| !text.contains(old)), "{text}");
+        assert!(text.starts_with(&format!("{opening}:")), "{text}");
+        assert!(!text.starts_with(&english), "{text}");
     }
+}
+
+#[test]
+fn pt_br_entity_labels_render_the_glossary_term_of_their_kind() {
+    for (label, rendered) in [
+        (
+            EntityLabel::hydro("FURNAS", EntityId(3)),
+            r#"UHE "FURNAS" (id=3)"#,
+        ),
+        (
+            EntityLabel::thermal("ANGRA 1", EntityId(4)),
+            r#"UTE "ANGRA 1" (id=4)"#,
+        ),
+        (
+            EntityLabel::bus("SE", EntityId(5)),
+            r#"barramento "SE" (id=5)"#,
+        ),
+        (
+            EntityLabel::new(EntityKind::Hydro, None, EntityId(6)),
+            "UHE (id=6)",
+        ),
+        (
+            EntityLabel::new(EntityKind::Thermal, None, EntityId(7)),
+            "UTE (id=7)",
+        ),
+        (
+            EntityLabel::new(EntityKind::Bus, None, EntityId(8)),
+            "barramento (id=8)",
+        ),
+    ] {
+        let diagnostic = PtBr.diagnostic(&Diagnostic::BlockBounds(
+            BlockBoundsDiagnostic::BlockIdOutOfRange {
+                subject: BoundSubject::Named(label.clone()),
+                group_id: None,
+                row_label: "bounds",
+                stage_id: 2,
+                block_id: 5,
+                block_count: 3,
+            },
+        ));
+        let located = locate(&EntityLocator::Labelled { label });
+        assert!(diagnostic.contains(rendered), "{diagnostic}");
+        assert_eq!(located, rendered);
+    }
+}
+
+#[test]
+fn pt_br_entry_not_before_exit_opens_with_the_rendered_locator() {
+    for (entity, opening) in [
+        (
+            EntityLocator::Labelled {
+                label: EntityLabel::thermal("ANGRA 1", EntityId(7)),
+            },
+            r#"UTE "ANGRA 1" (id=7)"#,
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "Line",
+                id: 2,
+            },
+            "linha 2",
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "PumpingStation",
+                id: 2,
+            },
+            "usina elevatória 2",
+        ),
+    ] {
+        let text = PtBr.diagnostic(&Diagnostic::Hydro(HydroDiagnostic::EntryNotBeforeExit {
+            entity,
+            entry_stage_id: 5,
+            exit_stage_id: 2,
+        }));
+        assert!(
+            text.starts_with(&format!(
+                "{opening}: entry_stage_id (5) >= exit_stage_id (2)"
+            )),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn pt_br_std_ratio_warning_renders_the_hydro_label_with_its_glossary_term() {
+    let args = [
+        (
+            "hydro",
+            WarningValue::Text(EntityLabel::hydro("FURNAS", EntityId(3)).to_string()),
+        ),
+        ("season_a", WarningValue::UInt(1)),
+        ("season_b", WarningValue::UInt(2)),
+        ("divergence", WarningValue::Float(2.5)),
+        ("user_ratio", WarningValue::Float(0.5)),
+        ("estimated_ratio", WarningValue::Float(1.25)),
+    ];
+    let text = PtBr
+        .library_warning("io.estimation.std_ratio_diverges", &args)
+        .expect("the code has a Portuguese text");
+    assert!(
+        text.starts_with(r#"UHE "FURNAS" (id=3) período sazonal 1->2"#),
+        "{text}"
+    );
 }
 
 const NOISE_METHOD_CODE: &str = "stochastic.sampling.out_of_sample_noise_method_not_implemented";
@@ -1268,6 +1384,29 @@ const STOCK_FRAGMENTS: &[(&str, &str)] = &[
     ("io.estimation.std_ratio_diverges", "std ratio diverges"),
 ];
 
+const LABEL_WARNING_ARGS: &[(&str, &str)] = &[("io.estimation.std_ratio_diverges", "hydro")];
+
+fn library_warning_args(
+    code: &str,
+    arg_names: &[&'static str],
+) -> Vec<(&'static str, WarningValue)> {
+    if code == GROUPS_CODE {
+        Vec::from(groups_args(&sample_groups()[..1], 1))
+    } else {
+        arg_names
+            .iter()
+            .map(|name| {
+                let value = if LABEL_WARNING_ARGS.contains(&(code, *name)) {
+                    WarningValue::Text(EntityLabel::hydro("Furnas", EntityId(5)).to_string())
+                } else {
+                    WarningValue::UInt(1)
+                };
+                (*name, value)
+            })
+            .collect()
+    }
+}
+
 #[test]
 fn pt_br_translates_every_library_warning_code() {
     let exported = [
@@ -1293,14 +1432,7 @@ fn pt_br_translates_every_library_warning_code() {
         "the fragment table and the exported code lists differ"
     );
     for (code, arg_names) in exported {
-        let args: Vec<_> = if code == GROUPS_CODE {
-            Vec::from(groups_args(&sample_groups()[..1], 1))
-        } else {
-            arg_names
-                .iter()
-                .map(|name| (*name, WarningValue::UInt(1)))
-                .collect()
-        };
+        let args = library_warning_args(code, arg_names);
         assert!(
             En.library_warning(code, &args).is_none(),
             "{code}: the English locale must leave the stock text"
@@ -1585,7 +1717,7 @@ fn pt_br_boundary_policy_load_reasons_print_the_decided_wording() {
         ),
         (
             reason("HydroMissingFromBoundarySeasons"),
-            "Hydro \"Furnas\" (id=7) tem, no estudo atual, um item de período sazonal/ordem do \
+            "UHE \"Furnas\" (id=7) tem, no estudo atual, um item de período sazonal/ordem do \
              modelo PAR para a afluência modelada, mas nenhum na origem da fronteira (a \
              fronteira foi ajustada com um conjunto diferente de processos de afluência)",
             "um item modelado de período",
@@ -1597,19 +1729,19 @@ fn pt_br_boundary_policy_load_reasons_print_the_decided_wording() {
         ),
         (
             reason("BoundaryPlantsNotPriced"),
-            "a política de fronteira não precifica Hydro \"Furnas\" (id=3), Hydro \"Furnas\" \
+            "a política de fronteira não precifica UHE \"Furnas\" (id=3), UHE \"Furnas\" \
              (id=7); ela foi treinada com um conjunto diferente de usinas",
             "não precifica UHE 3, UHE 7; ela foi treinada para",
         ),
         (
             reason("StoragePlantNotPriced"),
-            "a política de fronteira não precifica Hydro \"Furnas\" (id=7); ela foi treinada com \
+            "a política de fronteira não precifica a UHE \"Furnas\" (id=7); ela foi treinada com \
              um conjunto diferente de usinas",
             "treinada para um conjunto",
         ),
         (
             reason("BoundaryLagCoefficientsMissing"),
-            "de afluência para Hydro \"Furnas\" (id=3) na profundidade de defasagem 1, Hydro \
+            "de afluência para UHE \"Furnas\" (id=3) na profundidade de defasagem 1, UHE \
              \"Furnas\" (id=7) na profundidade de defasagem 2:",
             "de afluência para UHE 3 na profundidade de defasagem 1, UHE 7 na",
         ),
@@ -1970,27 +2102,27 @@ fn pt_br_production_model_reasons_print_the_decided_wording() {
     let cases = [
         (
             reason("NoPositiveTurbinedCoefficient"),
-            "Hydro \"Furnas\" (id=3), estágio 5: nenhum hiperplano tem gamma_q > 0",
+            "UHE \"Furnas\" (id=3), estágio 5: nenhum hiperplano tem gamma_q > 0",
             "a UHE Furnas",
         ),
         (
             reason("TurbinedCoefficientNegative"),
-            "Hydro \"Furnas\" (id=3), plano 2, estágio 5: gamma_q deve ser >= 0",
+            "UHE \"Furnas\" (id=3), plano 2, estágio 5: gamma_q deve ser >= 0",
             "a UHE Furnas",
         ),
         (
             reason("CorrectionFactorOutOfRange"),
-            "Hydro \"Furnas\" (id=3), plano 2, estágio 5: kappa deve estar em (0, 1]",
+            "UHE \"Furnas\" (id=3), plano 2, estágio 5: kappa deve estar em (0, 1]",
             "a UHE Furnas",
         ),
         (
             reason("SlopeNotFinite"),
-            "Hydro \"Furnas\" (id=3), estágio 5: o volume_slope_m3s_per_hm3 calculado",
+            "UHE \"Furnas\" (id=3), estágio 5: o volume_slope_m3s_per_hm3 calculado",
             "a UHE Furnas",
         ),
         (
             reason("InterceptNotFinite"),
-            "Hydro \"Furnas\" (id=3), estágio 5: o intercept_m3s calculado",
+            "UHE \"Furnas\" (id=3), estágio 5: o intercept_m3s calculado",
             "a UHE Furnas",
         ),
         (
@@ -2007,7 +2139,7 @@ fn pt_br_production_model_reasons_print_the_decided_wording() {
         ),
         (
             reason("EnergyConversion::FphaMissingEquivalentProductivity"),
-            "não é possível derivar ρ_eq de Hydro \"Furnas\" (id=5), com modelo FPHA, para o estágio 2:",
+            "não é possível derivar ρ_eq da UHE \"Furnas\" (id=5), com modelo FPHA, para o estágio 2:",
             "a UHE FPHA Furnas",
         ),
         (
@@ -2133,23 +2265,23 @@ fn pt_br_energy_conversion_reasons_print_the_decided_wording() {
     let cases = [
         (
             conversion("InvalidStorageRange"),
-            "Hydro \"Furnas\" (id=5) tem faixa de armazenamento inválida: max_storage_hm3=50 < \
+            "UHE \"Furnas\" (id=5) tem faixa de armazenamento inválida: max_storage_hm3=50 < \
              min_storage_hm3=100",
             "a UHE 5",
         ),
         (
             conversion("NegativeMaxTurbined"),
-            "Hydro \"Furnas\" (id=5): max_turbined_m3s deve ser >= 0; recebido -1.5",
+            "UHE \"Furnas\" (id=5): max_turbined_m3s deve ser >= 0; recebido -1.5",
             "UHE 5",
         ),
         (
             conversion("NonPositiveEquivalentHead"),
-            "Hydro \"Furnas\" (id=5) tem queda equivalente não positiva h_eq=-2.5",
+            "UHE \"Furnas\" (id=5) tem queda equivalente não positiva h_eq=-2.5",
             "a UHE 5",
         ),
         (
             conversion("NonPositiveMeanEquivalentHead"),
-            "Hydro \"Furnas\" (id=5) tem queda equivalente média não positiva na faixa útil, \
+            "UHE \"Furnas\" (id=5) tem queda equivalente média não positiva na faixa útil, \
              h_mean=-2.5; corrija",
             "a UHE 5",
         ),
@@ -2242,7 +2374,7 @@ fn pt_br_expression_and_hydro_schema_reasons_print_the_decided_wording() {
         ),
         (
             reason("InfluenceListedTwice"),
-            "Hydro \"LAJES\" (id=3) está listada mais de uma vez em outflow_influences",
+            "UHE \"LAJES\" (id=3) está listada mais de uma vez em outflow_influences",
             "UHE 3 listada",
         ),
         (
@@ -2326,36 +2458,549 @@ fn pt_br_delegates_only_number_formatting() {
     }
 }
 
+fn locate(location: &EntityLocator) -> String {
+    PtBr.entity(Some(location), None)
+        .expect("a located finding has an entity")
+}
+
 #[test]
 fn pt_br_locators_translate_prose_and_keep_identifiers() {
-    let locate = |location| {
-        let finding = Diagnostic::Referential(ReferentialDiagnostic::UndeclaredEntity {
-            location,
-            target_entity: "Bus",
-            id: 1,
-            field: "bus_id",
-        });
-        PtBr.entity(&finding, None)
-            .expect("a located finding has an entity")
-    };
-    let unit_group = locate(EntityLocator::UnitGroup {
+    let unit_group = locate(&EntityLocator::UnitGroup {
         hydro: EntityLabel::hydro("Furnas", EntityId(5)),
         unit_group_id: 2,
     });
-    let data_read = locate(EntityLocator::DataRead {
+    let data_read = locate(&EntityLocator::DataRead {
         constraint_id: Some(7),
         kind: DataReadKind::BusLoadValue,
         id: 3,
     });
+    assert_eq!(
+        unit_group,
+        r#"grupo de unidades geradoras 2 da UHE "Furnas" (id=5)"#
+    );
     for text in [&unit_group, &data_read] {
         assert!(!text.contains("unit group"), "{text}");
         assert!(!text.contains("data term"), "{text}");
     }
-    let term = locate(EntityLocator::ConstraintTerm {
+    let term = locate(&EntityLocator::ConstraintTerm {
         constraint_id: 7,
         term_index: 2,
     });
-    assert!(term.starts_with("GenericConstraint 7"), "{term}");
+    assert!(term.starts_with("restrição genérica 7"), "{term}");
+}
+
+#[cfg(feature = "pt-br")]
+#[test]
+fn pt_br_renders_the_named_and_structural_locators() {
+    let table = [
+        (
+            EntityLocator::CorrelationGroup {
+                name: "sul".into(),
+                quoted: false,
+            },
+            "grupo de correlação sul",
+        ),
+        (
+            EntityLocator::CorrelationGroup {
+                name: "sul".into(),
+                quoted: true,
+            },
+            "grupo de correlação 'sul'",
+        ),
+        (
+            EntityLocator::CorrelationProfileGroup {
+                group: "g1".into(),
+                profile: "wet".into(),
+            },
+            "grupo 'g1' do perfil 'wet'",
+        ),
+        (
+            EntityLocator::ScenarioTransition {
+                source_id: 1,
+                target_id: 2,
+            },
+            "transição 1->2",
+        ),
+        (
+            EntityLocator::ExternalScenarioEntity {
+                class: "inflow",
+                entity_id: 4,
+                stage_id: 2,
+            },
+            "entidade 4 de inflow no estágio 2",
+        ),
+        (
+            EntityLocator::CorrelationEntity {
+                entity_type: "wind".into(),
+                id: 7,
+            },
+            "entidade de correlação (wind, 7)",
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "stage",
+                id: 3,
+            },
+            "estágio 3",
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "node",
+                id: 4,
+            },
+            "nó 4",
+        ),
+    ];
+    for (location, text) in table {
+        assert_eq!(locate(&location), text);
+    }
+}
+
+#[cfg(feature = "pt-br")]
+#[test]
+fn pt_br_entity_head_renders_the_entry_locator() {
+    let mut ctx = ValidationContext::new();
+    ctx.record_at(
+        "system/hydros.json",
+        EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: 0,
+        },
+        named_sample(HydroDiagnostic::samples(), "StorageBoundsInverted"),
+    );
+    ctx.record_at(
+        "system/seasons.json",
+        EntityLocator::Season { id: 2 },
+        named_sample(SeasonDiagnostic::samples(), "SeasonDurationSpread"),
+    );
+    ctx.record_at(
+        "stages.json",
+        EntityLocator::Entity {
+            entity_type: "node",
+            id: 4,
+        },
+        named_sample(StagesDiagnostic::samples(), "NodeStageNotDeclared"),
+    );
+    ctx.record(
+        "system/thermals.json",
+        Some("thermals[id=3].min_generation"),
+        named_sample(ThermalDiagnostic::samples(), "GenerationBoundsInverted"),
+    );
+    let Err(LoadError::ConstraintError {
+        reason: ConstraintReason::Findings(entries),
+    }) = ctx.into_result()
+    else {
+        unreachable!("error findings fail the context");
+    };
+
+    let lines: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            entry.line_at(
+                PtBr.entity(entry.locator(), entry.entity.as_deref())
+                    .as_deref(),
+                PtBr.diagnostic(entry.diagnostic()),
+            )
+        })
+        .collect();
+    assert!(
+        lines[0].contains("(UHE 0)") && !lines[0].contains("Hydro 0"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[1].contains("(período sazonal 2)"), "{}", lines[1]);
+    assert!(lines[2].contains("(nó 4)"), "{}", lines[2]);
+    assert!(
+        lines[3].contains("(thermals[id=3].min_generation)"),
+        "{}",
+        lines[3]
+    );
+
+    for entry in &entries {
+        assert_eq!(
+            En.entity(entry.locator(), entry.entity.as_deref()),
+            entry.entity
+        );
+    }
+
+    let findings = PtBr.constraint_reason(&ConstraintReason::Findings(vec![entries[0].clone()]));
+    assert!(
+        findings.contains("(UHE 0)") && !findings.contains("Hydro 0"),
+        "{findings}"
+    );
+}
+
+fn rust_sources(dir: &Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).expect("source directory must be readable") {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(std::fs::read_to_string(&path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn pt_br_entity_type_table_maps_every_library_label() {
+    const LABEL_FIELDS: [&str; 5] = [
+        "entity_type: \"",
+        "source_entity_type: \"",
+        "expected_type: \"",
+        "target_entity: \"",
+        "entity: \"",
+    ];
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    for dir in [
+        "../novomodelo-io/src/validation",
+        "../novomodelo-core/src/system",
+    ] {
+        rust_sources(&manifest.join(dir), &mut sources);
+    }
+    let mut labels = BTreeSet::new();
+    for source in &sources {
+        let production = source
+            .split_once("#[cfg(test)]")
+            .map_or(source.as_str(), |(head, _)| head);
+        for field in LABEL_FIELDS {
+            for (at, _) in production.match_indices(field) {
+                let rest = &production[at + field.len()..];
+                if let Some(end) = rest.find('"') {
+                    labels.insert(&rest[..end]);
+                }
+            }
+        }
+    }
+    let has_row = |label: &str| ENTITY_TYPES.iter().any(|(english, ..)| *english == label);
+    for label in &labels {
+        if label.starts_with(|c: char| c.is_ascii_uppercase()) {
+            assert!(
+                has_row(label),
+                "{label} has no row in the entity-type table"
+            );
+        }
+    }
+    for label in ["hydro", "thermal", "stage", "node"] {
+        assert!(
+            has_row(label),
+            "{label} has no row in the entity-type table"
+        );
+    }
+    assert!(labels.len() >= 9, "{labels:?}");
+}
+
+#[test]
+fn pt_br_entity_type_labels_translate_locators_and_references() {
+    assert_eq!(
+        locate(&EntityLocator::Entity {
+            entity_type: "Bus",
+            id: 3
+        }),
+        "barramento 3"
+    );
+    assert_eq!(
+        locate(&EntityLocator::UnitGroup {
+            hydro: EntityLabel::hydro("Furnas", EntityId(5)),
+            unit_group_id: 2
+        }),
+        r#"grupo de unidades geradoras 2 da UHE "Furnas" (id=5)"#
+    );
+    assert_eq!(
+        locate(&EntityLocator::ConstraintTerm {
+            constraint_id: 7,
+            term_index: 2
+        }),
+        "restrição genérica 7 termo[2]"
+    );
+    assert_eq!(
+        locate(&EntityLocator::CorrelationEntity {
+            entity_type: "inflow".into(),
+            id: 3
+        }),
+        "entidade de correlação (inflow, 3)"
+    );
+    assert_eq!(
+        locate(&EntityLocator::BoundaryPlant {
+            collection: "hydros",
+            key: "hydro_id",
+            id: 3
+        }),
+        "hydros[hydro_id=3]"
+    );
+    let stub = PtBr.diagnostic(&Diagnostic::Referential(
+        ReferentialDiagnostic::UndeclaredStubContract {
+            constraint_id: 7,
+            term_index: 2,
+            contract_id: 4,
+        },
+    ));
+    assert!(
+        stub.contains("referencia o contrato de energia 4, que é uma entidade fictícia"),
+        "{stub}"
+    );
+    assert_eq!(
+        PtBr.core_validation_error(&ValidationError::DuplicateId {
+            entity_type: "Thermal",
+            id: EntityId(4)
+        }),
+        "id de UTE duplicado: 4"
+    );
+    assert_eq!(
+        PtBr.core_validation_error(&ValidationError::DuplicateId {
+            entity_type: "Widget",
+            id: EntityId(4)
+        }),
+        "id de Widget duplicado: 4"
+    );
+    assert_eq!(
+        PtBr.core_validation_error(&ValidationError::InvalidReference {
+            source_entity_type: "Line",
+            source_id: EntityId(1),
+            source_name: None,
+            field_name: "source_bus_id",
+            referenced_id: EntityId(9),
+            expected_type: "Bus"
+        }),
+        "linha 1 tem referência inválida no campo 'source_bus_id': não existe barramento com id 9"
+    );
+}
+
+const ENGLISH_TYPE_LABELS: &[&str] = &[
+    "Hydro",
+    "Thermal",
+    "Bus",
+    "Line",
+    "Contract",
+    "EnergyContract",
+    "Pumping",
+    "PumpingStation",
+    "NonControllableSource",
+    "GenericConstraint",
+    "CorrelationEntity",
+    "Stage",
+    "CorrelationGroup",
+];
+
+fn english_type_label_at(text: &str, label: &str) -> Option<usize> {
+    text.match_indices(label).map(|(at, _)| at).find(|&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + label.len()..].strip_prefix(' ');
+        before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':'))
+            && after.is_some_and(|rest| {
+                if label == "CorrelationGroup" {
+                    rest.starts_with(|c: char| c == '\'' || c.is_ascii_alphabetic())
+                } else {
+                    rest.starts_with(|c: char| c.is_ascii_digit() || c == '"')
+                        || rest.starts_with("(id=")
+                }
+            })
+    })
+}
+
+fn entity_label_samples() -> Vec<EntityLabel> {
+    EntityKind::ALL
+        .into_iter()
+        .flat_map(|kind| {
+            [Some("Furnas"), None].map(|name| EntityLabel::new(kind, name, EntityId(5)))
+        })
+        .collect()
+}
+
+fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
+    let variants = [
+        (
+            "Row",
+            EntityLocator::Row {
+                row_type: "HydroBoundsRow",
+                index: 3,
+            },
+        ),
+        ("Season", EntityLocator::Season { id: 2 }),
+        (
+            "UnitGroup",
+            EntityLocator::UnitGroup {
+                hydro: EntityLabel::hydro("Furnas", EntityId(5)),
+                unit_group_id: 2,
+            },
+        ),
+        (
+            "CorrelationEntity",
+            EntityLocator::CorrelationEntity {
+                entity_type: "inflow".into(),
+                id: 3,
+            },
+        ),
+        (
+            "BoundaryPlant",
+            EntityLocator::BoundaryPlant {
+                collection: "hydros",
+                key: "hydro_id",
+                id: 3,
+            },
+        ),
+        (
+            "ConstraintTerm",
+            EntityLocator::ConstraintTerm {
+                constraint_id: 7,
+                term_index: 2,
+            },
+        ),
+        (
+            "DataRead",
+            EntityLocator::DataRead {
+                constraint_id: Some(7),
+                kind: DataReadKind::BusLoadValue,
+                id: 3,
+            },
+        ),
+        (
+            "DataReadWithoutConstraint",
+            EntityLocator::DataRead {
+                constraint_id: None,
+                kind: DataReadKind::HydroAvailability,
+                id: 3,
+            },
+        ),
+        (
+            "CorrelationGroupQuoted",
+            EntityLocator::CorrelationGroup {
+                name: "sul".into(),
+                quoted: true,
+            },
+        ),
+        (
+            "CorrelationGroup",
+            EntityLocator::CorrelationGroup {
+                name: "sul".into(),
+                quoted: false,
+            },
+        ),
+        (
+            "CorrelationProfileGroup",
+            EntityLocator::CorrelationProfileGroup {
+                group: "sul".into(),
+                profile: "seca".into(),
+            },
+        ),
+        (
+            "ScenarioTransition",
+            EntityLocator::ScenarioTransition {
+                source_id: 1,
+                target_id: 2,
+            },
+        ),
+        (
+            "ExternalScenarioEntity",
+            EntityLocator::ExternalScenarioEntity {
+                class: "inflow",
+                entity_id: 3,
+                stage_id: 4,
+            },
+        ),
+    ];
+    let typed = ENTITY_TYPES.iter().map(|&(label, ..)| {
+        (
+            format!("Entity {label}"),
+            EntityLocator::Entity {
+                entity_type: label,
+                id: 1,
+            },
+        )
+    });
+    let labelled = entity_label_samples()
+        .into_iter()
+        .map(|label| (format!("Labelled {label}"), label.into()));
+    variants
+        .into_iter()
+        .map(|(name, locator)| (name.to_owned(), locator))
+        .chain(typed)
+        .chain(labelled)
+        .collect()
+}
+
+#[test]
+fn pt_br_renders_no_english_type_label() {
+    fn owned<E>(
+        samples: &[(&str, E)],
+        render: impl Fn(&E) -> String,
+    ) -> impl Iterator<Item = (String, String)> {
+        samples
+            .iter()
+            .map(move |(name, sample)| ((*name).to_owned(), render(sample)))
+    }
+
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for (name, diagnostic) in Diagnostic::samples() {
+        texts.push((name, PtBr.diagnostic(&diagnostic)));
+    }
+    texts.extend(
+        entity_locator_samples()
+            .into_iter()
+            .map(|(name, locator)| (name, locate(&locator))),
+    );
+    texts.extend(entity_label_samples().into_iter().map(|label| {
+        let name = format!("BlockBounds {label}");
+        let diagnostic = Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
+            subject: BoundSubject::Named(label),
+            group_id: None,
+            row_label: "bounds",
+            stage_id: 2,
+            block_id: 5,
+            block_count: 3,
+        });
+        (name, PtBr.diagnostic(&diagnostic))
+    }));
+    let exported = [
+        novomodelo_sddp::WARNING_CODES,
+        novomodelo_stochastic::WARNING_CODES,
+        novomodelo_io::WARNING_CODES,
+    ]
+    .concat();
+    for (code, arg_names) in exported {
+        let args = library_warning_args(code, arg_names);
+        let text = PtBr
+            .library_warning(code, &args)
+            .expect("every exported code has a Portuguese text");
+        texts.push((code.to_owned(), text));
+    }
+    texts.extend(owned(&sddp_error_samples(), |e| PtBr.sddp_error(e)));
+    texts.extend(owned(&simulation_error_samples(), |e| {
+        PtBr.simulation_error(e)
+    }));
+    texts.extend(owned(&stochastic_error_samples(), |e| {
+        PtBr.stochastic_error(e)
+    }));
+    texts.extend(owned(&load_error_samples(), |e| PtBr.load_error(e)));
+    texts.extend(owned(&output_error_samples(), |e| PtBr.output_error(e)));
+    texts.extend(owned(&core_validation_error_samples(), |e| {
+        PtBr.core_validation_error(e)
+    }));
+    texts.extend(owned(&policy_load_error_samples(), |e| {
+        PtBr.policy_load_error(e)
+    }));
+
+    for kind in EntityKind::ALL {
+        assert!(
+            ENGLISH_TYPE_LABELS.contains(&kind.word()),
+            "{} is not swept as an English type label",
+            kind.word()
+        );
+    }
+    let mut failures = Vec::new();
+    for (name, text) in &texts {
+        for label in ENGLISH_TYPE_LABELS {
+            if english_type_label_at(text, label).is_some() {
+                failures.push(format!("{name}: {label} in {text}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} rendered texts carry an English type label:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -2823,7 +3468,7 @@ fn pt_br_boundary_details_differ_from_en() {
         );
         assert_eq!(pt.len(), en.len());
         assert!(pt[0].ends_with(&format!("{spelling})")), "{}", pt[0]);
-        assert!(pt[1].starts_with("  Hydro \"Furnas\" (id=4) "), "{}", pt[1]);
+        assert!(pt[1].starts_with("  UHE \"Furnas\" (id=4) "), "{}", pt[1]);
         assert_eq!(pt[2], "... e mais 2");
     }
 }
@@ -3260,15 +3905,15 @@ fn pt_br_core_validation_errors_keep_identifiers_verbatim() {
     let verbatim: [(&str, &[&str]); 6] = [
         (
             "InvalidReference",
-            &["Hydro \"LAJES\" (id=3)", "'bus_id'", "id 99", "Bus"],
+            &[r#"UHE "LAJES" (id=3)"#, "'bus_id'", "barramento com id 99"],
         ),
-        ("DuplicateId", &["Thermal", ": 5"]),
+        ("DuplicateId", &["UTE", ": 5"]),
         ("CascadeCycle", &["[1, 2, 3]"]),
         (
             "InvalidFillingConfig",
-            &["Hydro \"FURNAS\" (id=4)", "entry_stage_id is required"],
+            &["UHE \"FURNAS\" (id=4)", "entry_stage_id is required"],
         ),
-        ("MissingUnitGroups", &["Hydro \"ITAIPU\" (id=7)"]),
+        ("MissingUnitGroups", &["UHE \"ITAIPU\" (id=7)"]),
         (
             "UnsortedModelTable",
             &["inflow_models", "(id, stage_id)", "2"],
@@ -3888,7 +4533,7 @@ fn pt_br_anticipated_thermal_diagnostics_print_the_decided_wording() {
     let generation = sample("ThermalGenerationOnAnticipatedThermal");
     assert!(
         generation.contains(
-            r#"referencia Thermal "ANGRA 1" (id=7), uma usina termelétrica com despacho antecipado."#
+            r#"referencia a UTE "ANGRA 1" (id=7), uma usina termelétrica com despacho antecipado."#
         ),
         "{generation}"
     );
@@ -3944,13 +4589,14 @@ fn pt_br_structural_reference_diagnostics_print_the_decided_wording() {
     assert!(!removed.contains("por linhas direct_mw"), "{removed}");
     let undeclared = referential("UndeclaredEntity");
     assert!(
-        undeclared.contains("referencia, pelo campo 'source_bus_id', Bus 99, que não existe"),
+        undeclared
+            .contains("referencia, pelo campo 'source_bus_id', o barramento 99, que não existe"),
         "{undeclared}"
     );
     assert!(!undeclared.contains("inexistente"), "{undeclared}");
     let undeclared_term = referential("UndeclaredTermEntity");
     assert!(
-        undeclared_term.contains("referencia Hydro 99, que não existe"),
+        undeclared_term.contains("referencia a UHE 99, que não existe"),
         "{undeclared_term}"
     );
     assert!(

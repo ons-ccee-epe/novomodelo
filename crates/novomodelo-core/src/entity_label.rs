@@ -64,10 +64,22 @@ impl EntityLabel {
         }
     }
 
+    /// Kind of the cited entity.
+    #[must_use]
+    pub fn kind(&self) -> EntityKind {
+        self.kind
+    }
+
     /// Id of the cited entity.
     #[must_use]
     pub fn id(&self) -> EntityId {
         self.id
+    }
+
+    /// The label as `Display` writes it, with `word` in place of the kind word.
+    #[must_use]
+    pub fn display_with<'a>(&'a self, word: &'a str) -> impl fmt::Display + 'a {
+        WithKindWord { label: self, word }
     }
 
     /// Label of a hydro plant.
@@ -89,17 +101,28 @@ impl EntityLabel {
     }
 }
 
-impl fmt::Display for EntityLabel {
+struct WithKindWord<'a> {
+    label: &'a EntityLabel,
+    word: &'a str,
+}
+
+impl fmt::Display for WithKindWord<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.kind.word())?;
-        if let Some(name) = &self.name {
+        f.write_str(self.word)?;
+        if let Some(name) = &self.label.name {
             f.write_str(" \"")?;
             for c in name.chars() {
                 fmt::Write::write_char(f, if c == '"' { '\'' } else { c })?;
             }
             f.write_str("\"")?;
         }
-        write!(f, " (id={})", self.id)
+        write!(f, " (id={})", self.label.id)
+    }
+}
+
+impl fmt::Display for EntityLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.display_with(self.kind.word()), f)
     }
 }
 
@@ -227,6 +250,22 @@ mod tests {
         assert_eq!(
             EntityLabel::hydro("PCH \"A\"", EntityId(7)).to_string(),
             "Hydro \"PCH 'A'\" (id=7)"
+        );
+    }
+
+    #[test]
+    fn label_with_another_kind_word_keeps_the_name_and_its_escaping() {
+        assert_eq!(
+            EntityLabel::hydro("PCH \"A\"", EntityId(7))
+                .display_with("Word")
+                .to_string(),
+            "Word \"PCH 'A'\" (id=7)"
+        );
+        assert_eq!(
+            EntityLabel::new(EntityKind::Bus, None, EntityId(8))
+                .display_with("Word")
+                .to_string(),
+            "Word (id=8)"
         );
     }
 

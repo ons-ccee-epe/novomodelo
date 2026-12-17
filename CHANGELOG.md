@@ -47,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   more by default: `simulation/other_duals/` and the flow-bound dual columns
   of `exchanges`.
 
+### Fixed
+
+- Under the `external` scheme, `stochastic/inflow_seasonal_stats.parquet` and
+  `stochastic/load_seasonal_stats.parquet` repeated the input statistics, or
+  were empty or missing. They now hold the models the run used; export them
+  again before reusing them in an `in_sample` study.
+
 ## [0.23.2] - 2026-12-08
 
 ### Changed
