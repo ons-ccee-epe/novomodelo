@@ -3263,6 +3263,36 @@ fn pt_br_state_family_tokens_match_the_report() {
     assert!(REPLACED.iter().all(|old| !pt.contains(old)), "{pt}");
 }
 
+const COUNT_OF_ONE_ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "diagnostic-samples:Scenarios:scenarios.ExternalPrefixIncoherent",
+        "vs",
+        "compares two values, not a count",
+    ),
+    (
+        "entity-and-warning-samples:sddp-warnings:sddp.lp.inert_plant_floor_override",
+        "dos",
+        "partitive, already inflected",
+    ),
+    (
+        "run-payload-samples:validation-reason.ProductionModel:FphaFitting::InsufficientPoints",
+        "is",
+        "English text kept by VALIDATION_SAMPLES_KEPT_ENGLISH",
+    ),
+    (
+        "run-payload-samples:validation-reason.ProductionModel:DownstreamForebayUnreadable::InsufficientPoints",
+        "is",
+        "embeds the same kept-English fitting text",
+    ),
+    (
+        "run-payload-samples:insufficient-data-reason:Estimation::TooFewSeasonObservations",
+        "observação(ões)",
+        "hedged plural on a count of 1; stays as is pending a wording change",
+    ),
+];
+
+// RATIONALE: a flat table of independent count pairs; splitting it would only move literals.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn pt_br_payload_counts_inflect_their_nouns() {
     const REPLACED: [&str; 10] = [
@@ -3393,6 +3423,38 @@ fn pt_br_payload_counts_inflect_their_nouns() {
     for (text, wanted) in cases {
         assert!(text.contains(wanted), "`{wanted}` not in {text}");
         assert!(REPLACED.iter().all(|old| !text.contains(old)), "{text}");
+    }
+    let mut found = Vec::new();
+    let mut seen = [false; COUNT_OF_ONE_ALLOWED.len()];
+    for (area, blocks) in area_blocks() {
+        for (block, cases) in blocks {
+            for case in cases {
+                let label = format!("{area}:{block}:{}", case.name);
+                let tokens: Vec<&str> = case.pt.split_whitespace().collect();
+                for pair in tokens.windows(2).filter(|pair| pair[0] == "1") {
+                    let word = pair[1].trim_end_matches([',', ';', ':', '.']);
+                    let bare = word.trim_end_matches(')');
+                    let hedged = ["(s)", "(es)", "(ões)"].iter().any(|h| word.contains(h));
+                    let plural = !bare.is_empty()
+                        && bare.chars().all(char::is_alphabetic)
+                        && bare.ends_with('s');
+                    if !(hedged || plural) {
+                        continue;
+                    }
+                    let allowed = COUNT_OF_ONE_ALLOWED
+                        .iter()
+                        .position(|(l, w, _)| *l == label && *w == word);
+                    match allowed {
+                        Some(i) => seen[i] = true,
+                        None => found.push(format!("{label}: 1 {word}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    for ((label, word, _), seen) in COUNT_OF_ONE_ALLOWED.iter().zip(seen) {
+        assert!(seen, "{label}: allowlisted `1 {word}` no longer occurs");
     }
 }
 
