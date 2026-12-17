@@ -415,7 +415,10 @@ impl Study {
                 "training failed after {iterations} iterations: {error}; the partial policy is in {}",
                 policy_dir.display()
             );
-            return Err(RunError::Sddp { error, message });
+            return Err(RunError::Sddp {
+                error: Box::new(error),
+                message,
+            });
         }
 
         Ok((
@@ -613,7 +616,12 @@ impl Study {
             })
             .map(|report| {
                 let mut warnings = self.warnings.clone();
-                warnings.extend(report.into_iter().flat_map(|r| r.warnings));
+                warnings.extend(
+                    report
+                        .into_iter()
+                        .flat_map(|r| r.warnings)
+                        .map(|w| w.to_report_entry()),
+                );
                 warnings
             })
             .map_err(ValidateFailure::from);

@@ -1,0 +1,7 @@
+erro: subcomando 'valdate' não reconhecido
+
+  dica: existe um subcomando semelhante: 'validate'
+
+Uso: novomodelo [OPTIONS] <COMMAND>
+
+Para mais informações, tente '--help'.

@@ -9,3 +9,5 @@ pub(crate) mod conversion;
 pub mod energy_conversion;
 pub(crate) mod fpha_fitting;
 pub mod hydro_models;
+
+pub use fpha_fitting::{FphaCoefficient, FphaFittingError};

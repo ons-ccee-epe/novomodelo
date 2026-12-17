@@ -57,15 +57,19 @@ mpi = ["novomodelo-comm/mpi"]
 ## setup-rebuild two-constructor parity test, and the legacy-twin output comparison.
 slow-tests = []
 
+## Build the binary with Brazilian Portuguese terminal text.
+pt-br = []
+
 [dev-dependencies]
 arrow = { version = "60", default-features = false }
 assert_cmd = "2"
 novomodelo-core = { version = "0.23.2", path = "../novomodelo-core", features = ["test-support"] }
-novomodelo-io = { version = "0.23.2", path = "../novomodelo-io" }
+novomodelo-io = { version = "0.23.2", path = "../novomodelo-io", features = ["test-support"] }
 novomodelo-sddp = { version = "0.23.2", path = "../novomodelo-sddp", default-features = false, features = [
     "test-support",
 ] }
 novomodelo-solver = { version = "0.23.2", path = "../novomodelo-solver", default-features = false }
+novomodelo-stochastic = { version = "0.23.2", path = "../novomodelo-stochastic", features = ["test-support"] }
 parquet = { version = "60", default-features = false, features = ["arrow"] }
 predicates = "3"
 tempfile = "3"

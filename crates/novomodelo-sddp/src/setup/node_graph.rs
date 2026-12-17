@@ -17,6 +17,7 @@ use novomodelo_stochastic::{StochasticContext, select_transition_child};
 
 use crate::error::SddpError;
 use crate::simulation::SimulationWeighting;
+use crate::validation_reason::{NodeGraphReason, ValidationReason};
 use crate::workspace::CapturedBasis;
 
 /// A declared JSON node id — the value stored in [`NodeGraph::node_ids`], never
@@ -606,9 +607,9 @@ fn build_declared_node_graph(
         .zip(node_ids.iter().skip(1))
         .find_map(|(a, b)| (a == b).then_some(*a))
     {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "node graph: duplicate node id {dup} declared more than once"
-        )));
+        ))));
     }
     let id_to_position: HashMap<NodeId, NodePos> = node_ids
         .iter_indexed()
@@ -623,10 +624,10 @@ fn build_declared_node_graph(
     let mut out_edge_idx: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, tr) in graph.transitions.iter().enumerate() {
         let src_pos = *id_to_position.get(&NodeId(tr.source_id)).ok_or_else(|| {
-            SddpError::Validation(format!(
+            SddpError::from(ValidationReason::Internal(format!(
                 "node graph: transition source id {} names no declared node",
                 tr.source_id
-            ))
+            )))
         })?;
         out_edge_idx[src_pos.0].push(i);
     }
@@ -639,10 +640,10 @@ fn build_declared_node_graph(
         for &i in edges.iter() {
             let tr = &graph.transitions[i];
             let child_pos = *id_to_position.get(&NodeId(tr.target_id)).ok_or_else(|| {
-                SddpError::Validation(format!(
+                SddpError::from(ValidationReason::Internal(format!(
                     "node graph: transition target id {} names no declared node",
                     tr.target_id
-                ))
+                )))
             })?;
             list.push(NodeSuccessor {
                 child: child_pos,
@@ -682,18 +683,18 @@ fn build_declared_node_graph(
         let node = &graph.nodes[pos];
         let canonical_pos = id_to_position[&NodeId(node.id)];
         let stage = StageIdx(resolver.resolve(node.stage_id).ok_or_else(|| {
-            SddpError::Validation(format!(
+            SddpError::from(ValidationReason::Internal(format!(
                 "node graph: node {} stage id {} names no declared study stage",
                 node.id, node.stage_id
-            ))
+            )))
         })?);
         let openings = match node.scenario_id {
             Some(k) => {
                 let offset = usize::try_from(k).map_err(|_| {
-                    SddpError::Validation(format!(
+                    SddpError::from(ValidationReason::Internal(format!(
                         "node graph: node {} scenario_id {k} is negative",
                         node.id
-                    ))
+                    )))
                 })?;
                 NodeOpenings::new(OpeningSource::External, offset, 1)
             }
@@ -886,11 +887,9 @@ fn build_has_predecessor(graph: &NodeGraph) -> TypedVec<NodePos, bool> {
 /// Returns [`SddpError::Validation`] when the path-product-sum exceeds `u64`.
 pub(crate) fn enumerated_scenario_count(graph: &NodeGraph) -> Result<u64, SddpError> {
     fn overflow_err() -> SddpError {
-        SddpError::Validation(
-            "enumerated scenario count exceeds u64: the policy graph's root→leaf \
-             path-product-sum (Π |Ω| per path, summed over paths) overflows"
-                .to_string(),
-        )
+        SddpError::from(ValidationReason::NodeGraph(
+            NodeGraphReason::EnumeratedScenarioCountOverflow,
+        ))
     }
 
     let n = graph.nodes.len();
@@ -904,7 +903,13 @@ pub(crate) fn enumerated_scenario_count(graph: &NodeGraph) -> Result<u64, SddpEr
 
     let mut subtree: TypedVec<NodePos, u64> = vec![0_u64; n].into();
     for &pos in &order {
-        let len = u64::try_from(graph.nodes[pos].openings.len).map_err(|_| overflow_err())?;
+        let len = u64::try_from(graph.nodes[pos].openings.len).map_err(|_| {
+            SddpError::from(ValidationReason::Internal(
+                "enumerated scenario count exceeds u64: the policy graph's root→leaf \
+                 path-product-sum (Π |Ω| per path, summed over paths) overflows"
+                    .to_string(),
+            ))
+        })?;
         let children = if graph.successors[pos].is_empty() {
             1_u64
         } else {
@@ -1040,11 +1045,11 @@ pub(crate) fn enumerated_node_visit_counts(
     graph: &NodeGraph,
 ) -> Result<TypedVec<NodePos, u64>, SddpError> {
     fn overflow_err() -> SddpError {
-        SddpError::Validation(
+        SddpError::from(ValidationReason::Internal(
             "enumerated visit bound exceeds u64: the policy graph's root→node \
              path-product-sum overflows"
                 .to_string(),
-        )
+        ))
     }
 
     let n = graph.nodes.len();
@@ -1093,11 +1098,11 @@ impl NodeGraph {
             pool_sum[node.pool_id] = pool_sum[node.pool_id]
                 .checked_add(prefix_count[i])
                 .ok_or_else(|| {
-                    SddpError::Validation(
+                    SddpError::from(ValidationReason::Internal(
                         "enumerated visit bound exceeds u64: the policy graph's root→node \
                          path-product-sum overflows"
                             .to_string(),
-                    )
+                    ))
                 })?;
         }
         Ok(pool_sum)
@@ -2052,7 +2057,7 @@ mod tests {
         match err {
             SddpError::Validation(msg) => {
                 assert!(
-                    msg.contains("duplicate node id 1"),
+                    msg.to_string().contains("duplicate node id 1"),
                     "the rejection must name the duplicate id: {msg}"
                 );
             }

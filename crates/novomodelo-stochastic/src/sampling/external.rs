@@ -20,9 +20,9 @@ use novomodelo_core::{
     temporal::{Stage, StageLagTransition},
 };
 
-use crate::StochasticError;
 use crate::par::precompute::PrecomputedPar;
 use crate::seeds::DerivedSeed;
+use crate::{ExternalLibraryReason, InsufficientDataReason, StochasticError};
 
 use super::eta_inversion::run_eta_inversion;
 
@@ -692,24 +692,25 @@ pub fn validate_external_library(
 
     for &id in entity_ids {
         if !row_entity_ids.contains(&id) {
-            return Err(StochasticError::InsufficientData {
-                context: format!(
-                    "V3.2: external {class} library missing data for {class} {id}; \
-                     entity has zero rows in the external file",
-                    id = id.0,
-                ),
-            });
+            return Err(InsufficientDataReason::ExternalLibrary(
+                ExternalLibraryReason::EntityWithoutRows {
+                    class: class.to_owned(),
+                    entity_id: id.0,
+                },
+            )
+            .into());
         }
     }
 
     for (stage_idx, &count) in rows_per_stage.iter().enumerate().take(n_stages) {
         if count == 0 {
-            return Err(StochasticError::InsufficientData {
-                context: format!(
-                    "V3.3: external {class} library has no rows for stage {stage_idx}; \
-                     every study stage must have at least one row",
-                ),
-            });
+            return Err(InsufficientDataReason::ExternalLibrary(
+                ExternalLibraryReason::StageWithoutRows {
+                    class: class.to_owned(),
+                    stage_index: stage_idx,
+                },
+            )
+            .into());
         }
     }
 
@@ -719,13 +720,15 @@ pub fn validate_external_library(
     if n_entities > 0 && n_stages > 0 {
         for (stage_idx, &count) in rows_per_stage.iter().enumerate().take(n_stages) {
             if count % n_entities != 0 {
-                return Err(StochasticError::InsufficientData {
-                    context: format!(
-                        "V3.4: external {class} library has {count} rows for stage \
-                         {stage_idx} which is not exactly divisible by {n_entities} \
-                         entities; each stage must have a whole number of scenarios",
-                    ),
-                });
+                return Err(InsufficientDataReason::ExternalLibrary(
+                    ExternalLibraryReason::StageRowsNotMultipleOfEntities {
+                        class: class.to_owned(),
+                        row_count: count,
+                        stage_index: stage_idx,
+                        entity_count: n_entities,
+                    },
+                )
+                .into());
             }
         }
     }
@@ -733,13 +736,12 @@ pub fn validate_external_library(
     let entity_id_set: HashSet<EntityId> = entity_ids.iter().copied().collect();
     for &id in row_entity_ids {
         if !entity_id_set.contains(&id) {
-            return Err(StochasticError::InsufficientData {
-                context: format!(
-                    "V3.5: external {class} library contains unknown entity ID {id}; \
-                     the ID does not exist in the canonical {class} entity list",
-                    id = id.0,
-                ),
-            });
+            return Err(InsufficientDataReason::Internal(format!(
+                "V3.5: external {class} library contains unknown entity ID {id}; \
+                 the ID does not exist in the canonical {class} entity list",
+                id = id.0,
+            ))
+            .into());
         }
     }
 
@@ -758,27 +760,33 @@ pub fn validate_external_library(
             let eta = library.eta_slice(stage, scenario);
             for (entity_idx, &value) in eta.iter().enumerate() {
                 if !value.is_finite() {
-                    return Err(StochasticError::InsufficientData {
-                        context: format!(
-                            "V3.7: external {class} library contains non-finite eta at \
-                             stage {stage}, scenario {scenario}, entity {entity_idx} \
-                             (value = {value})",
-                        ),
-                    });
+                    return Err(InsufficientDataReason::ExternalLibrary(
+                        ExternalLibraryReason::NonFiniteEta {
+                            class: class.to_owned(),
+                            stage_index: stage,
+                            scenario,
+                            entity_index: entity_idx,
+                            value,
+                        },
+                    )
+                    .into());
                 }
             }
         }
     }
 
-    if library.n_scenarios() < forward_passes as usize {
+    let n_scenarios = library.n_scenarios();
+    if n_scenarios < forward_passes as usize {
         tracing::warn!(
-            n_scenarios = library.n_scenarios(),
-            forward_passes = forward_passes,
+            code = "stochastic.sampling.external_library_fewer_scenarios_than_forward_passes",
+            arg.entity_class = %class,
+            arg.n_scenarios = n_scenarios,
+            arg.forward_passes = forward_passes,
+            n_scenarios,
+            forward_passes,
             entity_class = class,
             "external {class} library has fewer scenarios ({n_scenarios}) than forward \
              passes ({forward_passes}); scenarios will be reused across forward passes",
-            n_scenarios = library.n_scenarios(),
-            forward_passes = forward_passes,
         );
     }
 
@@ -1814,7 +1822,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::validate_external_library;
-    use crate::StochasticError;
+    use crate::{ExternalLibraryReason, InsufficientDataReason, StochasticError};
 
     fn make_valid_library(
         n_stages: usize,
@@ -1888,16 +1896,13 @@ mod tests {
             10,
         );
         match result {
-            Err(StochasticError::InsufficientData { context }) => {
-                assert!(
-                    context.contains("V3.2"),
-                    "expected message to contain 'V3.2', got: {context}",
-                );
-                assert!(
-                    context.contains('7'),
-                    "expected message to contain entity ID '7', got: {context}",
-                );
-            }
+            Err(StochasticError::InsufficientData {
+                context:
+                    InsufficientDataReason::ExternalLibrary(ExternalLibraryReason::EntityWithoutRows {
+                        entity_id: 7,
+                        ..
+                    }),
+            }) => {}
             other => panic!("expected Err(InsufficientData), got: {other:?}"),
         }
     }
@@ -1948,12 +1953,12 @@ mod tests {
             20,
         );
         match result {
-            Err(StochasticError::InsufficientData { context }) => {
-                assert!(
-                    context.contains("V3.7"),
-                    "expected message to contain 'V3.7', got: {context}",
-                );
-            }
+            Err(StochasticError::InsufficientData {
+                context:
+                    InsufficientDataReason::ExternalLibrary(ExternalLibraryReason::NonFiniteEta {
+                        ..
+                    }),
+            }) => {}
             other => panic!("expected Err(InsufficientData), got: {other:?}"),
         }
     }
@@ -2194,12 +2199,12 @@ mod tests {
             1,
         );
         match result {
-            Err(StochasticError::InsufficientData { context }) => {
-                assert!(
-                    context.contains("V3.4"),
-                    "expected error to contain 'V3.4', got: {context}",
-                );
-            }
+            Err(StochasticError::InsufficientData {
+                context:
+                    InsufficientDataReason::ExternalLibrary(
+                        ExternalLibraryReason::StageRowsNotMultipleOfEntities { .. },
+                    ),
+            }) => {}
             other => panic!("expected Err(InsufficientData) with V3.4, got: {other:?}"),
         }
     }

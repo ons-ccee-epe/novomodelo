@@ -1,0 +1,10 @@
+ ╺━━━━━━━━━╻●
+ ╺━━━━━━━━━╻●⚡  NOVOMODELO v<VERSION>
+ ╺━━━━━━━━━╻●   Sistemas elétricos de potência em Rust
+
+Execução
+  Solver:       <SOLVER>
+  Backend:      local
+  Host:         <ERASED>
+  Threads:      1 thread rayon
+Carregando o caso: <CASE>

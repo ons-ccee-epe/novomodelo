@@ -2057,6 +2057,7 @@ fn broadcast_basis_cache_truncated_cut_slots_returns_validation() {
 
     match result {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(
                 msg.contains("cut_row_slots"),
                 "error message must mention 'cut_row_slots', got: {msg}"
@@ -2562,7 +2563,7 @@ fn a_gather_that_cannot_decode_a_peer_segment_issues_every_collective() {
         .expect_err("rank 0 cannot decode the peer's node-0 segment");
 
     assert!(
-        matches!(&err, SddpError::Validation(msg) if msg.contains("unsupported wire version")),
+        matches!(&err, SddpError::Validation(msg) if msg.to_string().contains("unsupported wire version")),
         "{err:?}"
     );
     assert!(
@@ -2587,7 +2588,7 @@ fn a_payload_length_that_does_not_fit_an_i32_count_fails_naming_its_rank() {
 
     assert!(
         matches!(&err, SddpError::Validation(msg)
-            if msg.contains("rank 1") && msg.contains("node 4")),
+            if msg.to_string().contains("rank 1") && msg.to_string().contains("node 4")),
         "{err:?}"
     );
 }
@@ -2684,7 +2685,7 @@ fn an_oversized_payload_fails_every_rank_after_the_same_broadcast() {
     let err = broadcast_len(&peer, 0, "broadcast_basis_cache")
         .expect_err("the peer reads the refusal rank 0 broadcast");
     assert!(
-        matches!(&err, SddpError::Validation(msg) if msg.contains("does not fit an i32 count")),
+        matches!(&err, SddpError::Validation(msg) if msg.to_string().contains("does not fit an i32 count")),
         "{err:?}"
     );
     assert_eq!(peer.broadcasts(), 1);

@@ -7,11 +7,14 @@ use std::path::Path;
 
 use novomodelo_core::{
     AnticipatedCommitmentHistory, EntityId, HydroPastDefluence, HydroStorage, InitialConditions,
-    PostStudyStage, PostStudyStages, PostStudyThermalBound, RecentObservation, WaterBucketStages,
+    PostStudyStage, PostStudyStages, PostStudyThermalBound, RecentObservation, Thermal,
+    WaterBucketStages, thermal_label,
 };
 
 use crate::LoadError;
 use crate::boundary::file::{BoundaryConditionsFile, ThermalBoundary};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::boundary::BoundaryReason;
 use crate::stages::{PostStudyCalendarStage, PostStudyCalendars};
 
 /// Builds [`InitialConditions`] and, when a post-study calendar or bound is
@@ -21,14 +24,15 @@ use crate::stages::{PostStudyCalendarStage, PostStudyCalendars};
 /// # Errors
 ///
 /// [`LoadError::SchemaError`] when a `post_study_bounds` row names a `stage_id`
-/// absent from the thermal calendar.
+/// absent from the thermal calendar; `thermals` names the plant it cites.
 pub(crate) fn assemble_boundary(
     file: BoundaryConditionsFile,
     calendars: &PostStudyCalendars,
     filling_hydros: &HashSet<i32>,
+    thermals: &[Thermal],
     path: &Path,
 ) -> Result<(InitialConditions, Option<PostStudyStages>), LoadError> {
-    let post_study = assemble_post_study(&file.thermals, calendars, path)?;
+    let post_study = assemble_post_study(&file.thermals, calendars, thermals, path)?;
     Ok((
         assemble_initial_conditions(file, filling_hydros),
         post_study,
@@ -108,11 +112,12 @@ fn assemble_initial_conditions(
 }
 
 fn assemble_post_study(
-    thermals: &[ThermalBoundary],
+    boundaries: &[ThermalBoundary],
     calendars: &PostStudyCalendars,
+    thermals: &[Thermal],
     path: &Path,
 ) -> Result<Option<PostStudyStages>, LoadError> {
-    let has_bounds = thermals
+    let has_bounds = boundaries
         .iter()
         .any(|thermal| !thermal.post_study_bounds.is_empty());
     if calendars.thermal.is_none() && calendars.water.is_none() && !has_bounds {
@@ -127,19 +132,19 @@ fn assemble_post_study(
         .collect();
 
     let mut thermal_bounds = Vec::new();
-    for (k, thermal) in thermals.iter().enumerate() {
+    for (k, thermal) in boundaries.iter().enumerate() {
         for (i, bound) in thermal.post_study_bounds.iter().enumerate() {
             let Some(&post_study_stage_index) = stage_index.get(&bound.stage_id) else {
                 let declared: Vec<i32> = thermal_calendar.iter().map(|stage| stage.id).collect();
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("thermals[{k}].post_study_bounds[{i}].stage_id"),
-                    message: format!(
-                        "stage_id {} of thermal_id {} is not a post_study_thermal_stages id \
-                         in stages.json (declared: {declared:?})",
-                        bound.stage_id, thermal.thermal_id
-                    ),
-                });
+                    reason: SchemaReason::Boundary(BoundaryReason::UnknownPostStudyStage {
+                        stage_id: bound.stage_id,
+                        declared,
+                    }),
+                }
+                .citing(thermal_label(thermals, EntityId(thermal.thermal_id))));
             };
             thermal_bounds.push(PostStudyThermalBound {
                 thermal_id: EntityId(thermal.thermal_id),
@@ -195,7 +200,7 @@ mod tests {
         BoundaryConditionsFile, HydroBoundary, PostStudyBound, ThermalBoundary, Window,
     };
     use crate::stages::{PostStudyCalendarStage, PostStudyCalendars};
-    use crate::test_support::date;
+    use crate::test_support::{date, make_thermal};
 
     fn assemble(
         file: BoundaryConditionsFile,
@@ -203,10 +208,13 @@ mod tests {
         filling: &[i32],
     ) -> Result<(InitialConditions, Option<PostStudyStages>), LoadError> {
         let filling_hydros: HashSet<i32> = filling.iter().copied().collect();
+        let mut plant = make_thermal(86, 0.0, 350.0);
+        plant.name = "ST.CRUZ NOVA".to_string();
         assemble_boundary(
             file,
             calendars,
             &filling_hydros,
+            &[plant],
             Path::new("boundary_conditions.json"),
         )
     }
@@ -421,12 +429,15 @@ mod tests {
 
         let err = assemble(file(vec![], vec![thermal(86, &[99])]), &calendars, &[]).unwrap_err();
 
-        let LoadError::SchemaError { field, message, .. } = err else {
+        let LoadError::SchemaError { field, .. } = &err else {
             panic!("expected SchemaError, got {err:?}");
         };
         assert_eq!(field, "thermals[0].post_study_bounds[0].stage_id");
-        assert!(message.contains("99"), "{message}");
-        assert!(message.contains("[121, 122]"), "{message}");
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "Thermal \"ST.CRUZ NOVA\" (id=86): stage_id 99 is not a post_study_thermal_stages id \
+             in stages.json (declared: [121, 122])"
+        );
     }
 
     #[test]

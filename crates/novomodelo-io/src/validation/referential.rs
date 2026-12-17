@@ -8,23 +8,327 @@
 //! The primary entry point is `validate_referential_integrity`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 
-use novomodelo_core::{EntityId, GenericConstraint, ScalarExpr};
+use novomodelo_core::{
+    EntityId, EntityLabel, GenericConstraint, ScalarExpr, bus_label, hydro_label,
+};
 
 use super::{
-    ValidationContext, rules,
+    DataReadKind, EntityLocator, ValidationContext,
+    rules::{self, ValidationRule},
     schema::{BoundaryFormat, ParsedData},
 };
 use crate::constraints::scenario::{DataAtom, ScenarioLayer};
+
+// ── ReferentialDiagnostic ─────────────────────────────────────────────────────
+
+/// A finding of the referential layer; the variants carry the values its message is built
+/// from, and the `Display` text is the English rendering. A `location` is the locator of the
+/// referring row, entity, term or data read; its English text is recorded as the finding's
+/// entity.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReferentialDiagnostic {
+    /// A field references an entity id that no registry declares.
+    UndeclaredEntity {
+        /// Locator of the referring row or entity.
+        location: EntityLocator,
+        /// Entity type the field references.
+        target_entity: &'static str,
+        /// The id that does not resolve.
+        id: i32,
+        /// Name of the referring field.
+        field: &'static str,
+    },
+    /// A correlation entity has an entity type that is not inflow, load or ncs.
+    UnknownCorrelationEntityType {
+        /// The entity type as written in the case.
+        entity_type: String,
+    },
+    /// A unit-group bounds row references a unit group its hydro does not declare.
+    UndeclaredUnitGroup {
+        /// Zero-based row index.
+        row: usize,
+        /// The unit group id that does not resolve.
+        unit_group_id: i32,
+        /// The hydro the row names.
+        hydro: EntityLabel,
+    },
+    /// A generic-constraint bounds row has neither endpoint.
+    GenericBoundsWithoutEndpoint {
+        /// Zero-based row index.
+        row: usize,
+        /// Constraint id the row names.
+        constraint_id: i32,
+    },
+    /// A generic-constraint bounds row has its upper bound below its lower bound.
+    GenericBoundsInverted {
+        /// Zero-based row index.
+        row: usize,
+        /// Constraint id the row names.
+        constraint_id: i32,
+        /// Upper endpoint.
+        bound_upper: f64,
+        /// Lower endpoint.
+        bound_lower: f64,
+    },
+    /// A generic constraint declares a bound reference but has no bounds rows.
+    GenericBoundReferenceWithoutRows {
+        /// Constraint id.
+        constraint_id: i32,
+    },
+    /// An ncs bounds row names a stage that is not a study stage.
+    NcsBoundsInvalidStage {
+        /// Zero-based row index.
+        row: usize,
+        /// The stage id that is not a study stage.
+        stage_id: i32,
+    },
+    /// A non-controllable factor entry names a stage that is not a study stage.
+    NcsFactorInvalidStage {
+        /// Zero-based entry index.
+        row: usize,
+        /// The stage id that is not a study stage.
+        stage_id: i32,
+    },
+    /// A generic-constraint term or data read references an entity the case does not declare.
+    UndeclaredTermEntity {
+        /// Locator of the referring term or data read.
+        location: EntityLocator,
+        /// Entity type the term references.
+        entity: &'static str,
+        /// The id that does not resolve.
+        id: i32,
+    },
+    /// A hydro term selects a bus on which the hydro has no unit group.
+    BusWithoutUnitGroup {
+        /// Constraint id.
+        constraint_id: i32,
+        /// Zero-based term index.
+        term_index: usize,
+        /// The selected bus.
+        bus: EntityLabel,
+        /// The hydro the term names.
+        hydro: EntityLabel,
+    },
+    /// A generic-constraint term references an undeclared contract, which is a stub.
+    UndeclaredStubContract {
+        /// Constraint id.
+        constraint_id: i32,
+        /// Zero-based term index.
+        term_index: usize,
+        /// The contract id that does not resolve.
+        contract_id: i32,
+    },
+}
+
+impl ReferentialDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::UndeclaredEntity { .. } => &rules::REFERENTIAL_UNDECLARED_ENTITY,
+            Self::UnknownCorrelationEntityType { .. } => {
+                &rules::REFERENTIAL_UNKNOWN_CORRELATION_ENTITY_TYPE
+            }
+            Self::UndeclaredUnitGroup { .. } => &rules::REFERENTIAL_UNDECLARED_UNIT_GROUP,
+            Self::GenericBoundsWithoutEndpoint { .. } => {
+                &rules::REFERENTIAL_GENERIC_BOUNDS_WITHOUT_ENDPOINT
+            }
+            Self::GenericBoundsInverted { .. } => &rules::REFERENTIAL_GENERIC_BOUNDS_INVERTED,
+            Self::GenericBoundReferenceWithoutRows { .. } => {
+                &rules::REFERENTIAL_GENERIC_BOUND_REFERENCE_WITHOUT_ROWS
+            }
+            Self::NcsBoundsInvalidStage { .. } => &rules::REFERENTIAL_NCS_BOUNDS_STAGE,
+            Self::NcsFactorInvalidStage { .. } => &rules::REFERENTIAL_NCS_FACTOR_STAGE,
+            Self::UndeclaredTermEntity { .. } => &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
+            Self::BusWithoutUnitGroup { .. } => {
+                &rules::REFERENTIAL_GENERIC_TERM_BUS_WITHOUT_UNIT_GROUP
+            }
+            Self::UndeclaredStubContract { .. } => &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "UndeclaredEntity",
+                Self::UndeclaredEntity {
+                    location: EntityLocator::Entity {
+                        entity_type: "Line",
+                        id: 5,
+                    },
+                    target_entity: "Bus",
+                    id: 99,
+                    field: "source_bus_id",
+                },
+            ),
+            (
+                "UnknownCorrelationEntityType",
+                Self::UnknownCorrelationEntityType {
+                    entity_type: "wind".to_owned(),
+                },
+            ),
+            (
+                "UndeclaredUnitGroup",
+                Self::UndeclaredUnitGroup {
+                    row: 2,
+                    unit_group_id: 7,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
+                },
+            ),
+            (
+                "GenericBoundsWithoutEndpoint",
+                Self::GenericBoundsWithoutEndpoint {
+                    row: 1,
+                    constraint_id: 4,
+                },
+            ),
+            (
+                "GenericBoundsInverted",
+                Self::GenericBoundsInverted {
+                    row: 1,
+                    constraint_id: 4,
+                    bound_upper: 10.5,
+                    bound_lower: 20.0,
+                },
+            ),
+            (
+                "GenericBoundReferenceWithoutRows",
+                Self::GenericBoundReferenceWithoutRows { constraint_id: 4 },
+            ),
+            (
+                "NcsBoundsInvalidStage",
+                Self::NcsBoundsInvalidStage {
+                    row: 3,
+                    stage_id: 99,
+                },
+            ),
+            (
+                "NcsFactorInvalidStage",
+                Self::NcsFactorInvalidStage {
+                    row: 3,
+                    stage_id: 99,
+                },
+            ),
+            (
+                "UndeclaredTermEntity",
+                Self::UndeclaredTermEntity {
+                    location: EntityLocator::ConstraintTerm {
+                        constraint_id: 7,
+                        term_index: 2,
+                    },
+                    entity: "Hydro",
+                    id: 99,
+                },
+            ),
+            (
+                "BusWithoutUnitGroup",
+                Self::BusWithoutUnitGroup {
+                    constraint_id: 7,
+                    term_index: 3,
+                    bus: EntityLabel::bus("SUDESTE", EntityId(5)),
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(14)),
+                },
+            ),
+            (
+                "UndeclaredStubContract",
+                Self::UndeclaredStubContract {
+                    constraint_id: 7,
+                    term_index: 1,
+                    contract_id: 5,
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for ReferentialDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UndeclaredEntity {
+                location,
+                target_entity,
+                id,
+                field,
+            } => write!(
+                f,
+                "{location} references non-existent {target_entity} {id} via field '{field}'"
+            ),
+            Self::UnknownCorrelationEntityType { entity_type } => write!(
+                f,
+                "unknown entity_type '{entity_type}'; valid types are: inflow, load, ncs"
+            ),
+            Self::UndeclaredUnitGroup {
+                row,
+                unit_group_id,
+                hydro,
+            } => write!(
+                f,
+                "HydroUnitGroupBoundsRow[{row}] references non-existent unit group {unit_group_id} of {hydro} via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally"
+            ),
+            Self::GenericBoundsWithoutEndpoint { row, constraint_id } => write!(
+                f,
+                "GenericConstraintBoundsRow[{row}] on constraint {constraint_id} has neither bound_lower nor bound_upper: at least one endpoint is required"
+            ),
+            Self::GenericBoundsInverted {
+                row,
+                constraint_id,
+                bound_upper,
+                bound_lower,
+            } => write!(
+                f,
+                "GenericConstraintBoundsRow[{row}] on constraint {constraint_id} has bound_upper={bound_upper} less than bound_lower={bound_lower}: an inverted interval is not allowed"
+            ),
+            Self::GenericBoundReferenceWithoutRows { constraint_id } => write!(
+                f,
+                "GenericConstraint {constraint_id} declares a bound reference but has no activation rows in generic_constraint_bounds.parquet: the reference would apply to nothing"
+            ),
+            Self::NcsBoundsInvalidStage { row, stage_id } => write!(
+                f,
+                "NcsBoundsRow[{row}] has invalid stage_id {stage_id} (not a valid study stage)"
+            ),
+            Self::NcsFactorInvalidStage { row, stage_id } => write!(
+                f,
+                "NcsFactorEntry[{row}] has invalid stage_id {stage_id} (not a valid study stage)"
+            ),
+            Self::UndeclaredTermEntity {
+                location,
+                entity,
+                id,
+            } => write!(f, "{location} references non-existent {entity} {id}"),
+            Self::BusWithoutUnitGroup {
+                constraint_id,
+                term_index,
+                bus,
+                hydro,
+            } => write!(
+                f,
+                "GenericConstraint {constraint_id} term[{term_index}] references {bus}, on which {hydro} has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system"
+            ),
+            Self::UndeclaredStubContract {
+                constraint_id,
+                term_index,
+                contract_id,
+            } => write!(
+                f,
+                "GenericConstraint {constraint_id} term[{term_index}] references Contract {contract_id} which is a stub entity with no LP effect"
+            ),
+        }
+    }
+}
 
 // ── validate_referential_integrity ───────────────────────────────────────────
 
 /// Performs Layer 3 referential integrity validation on the parsed data.
 ///
 /// Checks that every referenced entity ID exists in its target registry. Most
-/// dangling-reference findings share one message shape, owned by
-/// [`emit_dangling_ref`] / [`emit_dangling_ref_at`] — see either for the
-/// exact wording.
+/// dangling-reference findings share one message shape, recorded by
+/// [`emit_dangling_ref`] / [`emit_dangling_ref_at`] as
+/// [`ReferentialDiagnostic::UndeclaredEntity`] — see it for the exact wording.
 ///
 /// Infallible — all errors are collected in `ctx`; optional data collections
 /// (empty `Vec` or `None`) are silently skipped.
@@ -94,14 +398,13 @@ struct LookupSets {
 
 // ── Dangling-reference descriptor and emit helper ────────────────────────────
 //
-// The single owner of the "<location> references non-existent <target entity>
-// <id> via field '<field>'" message shape (see the module doc). A row-type
-// descriptor names the source file, the referenced entity type, and the
-// field; `emit_dangling_ref` (indexed rows) and `emit_dangling_ref_at` (a
-// caller-supplied location, e.g. an already-built `entity_str`) are the only
-// two call sites that format the message. A block whose location or message
-// does not fit this shape (a nested per-plant lookup, an extra clause, a
-// runtime-dispatched field) stays open-coded.
+// The single owner of the `ReferentialDiagnostic::UndeclaredEntity` findings
+// (see the module doc). A row-type descriptor names the source file, the
+// referenced entity type, and the field; `emit_dangling_ref` (indexed rows)
+// and `emit_dangling_ref_at` (a caller-supplied `EntityLocator`) are the only
+// two call sites that record it. A block whose
+// location or message does not fit this shape (a nested per-plant lookup, an
+// extra clause, a runtime-dispatched field) stays open-coded.
 
 /// One dangling-reference row-type: the source file, the referenced entity
 /// type, and the field name that failed to resolve.
@@ -112,33 +415,38 @@ struct DanglingRefDescriptor {
 }
 
 /// Emits one `InvalidReference` finding for an indexed row: location
-/// `"<row_label>[<row_index>]"`.
+/// `EntityLocator::Row { row_type: row_label, index: row_index }`.
 fn emit_dangling_ref(
     descriptor: &DanglingRefDescriptor,
-    row_label: &str,
+    row_label: &'static str,
     row_index: usize,
     id: i32,
     ctx: &mut ValidationContext,
 ) {
-    emit_dangling_ref_at(descriptor, &format!("{row_label}[{row_index}]"), id, ctx);
+    let location = EntityLocator::Row {
+        row_type: row_label,
+        index: row_index,
+    };
+    emit_dangling_ref_at(descriptor, &location, id, ctx);
 }
 
 /// Emits one `InvalidReference` finding at a caller-supplied `location`
-/// (an indexed row label, or an entity-named location such as `"Line 5"`).
+/// (an indexed row, or an entity-named locator such as `Line 5`).
 fn emit_dangling_ref_at(
     descriptor: &DanglingRefDescriptor,
-    location: &str,
+    location: &EntityLocator,
     id: i32,
     ctx: &mut ValidationContext,
 ) {
-    ctx.emit(
-        &rules::REFERENTIAL_UNDECLARED_ENTITY,
+    ctx.record_at(
         descriptor.file,
-        Some(location),
-        format!(
-            "{location} references non-existent {} {id} via field '{}'",
-            descriptor.target_entity, descriptor.field
-        ),
+        location.clone(),
+        ReferentialDiagnostic::UndeclaredEntity {
+            location: location.clone(),
+            target_entity: descriptor.target_entity,
+            id,
+            field: descriptor.field,
+        },
     );
 }
 
@@ -364,14 +672,17 @@ const CONTRACT_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
 /// Line -> bus references (`source_bus_id`, `target_bus_id`).
 fn check_line_references(data: &ParsedData, ctx: &mut ValidationContext, bus_ids: &HashSet<i32>) {
     for line in &data.lines {
-        let entity_str = format!("Line {}", line.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "Line",
+            id: line.id.0,
+        };
 
         if !bus_ids.contains(&line.source_bus_id.0) {
-            emit_dangling_ref_at(&LINE_SOURCE_BUS, &entity_str, line.source_bus_id.0, ctx);
+            emit_dangling_ref_at(&LINE_SOURCE_BUS, &location, line.source_bus_id.0, ctx);
         }
 
         if !bus_ids.contains(&line.target_bus_id.0) {
-            emit_dangling_ref_at(&LINE_TARGET_BUS, &entity_str, line.target_bus_id.0, ctx);
+            emit_dangling_ref_at(&LINE_TARGET_BUS, &location, line.target_bus_id.0, ctx);
         }
     }
 }
@@ -384,12 +695,12 @@ fn check_hydro_references(
     hydro_ids: &HashSet<i32>,
 ) {
     for hydro in &data.hydros {
-        let entity_str = format!("Hydro {}", hydro.id.0);
+        let location = EntityLocator::from(hydro.label());
 
         if let Some(downstream_id) = hydro.downstream_id
             && !hydro_ids.contains(&downstream_id.0)
         {
-            emit_dangling_ref_at(&HYDRO_DOWNSTREAM_HYDRO, &entity_str, downstream_id.0, ctx);
+            emit_dangling_ref_at(&HYDRO_DOWNSTREAM_HYDRO, &location, downstream_id.0, ctx);
         }
 
         if let Some(ref diversion) = hydro.diversion
@@ -397,7 +708,7 @@ fn check_hydro_references(
         {
             emit_dangling_ref_at(
                 &HYDRO_DIVERSION_DOWNSTREAM_HYDRO,
-                &entity_str,
+                &location,
                 diversion.downstream_id.0,
                 ctx,
             );
@@ -407,7 +718,7 @@ fn check_hydro_references(
             if !hydro_ids.contains(&influence.hydro_id.0) {
                 emit_dangling_ref_at(
                     &HYDRO_TAILRACE_OUTFLOW_INFLUENCE,
-                    &entity_str,
+                    &location,
                     influence.hydro_id.0,
                     ctx,
                 );
@@ -418,7 +729,7 @@ fn check_hydro_references(
             if !hydro_ids.contains(&influence.hydro_id.0) {
                 emit_dangling_ref_at(
                     &HYDRO_TAILRACE_INCREMENTAL_INFLOW_INFLUENCE,
-                    &entity_str,
+                    &location,
                     influence.hydro_id.0,
                     ctx,
                 );
@@ -427,8 +738,11 @@ fn check_hydro_references(
 
         for group in &hydro.unit_groups {
             if !bus_ids.contains(&group.bus_id.0) {
-                let group_str = format!("{entity_str} unit group {}", group.id.0);
-                emit_dangling_ref_at(&HYDRO_UNIT_GROUP_BUS, &group_str, group.bus_id.0, ctx);
+                let group_location = EntityLocator::UnitGroup {
+                    hydro: hydro.label(),
+                    unit_group_id: group.id.0,
+                };
+                emit_dangling_ref_at(&HYDRO_UNIT_GROUP_BUS, &group_location, group.bus_id.0, ctx);
             }
         }
     }
@@ -441,10 +755,10 @@ fn check_thermal_references(
     bus_ids: &HashSet<i32>,
 ) {
     for thermal in &data.thermals {
-        let entity_str = format!("Thermal {}", thermal.id.0);
+        let location = EntityLocator::from(thermal.label());
 
         if !bus_ids.contains(&thermal.bus_id.0) {
-            emit_dangling_ref_at(&THERMAL_BUS, &entity_str, thermal.bus_id.0, ctx);
+            emit_dangling_ref_at(&THERMAL_BUS, &location, thermal.bus_id.0, ctx);
         }
     }
 }
@@ -457,10 +771,13 @@ fn check_ncs_references(
     ncs_ids: &HashSet<i32>,
 ) {
     for ncs in &data.non_controllable_sources {
-        let entity_str = format!("NonControllableSource {}", ncs.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "NonControllableSource",
+            id: ncs.id.0,
+        };
 
         if !bus_ids.contains(&ncs.bus_id.0) {
-            emit_dangling_ref_at(&NCS_BUS, &entity_str, ncs.bus_id.0, ctx);
+            emit_dangling_ref_at(&NCS_BUS, &location, ncs.bus_id.0, ctx);
         }
     }
 
@@ -479,16 +796,19 @@ fn check_pumping_references(
     hydro_ids: &HashSet<i32>,
 ) {
     for station in &data.pumping_stations {
-        let entity_str = format!("PumpingStation {}", station.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "PumpingStation",
+            id: station.id.0,
+        };
 
         if !bus_ids.contains(&station.bus_id.0) {
-            emit_dangling_ref_at(&PUMPING_BUS, &entity_str, station.bus_id.0, ctx);
+            emit_dangling_ref_at(&PUMPING_BUS, &location, station.bus_id.0, ctx);
         }
 
         if !hydro_ids.contains(&station.source_hydro_id.0) {
             emit_dangling_ref_at(
                 &PUMPING_SOURCE_HYDRO,
-                &entity_str,
+                &location,
                 station.source_hydro_id.0,
                 ctx,
             );
@@ -497,7 +817,7 @@ fn check_pumping_references(
         if !hydro_ids.contains(&station.destination_hydro_id.0) {
             emit_dangling_ref_at(
                 &PUMPING_DESTINATION_HYDRO,
-                &entity_str,
+                &location,
                 station.destination_hydro_id.0,
                 ctx,
             );
@@ -512,10 +832,13 @@ fn check_contract_references(
     bus_ids: &HashSet<i32>,
 ) {
     for contract in &data.energy_contracts {
-        let entity_str = format!("EnergyContract {}", contract.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "EnergyContract",
+            id: contract.id.0,
+        };
 
         if !bus_ids.contains(&contract.bus_id.0) {
-            emit_dangling_ref_at(&CONTRACT_BUS, &entity_str, contract.bus_id.0, ctx);
+            emit_dangling_ref_at(&CONTRACT_BUS, &location, contract.bus_id.0, ctx);
         }
     }
 }
@@ -648,26 +971,30 @@ fn check_scenario_references(
                             "NonControllableSource",
                         ),
                         other => {
-                            ctx.emit(
-                                &rules::REFERENTIAL_UNKNOWN_CORRELATION_ENTITY_TYPE,
+                            ctx.record_at(
                                 "scenarios/correlation.json",
-                                Some(format!("CorrelationEntity({other}, {})", entity.id.0)),
-                                format!(
-                                    "unknown entity_type '{other}'; valid types are: inflow, load, ncs"
-                                ),
+                                EntityLocator::CorrelationEntity {
+                                    entity_type: other.to_owned(),
+                                    id: entity.id.0,
+                                },
+                                ReferentialDiagnostic::UnknownCorrelationEntityType {
+                                    entity_type: other.to_owned(),
+                                },
                             );
                             continue;
                         }
                     };
                     if !valid {
-                        let entity_str =
-                            format!("CorrelationEntity({type_label}, {})", entity.id.0);
+                        let location = EntityLocator::CorrelationEntity {
+                            entity_type: type_label.to_owned(),
+                            id: entity.id.0,
+                        };
                         let descriptor = DanglingRefDescriptor {
                             file: "scenarios/correlation.json",
                             target_entity: registry_label,
                             field: "id",
                         };
-                        emit_dangling_ref_at(&descriptor, &entity_str, entity.id.0, ctx);
+                        emit_dangling_ref_at(&descriptor, &location, entity.id.0, ctx);
                     }
                 }
             }
@@ -753,14 +1080,17 @@ fn check_bounds_references(data: &ParsedData, ctx: &mut ValidationContext, ids: 
             .get(&row.hydro_id.0)
             .is_some_and(|groups| groups.contains(&row.hydro_unit_group_id.0))
         {
-            ctx.emit(
-                &rules::REFERENTIAL_UNDECLARED_UNIT_GROUP,
+            ctx.record_at(
                 "constraints/hydro_unit_group_bounds.parquet",
-                Some(format!("HydroUnitGroupBoundsRow[{i}]")),
-                format!(
-                    "HydroUnitGroupBoundsRow[{i}] references non-existent unit group {} of Hydro {} via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally",
-                    row.hydro_unit_group_id.0, row.hydro_id.0
-                ),
+                EntityLocator::Row {
+                    row_type: "HydroUnitGroupBoundsRow",
+                    index: i,
+                },
+                ReferentialDiagnostic::UndeclaredUnitGroup {
+                    row: i,
+                    unit_group_id: row.hydro_unit_group_id.0,
+                    hydro: hydro_label(&data.hydros, row.hydro_id),
+                },
             );
         }
     }
@@ -837,7 +1167,11 @@ fn check_boundary_plant_references(
     for id in undeclared_hydros {
         emit_dangling_ref_at(
             &BOUNDARY_PLANT_HYDRO,
-            &format!("hydros[hydro_id={id}]"),
+            &EntityLocator::BoundaryPlant {
+                collection: "hydros",
+                key: "hydro_id",
+                id,
+            },
             id,
             ctx,
         );
@@ -859,7 +1193,11 @@ fn check_boundary_plant_references(
     for id in undeclared_thermals {
         emit_dangling_ref_at(
             &BOUNDARY_PLANT_THERMAL,
-            &format!("thermals[thermal_id={id}]"),
+            &EntityLocator::BoundaryPlant {
+                collection: "thermals",
+                key: "thermal_id",
+                id,
+            },
             id,
             ctx,
         );
@@ -998,36 +1336,36 @@ fn check_generic_constraint_expression_references(
 ) {
     let file = "constraints/generic_constraints.json";
     for constraint in &data.generic_constraints {
-        let gc_label = format!("GenericConstraint {}", constraint.id.0);
         for (term_idx, term) in constraint.expression.terms.iter().enumerate() {
             let Some(fault) = validate_variable_ref_entity(&term.variable, ids) else {
                 continue;
             };
-            let label = format!("{gc_label} term[{term_idx}]");
+            let location = EntityLocator::ConstraintTerm {
+                constraint_id: constraint.id.0,
+                term_index: term_idx,
+            };
             match fault {
-                TermFault::Undeclared(entity, id) => emit_undeclared_term_entity(
-                    ctx,
-                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
+                TermFault::Undeclared(entity, id) => {
+                    emit_undeclared_term_entity(ctx, file, location, entity, id);
+                }
+                TermFault::BusWithoutUnitGroup { hydro_id, bus_id } => ctx.record_at(
                     file,
-                    &label,
-                    entity,
-                    id,
+                    location,
+                    ReferentialDiagnostic::BusWithoutUnitGroup {
+                        constraint_id: constraint.id.0,
+                        term_index: term_idx,
+                        bus: bus_label(&data.buses, EntityId(bus_id)),
+                        hydro: hydro_label(&data.hydros, EntityId(hydro_id)),
+                    },
                 ),
-                TermFault::BusWithoutUnitGroup { hydro_id, bus_id } => ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_BUS_WITHOUT_UNIT_GROUP,
+                TermFault::UndeclaredContract(contract_id) => ctx.record_at(
                     file,
-                    Some(&label),
-                    format!(
-                        "{label} references bus {bus_id}, on which Hydro {hydro_id} has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system"
-                    ),
-                ),
-                TermFault::UndeclaredContract(contract_id) => ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
-                    file,
-                    Some(&label),
-                    format!(
-                        "{label} references Contract {contract_id} which is a stub entity with no LP effect"
-                    ),
+                    location,
+                    ReferentialDiagnostic::UndeclaredStubContract {
+                        constraint_id: constraint.id.0,
+                        term_index: term_idx,
+                        contract_id,
+                    },
                 ),
             }
         }
@@ -1050,42 +1388,47 @@ fn check_generic_scenario_references(
         .iter()
         .map(|&(param, DataAtom::BusLoadValue { bus_id, .. })| (param, bus_id.0))
         .filter(|(_, id)| !ids.bus.contains(id))
-        .map(|(param, id)| (param, ("Bus", id, "data term bus_load_value")));
+        .map(|(param, id)| (param, ("Bus", id, DataReadKind::BusLoadValue)));
     let capacity_reads = scenario
         .availability_atoms
         .iter()
         .map(|&(param, atom)| (param, atom.hydro_id.0))
         .filter(|(_, id)| !ids.hydro.contains(id))
-        .map(|(param, id)| (param, ("Hydro", id, "hydro_availability")));
-    let undeclared: BTreeMap<EntityId, (&str, i32, &str)> =
+        .map(|(param, id)| (param, ("Hydro", id, DataReadKind::HydroAvailability)));
+    let undeclared: BTreeMap<EntityId, (&str, i32, DataReadKind)> =
         bus_reads.chain(capacity_reads).collect();
-    let mut unread: BTreeSet<(&str, i32, &str)> = undeclared.values().copied().collect();
-    let mut emit = |label: String, entity: &str, id: i32| {
+    let mut unread: BTreeSet<(&str, i32, DataReadKind)> = undeclared.values().copied().collect();
+    let mut emit = |location: EntityLocator, entity: &'static str, id: i32| {
         emit_undeclared_term_entity(
             ctx,
-            &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
             "constraints/generic_constraints.json",
-            &label,
+            location,
             entity,
             id,
         );
     };
     for constraint in &data.generic_constraints {
-        let reads: BTreeSet<(&str, i32, &str)> = generic_reads(constraint, scenario)
+        let reads: BTreeSet<(&str, i32, DataReadKind)> = generic_reads(constraint, scenario)
             .iter()
             .filter_map(|param| undeclared.get(param).copied())
             .collect();
-        for (entity, id, term) in reads {
-            unread.remove(&(entity, id, term));
-            emit(
-                format!("GenericConstraint {} {term}({id})", constraint.id.0),
-                entity,
+        for (entity, id, kind) in reads {
+            unread.remove(&(entity, id, kind));
+            let location = EntityLocator::DataRead {
+                constraint_id: Some(constraint.id.0),
+                kind,
                 id,
-            );
+            };
+            emit(location, entity, id);
         }
     }
-    for (entity, id, term) in unread {
-        emit(format!("{term}({id})"), entity, id);
+    for (entity, id, kind) in unread {
+        let location = EntityLocator::DataRead {
+            constraint_id: None,
+            kind,
+            id,
+        };
+        emit(location, entity, id);
     }
 }
 
@@ -1161,14 +1504,16 @@ fn check_generic_constraint_bounds_validity(data: &ParsedData, ctx: &mut Validat
             && lower_affine.is_none()
             && upper_affine.is_none()
         {
-            ctx.emit(
-                &rules::REFERENTIAL_GENERIC_BOUNDS_WITHOUT_ENDPOINT,
+            ctx.record_at(
                 "constraints/generic_constraint_bounds.parquet",
-                Some(format!("GenericConstraintBoundsRow[{i}]")),
-                format!(
-                    "GenericConstraintBoundsRow[{i}] on constraint {} has neither bound_lower nor bound_upper: at least one endpoint is required",
-                    row.constraint_id
-                ),
+                EntityLocator::Row {
+                    row_type: "GenericConstraintBoundsRow",
+                    index: i,
+                },
+                ReferentialDiagnostic::GenericBoundsWithoutEndpoint {
+                    row: i,
+                    constraint_id: row.constraint_id,
+                },
             );
         }
 
@@ -1183,14 +1528,18 @@ fn check_generic_constraint_bounds_validity(data: &ParsedData, ctx: &mut Validat
         if let (Some(bound_lower), Some(bound_upper)) = (static_lower, static_upper)
             && bound_upper < bound_lower
         {
-            ctx.emit(
-                &rules::REFERENTIAL_GENERIC_BOUNDS_INVERTED,
+            ctx.record_at(
                 "constraints/generic_constraint_bounds.parquet",
-                Some(format!("GenericConstraintBoundsRow[{i}]")),
-                format!(
-                    "GenericConstraintBoundsRow[{i}] on constraint {} has bound_upper={bound_upper} less than bound_lower={bound_lower}: an inverted interval is not allowed",
-                    row.constraint_id
-                ),
+                EntityLocator::Row {
+                    row_type: "GenericConstraintBoundsRow",
+                    index: i,
+                },
+                ReferentialDiagnostic::GenericBoundsInverted {
+                    row: i,
+                    constraint_id: row.constraint_id,
+                    bound_upper,
+                    bound_lower,
+                },
             );
         }
     }
@@ -1207,14 +1556,15 @@ fn check_generic_constraint_bounds_validity(data: &ParsedData, ctx: &mut Validat
         if (gc.bound_lower.is_some() || gc.bound_upper.is_some())
             && !constraints_with_rows.contains(&gc.id.0)
         {
-            ctx.emit(
-                &rules::REFERENTIAL_GENERIC_BOUND_REFERENCE_WITHOUT_ROWS,
+            ctx.record_at(
                 "constraints/generic_constraints.json",
-                Some(format!("GenericConstraint {}", gc.id.0)),
-                format!(
-                    "GenericConstraint {} declares a bound reference but has no activation rows in generic_constraint_bounds.parquet: the reference would apply to nothing",
-                    gc.id.0
-                ),
+                EntityLocator::Entity {
+                    entity_type: "GenericConstraint",
+                    id: gc.id.0,
+                },
+                ReferentialDiagnostic::GenericBoundReferenceWithoutRows {
+                    constraint_id: gc.id.0,
+                },
             );
         }
     }
@@ -1237,14 +1587,16 @@ fn check_ncs_bounds_and_factors(
             emit_dangling_ref(&NCS_BOUNDS_ROW_NCS, "NcsBoundsRow", i, row.ncs_id.0, ctx);
         }
         if !study_stage_ids.contains(&row.stage_id) {
-            ctx.emit(
-                &rules::REFERENTIAL_NCS_BOUNDS_STAGE,
+            ctx.record_at(
                 "constraints/ncs_bounds.parquet",
-                Some(format!("NcsBoundsRow[{i}]")),
-                format!(
-                    "NcsBoundsRow[{i}] has invalid stage_id {} (not a valid study stage)",
-                    row.stage_id
-                ),
+                EntityLocator::Row {
+                    row_type: "NcsBoundsRow",
+                    index: i,
+                },
+                ReferentialDiagnostic::NcsBoundsInvalidStage {
+                    row: i,
+                    stage_id: row.stage_id,
+                },
             );
         }
     }
@@ -1260,14 +1612,16 @@ fn check_ncs_bounds_and_factors(
             );
         }
         if !study_stage_ids.contains(&entry.stage_id) {
-            ctx.emit(
-                &rules::REFERENTIAL_NCS_FACTOR_STAGE,
+            ctx.record_at(
                 "scenarios/non_controllable_factors.json",
-                Some(format!("NcsFactorEntry[{i}]")),
-                format!(
-                    "NcsFactorEntry[{i}] has invalid stage_id {} (not a valid study stage)",
-                    entry.stage_id
-                ),
+                EntityLocator::Row {
+                    row_type: "NcsFactorEntry",
+                    index: i,
+                },
+                ReferentialDiagnostic::NcsFactorInvalidStage {
+                    row: i,
+                    stage_id: entry.stage_id,
+                },
             );
         }
     }
@@ -1275,17 +1629,19 @@ fn check_ncs_bounds_and_factors(
 
 fn emit_undeclared_term_entity(
     ctx: &mut ValidationContext,
-    rule: &rules::ValidationRule,
     file: &'static str,
-    label: &str,
-    entity: &str,
+    location: EntityLocator,
+    entity: &'static str,
     id: i32,
 ) {
-    ctx.emit(
-        rule,
+    ctx.record_at(
         file,
-        Some(label),
-        format!("{label} references non-existent {entity} {id}"),
+        location.clone(),
+        ReferentialDiagnostic::UndeclaredTermEntity {
+            location,
+            entity,
+            id,
+        },
     );
 }
 
@@ -1487,14 +1843,14 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv_ref.len(),
             1,
             "expected exactly 1 InvalidReference error"
         );
-        let msg = &inv_ref[0].message;
+        let msg = &inv_ref[0].message();
         assert!(
             msg.contains("Line 5"),
             "message should contain 'Line 5', got: {msg}"
@@ -1514,6 +1870,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(3, None);
+        hydro.name = "FURNAS".to_string();
         hydro.downstream_id = Some(EntityId::from(100)); // hydro 100 does not exist
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
@@ -1525,16 +1882,16 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert!(
             !inv_ref.is_empty(),
             "expected at least 1 InvalidReference error"
         );
-        let msg = &inv_ref[0].message;
+        let msg = &inv_ref[0].message();
         assert!(
-            msg.contains("Hydro 3"),
-            "message should contain 'Hydro 3', got: {msg}"
+            msg.contains(r#"Hydro "FURNAS" (id=3)"#),
+            "message should name hydro 3, got: {msg}"
         );
         assert!(
             msg.contains("downstream_id"),
@@ -1551,6 +1908,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(3, None);
+        hydro.name = "FURNAS".to_string();
         hydro.tailrace_flow = TailraceFlow {
             outflow_influences: vec![TailraceFlowInfluence {
                 hydro_id: EntityId::from(100),
@@ -1568,17 +1926,17 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv_ref.len(), 2, "got: {inv_ref:?}");
-        let outflow = &inv_ref[0].message;
+        let outflow = &inv_ref[0].message();
         assert!(
-            outflow.contains("Hydro 3")
+            outflow.contains(r#"Hydro "FURNAS" (id=3)"#)
                 && outflow.contains("100")
                 && outflow.contains("tailrace_flow.outflow_influences.hydro_id"),
             "got: {outflow}"
         );
-        let incremental = &inv_ref[1].message;
+        let incremental = &inv_ref[1].message();
         assert!(
             incremental.contains("200")
                 && incremental.contains("tailrace_flow.incremental_inflow_influences.hydro_id"),
@@ -1615,7 +1973,9 @@ mod tests {
         validate_referential_integrity(&data, &mut ctx);
         let errors = ctx.errors();
         assert!(
-            errors.iter().all(|e| e.kind != ErrorKind::InvalidReference),
+            errors
+                .iter()
+                .all(|e| e.kind() != ErrorKind::InvalidReference),
             "got: {errors:?}"
         );
     }
@@ -1663,6 +2023,10 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "T20" (id=20) references non-existent Bus 777 via field 'bus_id'"#,
+        );
         assert!(
             ctx.has_errors(),
             "expected errors for multiple invalid refs"
@@ -1670,14 +2034,14 @@ mod tests {
         let errors = ctx.errors();
         let inv_ref: Vec<_> = errors
             .iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv_ref.len(),
             3,
             "expected exactly 3 InvalidReference errors, got {}: {:?}",
             inv_ref.len(),
-            inv_ref.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv_ref.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -1718,6 +2082,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(10, None);
+        hydro.name = "FURNAS".to_string();
         hydro.unit_groups = vec![make_unit_group(0, 999, 0.0, 100.0, 0.0, 100.0)]; // group bus also 999
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
@@ -1725,12 +2090,16 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("Hydro 10 unit group 0"));
-        assert!(!inv[0].message.contains("Hydro 10 references"));
-        assert!(inv[0].message.contains("Bus 999"));
+        assert!(
+            inv[0]
+                .message()
+                .contains("Hydro \"FURNAS\" (id=10) unit group 0")
+        );
+        assert!(!inv[0].message().contains("(id=10) references"));
+        assert!(inv[0].message().contains("Bus 999"));
     }
 
     /// Hydro with `downstream_id = None` must not produce any error.
@@ -1774,6 +2143,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(10, None);
+        hydro.name = "FURNAS".to_string();
         hydro.diversion = Some(DiversionChannel {
             downstream_id: EntityId::from(999), // does not exist
             max_flow_m3s: Some(100.0),
@@ -1781,15 +2151,19 @@ mod tests {
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=10) references non-existent Hydro 999 via field 'diversion.downstream_id'"#,
+        );
         assert!(ctx.has_errors());
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("diversion.downstream_id"));
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("diversion.downstream_id"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// Given a two-hydro study with buses `{0, 1}` declared, where hydro 1's
@@ -1808,12 +2182,14 @@ mod tests {
         data.buses.push(bus0);
 
         let mut hydro1 = make_hydro(1, None);
+        hydro1.name = "FURNAS".to_string();
         // bus 0 exists, distinct from hydro1's own bus 1
         let mut group_a = make_unit_group(4, 0, 0.0, 100.0, 0.0, 100.0);
         group_a.name = "Group A".to_string();
         hydro1.unit_groups = vec![group_a];
 
         let mut hydro2 = make_hydro(2, None);
+        hydro2.name = "ITAIPU".to_string();
         // bus 42 does not exist
         let mut group_b = make_unit_group(7, 42, 0.0, 100.0, 0.0, 100.0);
         group_b.name = "Group B".to_string();
@@ -1826,25 +2202,27 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("Hydro 2 unit group 7"),
+            inv[0]
+                .message()
+                .contains("Hydro \"ITAIPU\" (id=2) unit group 7"),
             "message should name Hydro 2 unit group 7, got: {}",
-            inv[0].message
+            inv[0].message()
         );
-        assert!(inv[0].message.contains("Bus 42"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message().contains("Bus 42"));
+        assert!(inv[0].message().contains("bus_id"));
         assert!(
-            !inv.iter().any(|e| e.message.contains("Hydro 1")),
+            !inv.iter().any(|e| e.message().contains("FURNAS")),
             "hydro 1's valid-bus group must produce no finding, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -1876,11 +2254,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("source_hydro_id"));
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("source_hydro_id"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// PumpingStation referencing a non-existent bus produces 1 error.
@@ -1898,11 +2276,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("bus_id"));
-        assert!(inv[0].message.contains("777"));
+        assert!(inv[0].message().contains("bus_id"));
+        assert!(inv[0].message().contains("777"));
     }
 
     /// PumpingStation referencing a non-existent destination hydro produces 1 error.
@@ -1920,11 +2298,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("destination_hydro_id"));
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("destination_hydro_id"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// `InflowSeasonalStatsRow` referencing non-existent hydro produces 1 error.
@@ -1946,11 +2324,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("hydro_id"));
+        assert!(inv[0].message().contains("999"));
+        assert!(inv[0].message().contains("hydro_id"));
     }
 
     /// `LoadSeasonalStatsRow` referencing non-existent bus produces 1 error.
@@ -1972,11 +2350,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("777"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message().contains("777"));
+        assert!(inv[0].message().contains("bus_id"));
     }
 
     /// `CorrelationEntity` with a dangling inflow reference and one with an
@@ -2018,17 +2396,17 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
             2,
             "expected errors for invalid hydro and unknown entity_type"
         );
-        assert!(inv.iter().any(|e| e.message.contains("999")));
+        assert!(inv.iter().any(|e| e.message().contains("999")));
         assert!(
             inv.iter()
-                .any(|e| e.message.contains("unknown entity_type"))
+                .any(|e| e.message().contains("unknown entity_type"))
         );
     }
 
@@ -2089,11 +2467,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("thermal_id"));
+        assert!(inv[0].message().contains("999"));
+        assert!(inv[0].message().contains("thermal_id"));
     }
 
     /// `HydroBoundsRow` referencing a non-existent hydro produces 1 error.
@@ -2114,11 +2492,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("555"));
-        assert!(inv[0].message.contains("hydro_id"));
+        assert!(inv[0].message().contains("555"));
+        assert!(inv[0].message().contains("hydro_id"));
     }
 
     /// A `hydro_unit_group_bounds` row naming unit group 4 on Hydro 7 (which
@@ -2131,6 +2509,7 @@ mod tests {
         let mut data = parse_case(&dir);
 
         let mut hydro7 = make_hydro(7, None);
+        hydro7.name = "FURNAS".to_string();
         hydro7.unit_groups = vec![
             make_unit_group(0, 1, 0.0, 100.0, 0.0, 100.0),
             make_unit_group(3, 1, 0.0, 100.0, 0.0, 100.0),
@@ -2152,20 +2531,24 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"HydroUnitGroupBoundsRow[0] references non-existent unit group 4 of Hydro "FURNAS" (id=7) via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally"#,
+        );
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(inv[0].file == std::path::Path::new("constraints/hydro_unit_group_bounds.parquet"));
-        assert!(inv[0].message.contains("unit group 4"));
-        assert!(inv[0].message.contains("Hydro 7"));
+        assert!(inv[0].message().contains("unit group 4"));
+        assert!(inv[0].message().contains(r#"Hydro "FURNAS" (id=7)"#));
     }
 
     /// A `hydro_unit_group_bounds` row with `hydro_id = 99` (no such plant)
@@ -2201,17 +2584,17 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidReference (hydro_id only), got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
-        assert!(inv[0].message.contains("Hydro 99"));
-        assert!(inv[0].message.contains("hydro_id"));
-        assert!(!inv[0].message.contains("hydro_unit_group_id"));
+        assert!(inv[0].message().contains("Hydro 99"));
+        assert!(inv[0].message().contains("hydro_id"));
+        assert!(!inv[0].message().contains("hydro_unit_group_id"));
     }
 
     /// Every `hydro_unit_group_bounds` row names a declared `(plant, group)`
@@ -2264,7 +2647,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file == std::path::Path::new("constraints/hydro_unit_group_bounds.parquet")
             })
@@ -2272,7 +2655,7 @@ mod tests {
         assert!(
             inv.is_empty(),
             "expected no hydro_unit_group_bounds errors, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -2296,11 +2679,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("333"));
-        assert!(inv[0].message.contains("line_id"));
+        assert!(inv[0].message().contains("333"));
+        assert!(inv[0].message().contains("line_id"));
     }
 
     /// `GenericConstraintBoundsRow` referencing a non-existent constraint produces 1 error.
@@ -2323,11 +2706,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("888"));
-        assert!(inv[0].message.contains("constraint_id"));
+        assert!(inv[0].message().contains("888"));
+        assert!(inv[0].message().contains("constraint_id"));
     }
 
     /// A bounds row with neither endpoint present emits exactly one finding
@@ -2353,14 +2736,14 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidValue, got: {inv:?}"
         );
-        assert!(inv[0].message.contains("constraint 1"));
+        assert!(inv[0].message().contains("constraint 1"));
     }
 
     fn symbolic_constraint(
@@ -2466,15 +2849,15 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "the folded upper (60 + -30 = 30) is below the lower (50); expected exactly 1 InvalidValue, got: {inv:?}"
         );
-        assert!(inv[0].message.contains("constraint 5"));
-        assert!(inv[0].message.contains("bound_upper"));
+        assert!(inv[0].message().contains("constraint 5"));
+        assert!(inv[0].message().contains("bound_upper"));
     }
 
     /// A `@param`-bearing remainder that COULD invert its endpoint is not
@@ -2581,14 +2964,14 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
-        assert!(inv[0].message.contains("GenericConstraint 5"));
+        assert!(inv[0].message().contains("GenericConstraint 5"));
     }
 
     /// A bounds row with `bound_upper < bound_lower` (an inverted interval)
@@ -2613,15 +2996,15 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidValue, got: {inv:?}"
         );
-        assert!(inv[0].message.contains("constraint 1"));
-        assert!(inv[0].message.contains("bound_upper"));
+        assert!(inv[0].message().contains("constraint 1"));
+        assert!(inv[0].message().contains("bound_upper"));
     }
 
     /// A bounds row with `bound_upper == bound_lower` (a degenerate equal band)
@@ -2646,7 +3029,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -2675,7 +3058,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -2704,7 +3087,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -2734,7 +3117,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert!(
             inv.is_empty(),
@@ -2760,11 +3143,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("777"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message().contains("777"));
+        assert!(inv[0].message().contains("bus_id"));
     }
 
     /// `NcsPenaltyOverrideRow` referencing a non-existent NCS source produces 1 error.
@@ -2785,11 +3168,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("444"));
-        assert!(inv[0].message.contains("source_id"));
+        assert!(inv[0].message().contains("444"));
+        assert!(inv[0].message().contains("source_id"));
     }
 
     /// `NcsPenaltyOverrideRow` with a valid NCS source produces no error.
@@ -2831,11 +3214,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message().contains("999"));
+        assert!(inv[0].message().contains("bus_id"));
         assert!(
             inv[0]
                 .entity
@@ -2867,11 +3250,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("stage_id"));
+        assert!(inv[0].message().contains("999"));
+        assert!(inv[0].message().contains("stage_id"));
         assert!(
             inv[0]
                 .entity
@@ -2942,11 +3325,11 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file.to_str().unwrap_or("").contains("ncs_bounds"))
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// Valid `NcsFactorEntry` with an existing NCS ID and valid stage produces no errors.
@@ -2992,7 +3375,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file
                     .to_str()
@@ -3001,7 +3384,7 @@ mod tests {
             })
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// `NcsFactorEntry` with an invalid `stage_id` produces `InvalidReference`.
@@ -3025,7 +3408,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| {
                 e.file
                     .to_str()
@@ -3034,7 +3417,7 @@ mod tests {
             })
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("999"));
     }
 
     // ── AnticipatedDecision referential validation ─────────────────────
@@ -3076,7 +3459,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3084,14 +3467,14 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("99"),
+            inv[0].message().contains("99"),
             "error message must name Thermal 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            inv[0].message.contains("Thermal"),
+            inv[0].message().contains("Thermal"),
             "error message must include 'Thermal', got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3130,7 +3513,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3138,9 +3521,9 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("non-existent Hydro 99"),
+            inv[0].message().contains("non-existent Hydro 99"),
             "error message must name non-existent Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3181,7 +3564,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3189,9 +3572,9 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("non-existent Hydro 99"),
+            inv[0].message().contains("non-existent Hydro 99"),
             "error message must name non-existent Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3244,7 +3627,7 @@ mod tests {
             let inv: Vec<_> = ctx
                 .errors()
                 .into_iter()
-                .filter(|e| e.kind == ErrorKind::InvalidReference)
+                .filter(|e| e.kind() == ErrorKind::InvalidReference)
                 .collect();
             assert_eq!(
                 inv.len(),
@@ -3252,9 +3635,9 @@ mod tests {
                 "{label}: expected exactly 1 InvalidReference, got: {inv:?}"
             );
             assert!(
-                inv[0].message.contains(expected),
+                inv[0].message().contains(expected),
                 "{label}: error message must contain {expected:?}, got: {}",
-                inv[0].message
+                inv[0].message()
             );
         }
     }
@@ -3296,7 +3679,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3304,9 +3687,9 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("non-existent Hydro 99"),
+            inv[0].message().contains("non-existent Hydro 99"),
             "error message must name non-existent Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3347,7 +3730,7 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(
             inv.len(),
@@ -3355,9 +3738,9 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("non-existent Hydro 99"),
+            inv[0].message().contains("non-existent Hydro 99"),
             "error message must name non-existent Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3402,6 +3785,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = make_split_plant_bus_selector_fixture(&dir);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let gc = GenericConstraint {
             id: EntityId::from(1),
@@ -3429,29 +3813,29 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("bus 9"),
+            inv[0].message().contains("Bus \"BUS_9\" (id=9)"),
             "message must name bus 9, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            inv[0].message.contains("Hydro 7"),
+            inv[0].message().contains("Hydro \"FURNAS\" (id=7)"),
             "message must name Hydro 7, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            inv[0].message.contains("GenericConstraint 1 term[0]"),
+            inv[0].message().contains("GenericConstraint 1 term[0]"),
             "message must name the constraint's term label, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3512,13 +3896,13 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert!(
             inv.is_empty(),
             "expected no InvalidReference against generic_constraints.json, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -3559,24 +3943,24 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("Hydro 99"),
+            inv[0].message().contains("Hydro 99"),
             "message must name Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            !inv[0].message.contains("bus"),
+            !inv[0].message().contains("bus"),
             "message must not carry a bus finding, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3590,6 +3974,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = make_split_plant_bus_selector_fixture(&dir);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let gc = GenericConstraint {
             id: EntityId::from(1),
@@ -3617,24 +4002,24 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .filter(|e| e.file == std::path::Path::new("constraints/generic_constraints.json"))
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("bus 777"),
+            inv[0].message().contains("Bus (id=777)"),
             "message must name bus 777, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            inv[0].message.contains("Hydro 7"),
+            inv[0].message().contains("Hydro \"FURNAS\" (id=7)"),
             "message must name Hydro 7, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3692,7 +4077,7 @@ mod tests {
                 entry.file,
                 std::path::Path::new("constraints/generic_constraints.json"),
                 "wrong file label on: {}",
-                entry.message
+                entry.message()
             );
         }
     }
@@ -3707,7 +4092,7 @@ mod tests {
     fn boundary_invalid_refs(ctx: &ValidationContext) -> Vec<crate::validation::ValidationEntry> {
         ctx.errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .filter(|e| e.kind() == ErrorKind::InvalidReference)
             .cloned()
             .collect()
     }
@@ -3728,7 +4113,7 @@ mod tests {
             std::path::Path::new("boundary_conditions.json")
         );
         assert_eq!(inv[0].entity.as_deref(), Some("hydros[hydro_id=999]"));
-        assert!(inv[0].message.contains("hydro_id"));
+        assert!(inv[0].message().contains("hydro_id"));
     }
 
     #[test]
@@ -3836,13 +4221,13 @@ mod tests {
         ctx.errors()
             .into_iter()
             .map(|entry| {
-                assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
+                assert_eq!(entry.kind(), ErrorKind::InvalidReference, "{entry:?}");
                 assert_eq!(
                     entry.file,
                     std::path::Path::new("constraints/generic_constraints.json"),
                     "{entry:?}"
                 );
-                (entry.entity.clone(), entry.message.clone())
+                (entry.entity.clone(), entry.message().clone())
             })
             .collect()
     }
@@ -4181,20 +4566,19 @@ mod tests {
             ..ScenarioLayer::default()
         };
 
+        let mut data = plant_14_case(vec![constraint_7, constraint_8], layer);
+        data.hydros[0].name = "FURNAS".to_string();
         let mut ctx = ValidationContext::new();
-        validate_referential_integrity(
-            &plant_14_case(vec![constraint_7, constraint_8], layer),
-            &mut ctx,
-        );
+        validate_referential_integrity(&data, &mut ctx);
 
         let file = std::path::Path::new("constraints/generic_constraints.json");
-        let errors: Vec<&str> = ctx
+        let errors: Vec<String> = ctx
             .errors()
             .into_iter()
             .map(|entry| {
-                assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
+                assert_eq!(entry.kind(), ErrorKind::InvalidReference, "{entry:?}");
                 assert_eq!(entry.file, file, "{entry:?}");
-                entry.message.as_str()
+                entry.message()
             })
             .collect();
         let c7 = "GenericConstraint 7 term";
@@ -4204,7 +4588,7 @@ mod tests {
                 format!("{c7}[0] references non-existent Hydro 99"),
                 format!("{c7}[2] references non-existent Hydro 99"),
                 format!(
-                    "{c7}[3] references bus 5, on which Hydro 14 has no unit group, via field \
+                    "{c7}[3] references Bus (id=5), on which Hydro \"FURNAS\" (id=14) has no unit group, via field \
                      'bus_id'; a bus selector names one side of a split plant, not any bus in the \
                      system"
                 ),
@@ -4219,12 +4603,12 @@ mod tests {
                     .to_string(),
             ]
         );
-        let warnings: Vec<&str> = ctx
+        let warnings: Vec<String> = ctx
             .warnings()
             .into_iter()
             .map(|entry| {
                 assert_eq!(entry.file, file, "{entry:?}");
-                entry.message.as_str()
+                entry.message()
             })
             .collect();
         assert_eq!(
@@ -4233,5 +4617,242 @@ mod tests {
                 "{c7}[1] references Contract 5 which is a stub entity with no LP effect"
             )]
         );
+    }
+
+    #[test]
+    fn locator_matches_the_recorded_entity() {
+        use crate::constraints::scenario::ConstraintScenario;
+        use novomodelo_core::VariableRef;
+
+        let constraint = generic_constraint(
+            7,
+            vec![
+                VariableRef::HydroGeneration {
+                    hydro_id: EntityId(14),
+                    block_id: None,
+                    bus_id: Some(EntityId(5)),
+                },
+                VariableRef::ContractImport {
+                    contract_id: EntityId(5),
+                    block_id: None,
+                },
+            ],
+        );
+        let layer = ScenarioLayer {
+            data_atoms: vec![(EntityId(500), bus_load_value(97, None))],
+            constraints: vec![ConstraintScenario {
+                constraint_id: EntityId(7),
+                active_when: None,
+                endpoint_shift: Some(ScalarExpr::param(EntityId(500))),
+            }],
+            ..ScenarioLayer::default()
+        };
+        let mut data = plant_14_case(vec![constraint], layer);
+        let mut hydro_2 = make_hydro(2, None);
+        hydro_2.unit_groups = vec![make_unit_group(7, 42, 0.0, 100.0, 0.0, 100.0)];
+        data.hydros.push(hydro_2);
+
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+
+        let mut located = Vec::new();
+        for entry in ctx.errors().into_iter().chain(ctx.warnings()) {
+            if let Some(locator) = entry.locator() {
+                located.push(locator.clone());
+            }
+        }
+        let expected = [
+            EntityLocator::UnitGroup {
+                hydro: hydro_label(&data.hydros, EntityId(2)),
+                unit_group_id: 7,
+            },
+            EntityLocator::ConstraintTerm {
+                constraint_id: 7,
+                term_index: 0,
+            },
+            EntityLocator::ConstraintTerm {
+                constraint_id: 7,
+                term_index: 1,
+            },
+            EntityLocator::DataRead {
+                constraint_id: Some(7),
+                kind: DataReadKind::BusLoadValue,
+                id: 97,
+            },
+        ];
+        assert_eq!(located.len(), expected.len(), "{located:?}");
+        for locator in expected {
+            assert!(located.contains(&locator), "{locator:?} in {located:?}");
+        }
+    }
+
+    #[test]
+    fn referential_display_matches_the_pre_migration_text() {
+        use ReferentialDiagnostic::{
+            BusWithoutUnitGroup, GenericBoundReferenceWithoutRows, GenericBoundsInverted,
+            GenericBoundsWithoutEndpoint, NcsBoundsInvalidStage, NcsFactorInvalidStage,
+            UndeclaredEntity, UndeclaredStubContract, UndeclaredTermEntity, UndeclaredUnitGroup,
+            UnknownCorrelationEntityType,
+        };
+
+        let table: [(ReferentialDiagnostic, &str, &str); 14] = [
+            (
+                UndeclaredEntity {
+                    location: EntityLocator::Entity {
+                        entity_type: "Line",
+                        id: 5,
+                    },
+                    target_entity: "Bus",
+                    id: 99,
+                    field: "source_bus_id",
+                },
+                "referential.1",
+                "Line 5 references non-existent Bus 99 via field 'source_bus_id'",
+            ),
+            (
+                UndeclaredEntity {
+                    location: EntityLocator::Row {
+                        row_type: "HydroBoundsRow",
+                        index: 3,
+                    },
+                    target_entity: "Hydro",
+                    id: 42,
+                    field: "hydro_id",
+                },
+                "referential.1",
+                "HydroBoundsRow[3] references non-existent Hydro 42 via field 'hydro_id'",
+            ),
+            (
+                UndeclaredEntity {
+                    location: EntityLocator::UnitGroup {
+                        hydro: EntityLabel::hydro("FURNAS", EntityId(5)),
+                        unit_group_id: 2,
+                    },
+                    target_entity: "Bus",
+                    id: 8,
+                    field: "bus_id",
+                },
+                "referential.1",
+                r#"Hydro "FURNAS" (id=5) unit group 2 references non-existent Bus 8 via field 'bus_id'"#,
+            ),
+            (
+                UnknownCorrelationEntityType {
+                    entity_type: "wind".to_owned(),
+                },
+                "referential.2",
+                "unknown entity_type 'wind'; valid types are: inflow, load, ncs",
+            ),
+            (
+                UndeclaredUnitGroup {
+                    row: 2,
+                    unit_group_id: 7,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
+                },
+                "referential.3",
+                "HydroUnitGroupBoundsRow[2] references non-existent unit group 7 of Hydro \
+                 \"FURNAS\" (id=3) via field 'hydro_unit_group_id'; unit group ids are unique \
+                 within a plant, not globally",
+            ),
+            (
+                GenericBoundsWithoutEndpoint {
+                    row: 1,
+                    constraint_id: 4,
+                },
+                "referential.4",
+                "GenericConstraintBoundsRow[1] on constraint 4 has neither bound_lower nor \
+                 bound_upper: at least one endpoint is required",
+            ),
+            (
+                GenericBoundsInverted {
+                    row: 1,
+                    constraint_id: 4,
+                    bound_upper: 10.5,
+                    bound_lower: 20.0,
+                },
+                "referential.5",
+                "GenericConstraintBoundsRow[1] on constraint 4 has bound_upper=10.5 less than \
+                 bound_lower=20: an inverted interval is not allowed",
+            ),
+            (
+                GenericBoundReferenceWithoutRows { constraint_id: 4 },
+                "referential.6",
+                "GenericConstraint 4 declares a bound reference but has no activation rows in \
+                 generic_constraint_bounds.parquet: the reference would apply to nothing",
+            ),
+            (
+                NcsBoundsInvalidStage {
+                    row: 3,
+                    stage_id: 99,
+                },
+                "referential.7",
+                "NcsBoundsRow[3] has invalid stage_id 99 (not a valid study stage)",
+            ),
+            (
+                NcsFactorInvalidStage {
+                    row: 3,
+                    stage_id: 99,
+                },
+                "referential.8",
+                "NcsFactorEntry[3] has invalid stage_id 99 (not a valid study stage)",
+            ),
+            (
+                UndeclaredTermEntity {
+                    location: EntityLocator::ConstraintTerm {
+                        constraint_id: 7,
+                        term_index: 2,
+                    },
+                    entity: "Hydro",
+                    id: 99,
+                },
+                "referential.9",
+                "GenericConstraint 7 term[2] references non-existent Hydro 99",
+            ),
+            (
+                UndeclaredTermEntity {
+                    location: EntityLocator::DataRead {
+                        constraint_id: Some(8),
+                        kind: DataReadKind::BusLoadValue,
+                        id: 97,
+                    },
+                    entity: "Bus",
+                    id: 97,
+                },
+                "referential.9",
+                "GenericConstraint 8 data term bus_load_value(97) references non-existent Bus 97",
+            ),
+            (
+                BusWithoutUnitGroup {
+                    constraint_id: 7,
+                    term_index: 3,
+                    bus: EntityLabel::bus("SUDESTE", EntityId(5)),
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(14)),
+                },
+                "referential.10",
+                "GenericConstraint 7 term[3] references Bus \"SUDESTE\" (id=5), on which Hydro \
+                 \"FURNAS\" (id=14) has no unit group, via field 'bus_id'; a bus selector names \
+                 one side of a split plant, not any bus in the system",
+            ),
+            (
+                UndeclaredStubContract {
+                    constraint_id: 7,
+                    term_index: 1,
+                    contract_id: 5,
+                },
+                "referential.11",
+                "GenericConstraint 7 term[1] references Contract 5 which is a stub entity with \
+                 no LP effect",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in ReferentialDiagnostic::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

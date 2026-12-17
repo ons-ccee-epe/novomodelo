@@ -1,0 +1,28 @@
+# case: negative-storage
+Validação: 1 erro, 0 avisos em <CASE>
+erro: [SchemaViolation] system/hydros.json: campo hydros[0].reservoir.max_storage_hm3: UHE "UHE1" (id=0): max_storage_hm3 deve ser >= 0; recebido -5
+
+# case: unknown-enum-value
+Validação: 1 erro, 0 avisos em <CASE>
+erro: [SchemaViolation] config.json: campo bogus: dado inválido na linha 30, coluna 23: unknown variant `bogus`, expected `sampled` or `enumerated`
+
+# case: empty-stopping-rules
+Validação: 1 erro, 0 avisos em <CASE>
+erro: [SchemaViolation] config.json: campo training.stopping_rules: deve conter um critério de parada iteration_limit
+
+# case: truncated-json
+Validação: 1 erro, 0 avisos em <CASE>
+erro: [ParseError] system/hydros.json: erro de análise sintática: fim inesperado do arquivo na linha 2, coluna 38: EOF while parsing a string
+
+# case: setup-refusal
+Validação: 1 erro, 0 avisos em <CASE>
+erro: config.json: erro de validação da configuração: modeling.inflow_residual.distribution = "lognormal_3p" não suporta training.selection.method = "enumerated"
+
+# case: stochastic-error
+Validação: 1 erro, 0 avisos em <CASE>
+erro: scenarios/: erro estocástico: dados insuficientes: nenhuma janela histórica válida encontrada: garanta que o histórico de vazões cubra os períodos sazonais exigidos para pelo menos um ano de início
+
+# case: policy-load-warning
+Caso válido: 1 barramento, 1 UHE, 2 UTE, 0 linhas
+Validação: 0 erros, 1 aviso em <CASE>
+aviso: <CASE>/output/./policy: bases armazenadas não usadas: 4 de 4 não são compatíveis com o PL atual (primeira: nó 0, 17 colunas, o PL tem 16); uma base armazenada só é usada quando o seu número de colunas é igual ao do PL, o seu número de linhas é igual ao número de linhas do modelo do PL mais o das suas linhas de corte registradas, o seu número de entradas básicas é igual ao seu número de linhas e todo slot registrado de linha de corte contém um corte carregado; a política foi treinada com um PL diferente

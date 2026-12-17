@@ -2749,7 +2749,10 @@ fn rule_set_without_an_iteration_limit_rule_has_no_iteration_budget() {
         };
         match super::max_iterations_from_rules(&rules) {
             Err(SddpError::Validation(msg)) => {
-                assert!(msg.contains("iteration_limit"), "message: {msg}");
+                assert!(
+                    msg.to_string().contains("iteration_limit"),
+                    "message: {msg}"
+                );
             }
             other => panic!("expected SddpError::Validation, got {other:?}"),
         }
@@ -3526,6 +3529,7 @@ fn validate_par_shape_hydro_count_mismatch_is_err() {
     let SddpError::Validation(msg) = err else {
         panic!("expected SddpError::Validation, got {err:?}");
     };
+    let msg = msg.to_string();
     assert!(msg.contains("shape mismatch"), "message: {msg}");
     assert!(msg.contains("1 hydros"), "message: {msg}");
     assert!(msg.contains("2 hydros"), "message: {msg}");
@@ -6115,6 +6119,7 @@ fn sim_external_load_with_sigma_zero_bus_rejects_width_mismatch() {
 
     match result {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(
                 msg.contains("load") && msg.contains("width mismatch"),
                 "expected a load width-mismatch Validation error, got: {msg}"
@@ -6691,6 +6696,7 @@ fn replay_count_is_the_size_of_the_shared_library() {
 fn replay_count_refuses_a_study_with_no_library() {
     match replay_count(None, None) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("simulation.selection"), "names the key: {msg}");
             assert!(msg.contains("replay"), "names the method: {msg}");
             assert!(
@@ -6706,6 +6712,7 @@ fn replay_count_refuses_a_study_with_no_library() {
 fn replay_count_refuses_libraries_of_different_sizes_naming_each_class() {
     match replay_count(Some(4), Some(3)) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(
                 msg.contains("inflow historical = 4"),
                 "names a class: {msg}"
@@ -6751,7 +6758,8 @@ fn replay_under_lognormal_3p_refuses_the_historical_simulation_scheme() {
         replay_without_count,
     ) {
         Err(SddpError::Validation(msg)) => assert!(
-            msg.contains("simulation.scenario_source.inflow.scheme = \"historical\""),
+            msg.to_string()
+                .contains("simulation.scenario_source.inflow.scheme = \"historical\""),
             "names the simulation scheme: {msg}"
         ),
         Ok(_) => panic!("expected the lognormal_3p refusal, got a setup"),
@@ -8073,15 +8081,11 @@ fn warn_on_sub_stage_lead_emits_once_per_self_delivered_stage() {
         1,
         "expected exactly one advisory for the single self-delivered stage, got: {recorded:?}"
     );
-    assert!(
-        relevant[0].contains("stage 3"),
-        "advisory must name stage 3, got: {}",
-        relevant[0]
-    );
-    assert!(
-        relevant[0].contains("T1"),
-        "advisory must name the plant, got: {}",
-        relevant[0]
+    assert_eq!(
+        relevant[0],
+        "anticipated Thermal \"T1\" (id=2): stage 3 resolves to a K=0 sub-stage lead \
+         (lead_stages == 0 at this stage); no anticipation binds and this plant's generation \
+         dispatches as ordinary, unconstrained thermal output"
     );
 }
 
@@ -8469,18 +8473,11 @@ fn lead_time_fanout_rejected_at_setup() {
         matches!(err, SddpError::Validation(_)),
         "expected SddpError::Validation, got: {err:?}"
     );
-    let msg = err.to_string();
-    assert!(
-        msg.contains("anticipated thermal 2"),
-        "message should name the fanned plant (thermal id 2), got: {msg}"
-    );
-    assert!(
-        msg.contains("LeadTime fan-out"),
-        "message should state LeadTime fan-out, got: {msg}"
-    );
-    assert!(
-        msg.contains("not yet supported"),
-        "message should state fan-out output is not yet supported, got: {msg}"
+    assert_eq!(
+        err.to_string(),
+        "configuration validation error: anticipated Thermal \"T1\" (id=2): LeadTime fan-out (a \
+         coarse decision stage anchoring several delivery stages) — per-delivery-stage fan-out \
+         simulation output is not yet supported"
     );
 }
 
@@ -8617,7 +8614,7 @@ fn lead_time_fanout_rejection_is_declaration_order_invariant() {
     assert!(matches!(err, SddpError::Validation(_)));
     let msg = err.to_string();
     assert!(
-        msg.contains("anticipated thermal 21"),
+        msg.contains(r#"anticipated Thermal "T_fanning" (id=21): "#),
         "message should name the fanning plant (thermal id 21), not the non-fanning one, got: {msg}"
     );
 }
@@ -8964,7 +8961,9 @@ fn g2_rejects_external_library_width_mismatch() {
     )));
     match assert_external_library_widths(&system, &libs, &ScenarioSource::default()) {
         Err(SddpError::Validation(msg)) => assert!(
-            msg.contains("inflow") && msg.contains('2') && msg.contains('1'),
+            msg.to_string().contains("inflow")
+                && msg.to_string().contains('2')
+                && msg.to_string().contains('1'),
             "the error names the class and both widths, got: {msg}"
         ),
         other => panic!("expected a width-mismatch Validation error, got {other:?}"),
@@ -9093,6 +9092,7 @@ fn admission_gate_rejects_gap_under_nonuniform_risk_enumerated() {
     ];
     match super::admission_gate(&measures, &rules_with_gap(), true, None, None) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("gap"), "names the rule: {msg}");
             assert!(msg.contains("CVaR"), "names the measure: {msg}");
             assert!(msg.contains("stage 1"), "names the offending stage: {msg}");
@@ -9135,6 +9135,7 @@ fn admission_gate_rejects_gap_under_uniform_cvar_sampled() {
     let measures = vec![cvar, cvar];
     match super::admission_gate(&measures, &rules_with_gap(), false, None, None) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("gap"), "names the rule: {msg}");
             assert!(
                 msg.contains("sampled"),
@@ -9198,6 +9199,7 @@ fn admission_gate_rejects_gap_under_sampled_selection() {
     let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
     match super::admission_gate(&measures, &rules_with_gap(), false, None, None) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("gap"), "names the rule: {msg}");
             assert!(
                 msg.contains("sampled"),
@@ -9240,7 +9242,10 @@ fn enumerated_scenario_count_errors_on_overflow() {
     let ng = overflowing_chain_node_graph();
     match super::node_graph::enumerated_scenario_count(&ng) {
         Err(SddpError::Validation(msg)) => {
-            assert!(msg.contains("overflow"), "names the overflow: {msg}");
+            assert!(
+                msg.to_string().contains("overflow"),
+                "names the overflow: {msg}"
+            );
         }
         other => panic!("expected an overflow Validation error, got {other:?}"),
     }
@@ -9358,7 +9363,10 @@ fn resolve_enumerated_simulation_count_propagates_kt_overflow_guard() {
     let ng = overflowing_chain_node_graph();
     match super::resolve_enumerated_simulation_count(&ng) {
         Err(SddpError::Validation(msg)) => {
-            assert!(msg.contains("overflow"), "names the overflow: {msg}");
+            assert!(
+                msg.to_string().contains("overflow"),
+                "names the overflow: {msg}"
+            );
         }
         other => panic!("expected an overflow Validation error, got {other:?}"),
     }
@@ -9387,6 +9395,7 @@ fn resolve_enumerated_simulation_count_rejects_within_node_multi_opening() {
     let ng = within_node_multi_opening_node_graph();
     match super::resolve_enumerated_simulation_count(&ng) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("node id 0"), "names the offending node: {msg}");
             assert!(msg.contains("stage 0"), "names its stage: {msg}");
             assert!(msg.contains("2 openings"), "names the opening count: {msg}");
@@ -9437,6 +9446,7 @@ fn resolve_enumerated_training_count_rejects_recombining_node() {
 
     match super::resolve_enumerated_training_count(&ng) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("node id 3"), "names the offending node: {msg}");
             assert!(msg.contains("stage 2"), "names its stage: {msg}");
             assert!(
@@ -9456,6 +9466,7 @@ fn resolve_enumerated_simulation_count_rejects_recombining_node() {
     let ng = recombining_tree_node_graph();
     match super::resolve_enumerated_simulation_count(&ng) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("node id 3"), "names the offending node: {msg}");
             assert!(msg.contains("stage 2"), "names its stage: {msg}");
             assert!(
@@ -9535,6 +9546,7 @@ fn scenario_id_under_sampled_selection_is_rejected_naming_node_and_stage() {
 
     match super::reject_scenario_id_under_sampled_selection(&ng, false) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("node 9"), "names the offending node: {msg}");
             assert!(msg.contains("stage 1"), "names its stage: {msg}");
             assert!(
@@ -9582,6 +9594,7 @@ fn insample_class_under_external_nodes_is_rejected_naming_class() {
         (Some(SamplingScheme::InSample), 0),
     ) {
         Err(SddpError::Validation(msg)) => {
+            let msg = msg.to_string();
             assert!(msg.contains("load"), "names the offending class: {msg}");
             assert!(
                 msg.contains("external"),
@@ -9653,10 +9666,12 @@ fn lognormal_3p_check(
 
 fn refusal_items(result: Result<(), SddpError>) -> String {
     match result {
-        Err(SddpError::Validation(msg)) => msg
-            .strip_prefix(LOGNORMAL_3P_PREFIX)
-            .unwrap_or_else(|| panic!("message lacks the lognormal_3p prefix: {msg}"))
-            .to_string(),
+        Err(SddpError::Validation(reason)) => {
+            let msg = reason.to_string();
+            msg.strip_prefix(LOGNORMAL_3P_PREFIX)
+                .unwrap_or_else(|| panic!("message lacks the lognormal_3p prefix: {msg}"))
+                .to_string()
+        }
         other => panic!("expected a lognormal_3p Validation error, got {other:?}"),
     }
 }
@@ -10255,9 +10270,12 @@ fn resolve_state_and_topology_refuses_uncovered_declared_water_calendar() {
     let Err(SddpError::Validation(msg)) = result else {
         panic!("expected a Validation refusal, got {result:?}");
     };
-    assert!(msg.contains("hydro 2 "), "{msg}");
-    assert!(msg.contains("336 h"), "{msg}");
-    assert!(msg.contains("335 h"), "{msg}");
+    let msg = msg.to_string();
+    assert_eq!(
+        msg,
+        "Hydro \"H2\" (id=2) declares a travel time of 336 h but the declared \
+         water_bucket_stages span 335 h; water_bucket_stages must cover the deepest travel time"
+    );
 }
 
 #[test]

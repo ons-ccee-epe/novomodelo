@@ -8,14 +8,303 @@
 //! Its rules are the `SEMANTIC_INFLOW_SEED_*` entries of [`RULES`](crate::validation::rules::RULES).
 
 use std::collections::HashMap;
+use std::fmt;
 
-use novomodelo_core::{EntityId, SeasonCycleType, SeasonMap, Stage};
+use chrono::NaiveDate;
+use novomodelo_core::{
+    EntityId, EntityLabel, Hydro, SeasonCycleType, SeasonMap, Stage, hydro_label,
+};
 use novomodelo_stochastic::par::{lag_state_depth, precompute_stage_lag_transitions};
 use novomodelo_stochastic::season_cast::season_period_window;
 use novomodelo_stochastic::{DerivedInflowSeeds, derive_inflow_seeds};
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use super::super::{
+    ValidationContext,
+    rules::{self, ValidationRule},
+    schema::{BoundaryFormat, ParsedData},
+};
 use crate::config::InflowNonNegativityMethod;
+
+// ── InflowSeedingDiagnostic ───────────────────────────────────────────────────
+
+/// A finding of the inflow lag-slot seeding checks; the variants carry the values its
+/// message is built from, and the `Display` text is the English rendering. A `legacy_format`
+/// field is `true` when the case reads its boundary values from the legacy
+/// `initial_conditions.json` file set and `false` for `boundary_conditions.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InflowSeedingDiagnostic {
+    /// A file holds realized inflows below zero.
+    NegativeRecord {
+        /// Name of the inflow field in the file.
+        field: String,
+        /// Number of negative values.
+        count: usize,
+        /// The most negative value, in m³/s.
+        worst_value_m3s: f64,
+        /// The hydro of the most negative value.
+        worst_hydro: EntityLabel,
+        /// The configured inflow non-negativity method.
+        method: InflowNonNegativityMethod,
+    },
+    /// An inflow annual component is supplied under a season cycle other than monthly.
+    AnnualComponentNotMonthly {
+        /// Number of annual component rows.
+        annual_component_row_count: usize,
+        /// The season cycle of the study.
+        cycle_type: SeasonCycleType,
+    },
+    /// A lag slot the terminal boundary reads is not fully covered.
+    ReadSlotUncovered {
+        /// Lag slot, 1-based.
+        slot: usize,
+        /// The hydros whose slot is not fully covered, in declaration order.
+        hydros: Vec<EntityLabel>,
+        /// Whether the case reads the legacy boundary file set.
+        legacy_format: bool,
+    },
+    /// A lag slot the terminal boundary never reads is not fully covered.
+    UnreadSlotUncovered {
+        /// Lag slot, 1-based.
+        slot: usize,
+        /// The hydros whose slot is not fully covered, in declaration order.
+        hydros: Vec<EntityLabel>,
+    },
+    /// A conditioning window extends past the study start.
+    ConditioningPastStudyStart {
+        /// The hydro.
+        hydro: EntityLabel,
+        /// Inclusive window start.
+        window_start: NaiveDate,
+        /// Exclusive window end.
+        window_end: NaiveDate,
+        /// Start of the first study stage.
+        study_start: NaiveDate,
+        /// Whether the case reads the legacy boundary file set.
+        legacy_format: bool,
+    },
+    /// The in-progress period is covered only partially by the conditioning window.
+    PartialCurrentPeriod {
+        /// The hydro.
+        hydro: EntityLabel,
+        /// Inclusive start of the in-progress period.
+        period_start: NaiveDate,
+        /// Exclusive end of the in-progress period, the study start.
+        period_end: NaiveDate,
+        /// Covered fraction of the period, strictly between 0 and 1.
+        coverage: f64,
+        /// Whether the case reads the legacy boundary file set.
+        legacy_format: bool,
+    },
+    /// The first study stage's season cannot be resolved, so the lag seeds are zero.
+    FirstSeasonUnresolved {
+        /// The hydros seeded to zero, in declaration order.
+        hydros: Vec<EntityLabel>,
+        /// Whether the case reads the legacy boundary file set.
+        legacy_format: bool,
+    },
+}
+
+impl InflowSeedingDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::NegativeRecord { .. } => &rules::SEMANTIC_INFLOW_SEED_NEGATIVE_RECORD,
+            Self::AnnualComponentNotMonthly { .. } => {
+                &rules::SEMANTIC_INFLOW_SEED_ANNUAL_COMPONENT_NOT_MONTHLY
+            }
+            Self::ReadSlotUncovered { .. } => &rules::SEMANTIC_INFLOW_SEED_READ_SLOT_UNCOVERED,
+            Self::UnreadSlotUncovered { .. } => &rules::SEMANTIC_INFLOW_SEED_UNREAD_SLOT_UNCOVERED,
+            Self::ConditioningPastStudyStart { .. } => {
+                &rules::SEMANTIC_INFLOW_SEED_CONDITIONING_PAST_STUDY_START
+            }
+            Self::PartialCurrentPeriod { .. } => {
+                &rules::SEMANTIC_INFLOW_SEED_PARTIAL_CURRENT_PERIOD
+            }
+            Self::FirstSeasonUnresolved { .. } => {
+                &rules::SEMANTIC_INFLOW_SEED_FIRST_SEASON_UNRESOLVED
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        use crate::test_support::date;
+
+        let hydro = |name: &str, id: i32| EntityLabel::hydro(name, EntityId(id));
+
+        vec![
+            (
+                "NegativeRecord",
+                Self::NegativeRecord {
+                    field: "inflow_history".to_string(),
+                    count: 2,
+                    worst_value_m3s: -30.0,
+                    worst_hydro: hydro("ITAIPU", 2),
+                    method: InflowNonNegativityMethod::TruncationWithPenalty,
+                },
+            ),
+            (
+                "AnnualComponentNotMonthly",
+                Self::AnnualComponentNotMonthly {
+                    annual_component_row_count: 12,
+                    cycle_type: SeasonCycleType::Weekly,
+                },
+            ),
+            (
+                "ReadSlotUncovered",
+                Self::ReadSlotUncovered {
+                    slot: 3,
+                    hydros: vec![hydro("FURNAS", 1), hydro("LAJES", 7)],
+                    legacy_format: false,
+                },
+            ),
+            (
+                "UnreadSlotUncovered",
+                Self::UnreadSlotUncovered {
+                    slot: 11,
+                    hydros: vec![hydro("FURNAS", 1), hydro("LAJES", 7)],
+                },
+            ),
+            (
+                "ConditioningPastStudyStart",
+                Self::ConditioningPastStudyStart {
+                    hydro: hydro("FURNAS", 1),
+                    window_start: date(2025, 12, 1),
+                    window_end: date(2026, 2, 1),
+                    study_start: date(2026, 1, 1),
+                    legacy_format: false,
+                },
+            ),
+            (
+                "PartialCurrentPeriod",
+                Self::PartialCurrentPeriod {
+                    hydro: hydro("FURNAS", 1),
+                    period_start: date(2026, 1, 1),
+                    period_end: date(2026, 1, 15),
+                    coverage: 0.5,
+                    legacy_format: false,
+                },
+            ),
+            (
+                "FirstSeasonUnresolved",
+                Self::FirstSeasonUnresolved {
+                    hydros: vec![hydro("FURNAS", 1), hydro("LAJES", 7)],
+                    legacy_format: false,
+                },
+            ),
+        ]
+    }
+}
+
+fn recent_inflows_key(legacy_format: bool) -> &'static str {
+    if legacy_format {
+        "recent_observations"
+    } else {
+        "recent_inflows"
+    }
+}
+
+fn join_labels(labels: &[EntityLabel]) -> String {
+    labels
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl fmt::Display for InflowSeedingDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NegativeRecord {
+                field,
+                count,
+                worst_value_m3s,
+                worst_hydro,
+                method,
+            } => write!(
+                f,
+                "{count} {field} value(s) are negative (most negative {worst_value_m3s} m³/s at \
+                 {worst_hydro}); accepted as incremental inflow, and the inflow \
+                 non-negativity method {}",
+                negative_inflow_treatment(*method)
+            ),
+            Self::AnnualComponentNotMonthly {
+                annual_component_row_count,
+                cycle_type,
+            } => {
+                let cycle = match cycle_type {
+                    SeasonCycleType::Monthly => "Monthly",
+                    SeasonCycleType::Weekly => "Weekly",
+                    SeasonCycleType::Custom => "Custom",
+                };
+                write!(
+                    f,
+                    "the study supplies {annual_component_row_count} inflow annual component row(s) under a {cycle} season \
+                     cycle; PAR(p)-A (the annual/long-memory extension) is monthly-exclusive by design \
+                     — declare a Monthly season cycle or remove the annual component"
+                )
+            }
+            Self::ReadSlotUncovered {
+                slot,
+                hydros,
+                legacy_format,
+            } => write!(
+                f,
+                "slot {slot} lag seed requires full coverage (coverage == 1.0) at load time but \
+                 is not fully covered for: {}; supply \
+                 inflow_history/{} windows spanning slot {slot}'s season occurrence",
+                join_labels(hydros),
+                recent_inflows_key(*legacy_format)
+            ),
+            Self::UnreadSlotUncovered { slot, hydros } => write!(
+                f,
+                "slot {slot} lag seed is not fully covered for: {}; slot {slot} exceeds \
+                 max(max_AR_order, L_state - n_fin) and is never read at the terminal \
+                 boundary, so the partial or zero seed there is harmless",
+                join_labels(hydros)
+            ),
+            Self::ConditioningPastStudyStart {
+                hydro,
+                window_start,
+                window_end,
+                study_start,
+                legacy_format,
+            } => write!(
+                f,
+                "{hydro}: {} window [{window_start}, {window_end}) extends past the study start \
+                 {study_start}, into the solved study itself; a conditioning window must stay \
+                 entirely pre-study",
+                recent_inflows_key(*legacy_format)
+            ),
+            Self::PartialCurrentPeriod {
+                hydro,
+                period_start,
+                period_end,
+                coverage,
+                legacy_format,
+            } => write!(
+                f,
+                "{hydro}: the in-progress period [{period_start}, {period_end}) is covered only a fraction \
+                 {coverage} of the way by inflow_history/{}; the accumulator seed \
+                 reflects this partial period",
+                recent_inflows_key(*legacy_format)
+            ),
+            Self::FirstSeasonUnresolved {
+                hydros,
+                legacy_format,
+            } => write!(
+                f,
+                "{}: initial inflow lags seed to 0 — no resolvable season; provide \
+                 season_map/season_id or {}",
+                join_labels(hydros),
+                recent_inflows_key(*legacy_format)
+            ),
+        }
+    }
+}
 
 pub(super) fn validate_inflow_seeding(data: &ParsedData, ctx: &mut ValidationContext) {
     warn_unresolvable_first_stage_season(data, ctx);
@@ -45,7 +334,7 @@ pub(super) fn validate_inflow_seeding(data: &ParsedData, ctx: &mut ValidationCon
 /// incremental inflow, a sign-flipped series is not, and only the magnitude
 /// separates them.
 fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationContext) {
-    let treatment = negative_inflow_treatment(data.config.modeling.inflow_non_negativity.method);
+    let method = data.config.modeling.inflow_non_negativity.method;
     let format = data.boundary_format;
     let mut report = |negatives: Vec<(i32, f64)>, file: &str, field: &str| {
         let Some((worst_hydro, worst_value)) =
@@ -53,16 +342,16 @@ fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationConte
         else {
             return;
         };
-        let count = negatives.len();
-        ctx.emit(
-            &rules::SEMANTIC_INFLOW_SEED_NEGATIVE_RECORD,
+        ctx.record(
             file,
             None::<String>,
-            format!(
-                "{count} {field} value(s) are negative (most negative {worst_value} m³/s at \
-                 hydro {worst_hydro}); accepted as incremental inflow, and the inflow \
-                 non-negativity method {treatment}"
-            ),
+            InflowSeedingDiagnostic::NegativeRecord {
+                field: field.to_string(),
+                count: negatives.len(),
+                worst_value_m3s: worst_value,
+                worst_hydro: hydro_label(&data.hydros, EntityId(worst_hydro)),
+                method,
+            },
         );
     };
 
@@ -118,22 +407,17 @@ fn check_annual_component_monthly_only(data: &ParsedData, ctx: &mut ValidationCo
         return;
     };
 
-    let cycle = match season_map.cycle_type {
-        SeasonCycleType::Weekly => "Weekly",
-        SeasonCycleType::Custom => "Custom",
-        SeasonCycleType::Monthly => return,
-    };
+    if season_map.cycle_type == SeasonCycleType::Monthly {
+        return;
+    }
 
-    ctx.emit(
-        &rules::SEMANTIC_INFLOW_SEED_ANNUAL_COMPONENT_NOT_MONTHLY,
+    ctx.record(
         "scenarios/inflow_annual_component.parquet",
         None::<String>,
-        format!(
-            "the study supplies {} inflow annual component row(s) under a {cycle} season \
-             cycle; PAR(p)-A (the annual/long-memory extension) is monthly-exclusive by design \
-             — declare a Monthly season cycle or remove the annual component",
-            data.inflow_annual_components.len()
-        ),
+        InflowSeedingDiagnostic::AnnualComponentNotMonthly {
+            annual_component_row_count: data.inflow_annual_components.len(),
+            cycle_type: season_map.cycle_type,
+        },
     );
 }
 
@@ -201,45 +485,37 @@ fn check_slot_coverage(
     let n_fin = finalizing_period_count(data);
     let full_coverage_upper = max_ar_order.max(l_state.saturating_sub(n_fin));
 
-    let recent_inflows = data.boundary_format.recent_inflows_key();
+    let legacy_format = matches!(data.boundary_format, BoundaryFormat::Legacy(_));
     for k in 1..=seeds.resolved_lags {
-        let gapped: Vec<i32> = data
+        let gapped: Vec<EntityLabel> = data
             .hydros
             .iter()
             .enumerate()
             .filter(|&(pos, _)| seeds.lag_coverage[pos * l_state + (k - 1)] != 1.0)
-            .map(|(_, hydro)| hydro.id.0)
+            .map(|(_, hydro)| hydro.label())
             .collect();
         if gapped.is_empty() {
             continue;
         }
-        let names = gapped
-            .iter()
-            .map(|id| format!("Hydro {id}"))
-            .collect::<Vec<_>>()
-            .join(", ");
 
         if k <= full_coverage_upper {
-            ctx.emit(
-                &rules::SEMANTIC_INFLOW_SEED_READ_SLOT_UNCOVERED,
+            ctx.record(
                 "scenarios/inflow_history.parquet",
                 None::<String>,
-                format!(
-                    "slot {k} lag seed requires full coverage (coverage == 1.0) at load time but \
-                     is not fully covered for: {names}; supply \
-                     inflow_history/{recent_inflows} windows spanning slot {k}'s season occurrence"
-                ),
+                InflowSeedingDiagnostic::ReadSlotUncovered {
+                    slot: k,
+                    hydros: gapped,
+                    legacy_format,
+                },
             );
         } else {
-            ctx.emit(
-                &rules::SEMANTIC_INFLOW_SEED_UNREAD_SLOT_UNCOVERED,
+            ctx.record(
                 "scenarios/inflow_history.parquet",
                 None::<String>,
-                format!(
-                    "slot {k} lag seed is not fully covered for: {names}; slot {k} exceeds \
-                     max(max_AR_order, L_state - n_fin) and is never read at the terminal \
-                     boundary, so the partial or zero seed there is harmless"
-                ),
+                InflowSeedingDiagnostic::UnreadSlotUncovered {
+                    slot: k,
+                    hydros: gapped,
+                },
             );
         }
     }
@@ -252,23 +528,22 @@ fn check_conditioning_window_bound(data: &ParsedData, ctx: &mut ValidationContex
         return;
     };
     let format = data.boundary_format;
+    let legacy_format = matches!(format, BoundaryFormat::Legacy(_));
     for obs in &data.initial_conditions.recent_observations {
         if obs.end_date <= study_start {
             continue;
         }
-        ctx.emit(
-            &rules::SEMANTIC_INFLOW_SEED_CONDITIONING_PAST_STUDY_START,
+        let label = hydro_label(&data.hydros, obs.hydro_id);
+        ctx.record_at(
             format.plant_values_file(),
-            Some(format!("Hydro {}", obs.hydro_id.0)),
-            format!(
-                "Hydro {}: {} window [{}, {}) extends past the study start \
-                 {study_start}, into the solved study itself; a conditioning window must stay \
-                 entirely pre-study",
-                obs.hydro_id.0,
-                format.recent_inflows_key(),
-                obs.start_date,
-                obs.end_date
-            ),
+            label.clone().into(),
+            InflowSeedingDiagnostic::ConditioningPastStudyStart {
+                hydro: label,
+                window_start: obs.start_date,
+                window_end: obs.end_date,
+                study_start,
+                legacy_format,
+            },
         );
     }
 }
@@ -292,23 +567,23 @@ fn check_inprogress_partial_coverage(
     };
 
     let in_progress = season_period_window(season_map, season_def, first_stage);
-    let recent_inflows = data.boundary_format.recent_inflows_key();
+    let legacy_format = matches!(data.boundary_format, BoundaryFormat::Legacy(_));
 
     for (hydro, &coverage) in data.hydros.iter().zip(&seeds.weight) {
         if !(coverage > 0.0 && coverage < 1.0) {
             continue;
         }
-        let hydro_id = hydro.id.0;
-        ctx.emit(
-            &rules::SEMANTIC_INFLOW_SEED_PARTIAL_CURRENT_PERIOD,
+        let label = hydro.label();
+        ctx.record_at(
             "scenarios/inflow_history.parquet",
-            Some(format!("Hydro {hydro_id}")),
-            format!(
-                "Hydro {hydro_id}: the in-progress period [{}, {}) is covered only a fraction \
-                 {} of the way by inflow_history/{recent_inflows}; the accumulator seed \
-                 reflects this partial period",
-                in_progress.start, first_stage.start_date, coverage
-            ),
+            label.clone().into(),
+            InflowSeedingDiagnostic::PartialCurrentPeriod {
+                hydro: label,
+                period_start: in_progress.start,
+                period_end: first_stage.start_date,
+                coverage,
+                legacy_format,
+            },
         );
     }
 }
@@ -334,22 +609,14 @@ fn warn_unresolvable_first_stage_season(data: &ParsedData, ctx: &mut ValidationC
         return;
     }
 
-    let names = data
-        .hydros
-        .iter()
-        .map(|h| format!("hydro {}", h.id.0))
-        .collect::<Vec<_>>()
-        .join(", ");
     let format = data.boundary_format;
-    ctx.emit(
-        &rules::SEMANTIC_INFLOW_SEED_FIRST_SEASON_UNRESOLVED,
+    ctx.record(
         format.plant_values_file(),
         None::<String>,
-        format!(
-            "{names}: initial inflow lags seed to 0 — no resolvable season; provide \
-             season_map/season_id or {}",
-            format.recent_inflows_key()
-        ),
+        InflowSeedingDiagnostic::FirstSeasonUnresolved {
+            hydros: data.hydros.iter().map(Hydro::label).collect(),
+            legacy_format: matches!(format, BoundaryFormat::Legacy(_)),
+        },
     );
 }
 
@@ -448,6 +715,8 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "ITAIPU".to_string();
+        data.hydros[1].name = "FURNAS".to_string();
         data.inflow_ar_coefficients = (1..=6).map(|lag| make_ar_row(1, 0, lag)).collect();
         data.inflow_history = vec![
             history_row(1, date(1999, 7, 1), date(2000, 1, 1)),
@@ -457,20 +726,24 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_inflow_seeding(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"slot 3 lag seed requires full coverage (coverage == 1.0) at load time but is not fully covered for: Hydro "FURNAS" (id=7); supply inflow_history/recent_observations windows spanning slot 3's season occurrence"#,
+        );
 
         let errors = ctx.errors();
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("slot 3")
-                    && e.message.contains("Hydro 7")),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains("slot 3")
+                    && e.message().contains(r#"Hydro "FURNAS" (id=7)"#)),
             "expected a slot-3 gap naming Hydro 7, got: {errors:?}"
         );
         assert!(
             !errors
                 .iter()
-                .any(|e| e.message.contains("slot") && e.message.contains("Hydro 1")),
+                .any(|e| e.message().contains("slot") && e.message().contains("ITAIPU")),
             "hydro 1's full coverage must not error, got: {errors:?}"
         );
     }
@@ -541,12 +814,17 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.inflow_ar_coefficients = vec![make_ar_row(1, 0, 1)];
         data.inflow_annual_components = vec![annual_component_row(1)];
         data.inflow_history = vec![history_row(1, date(2025, 5, 1), date(2026, 4, 1))];
 
         let mut ctx = ValidationContext::new();
         validate_inflow_seeding(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"slot 12 lag seed is not fully covered for: Hydro "FURNAS" (id=1); slot 12 exceeds max(max_AR_order, L_state - n_fin) and is never read at the terminal boundary, so the partial or zero seed there is harmless"#,
+        );
 
         assert!(
             !ctx.has_errors(),
@@ -556,7 +834,7 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("slot 12")),
+                .any(|w| w.kind() == ErrorKind::ModelQuality && w.message().contains("slot 12")),
             "expected a slot-12 zero-fill info diagnostic, got: {:?}",
             ctx.warnings()
         );
@@ -573,6 +851,8 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "FURNAS".to_string();
+        data.hydros[1].name = "ITAIPU".to_string();
         data.inflow_ar_coefficients = vec![make_ar_row(1, 0, 1), make_ar_row(2, 0, 1)];
         data.inflow_annual_components = vec![annual_component_row(1)];
         data.inflow_history = vec![
@@ -587,11 +867,17 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("slot 10")
-                    && e.message.contains("Hydro 1")
-                    && e.message.contains("Hydro 2")),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains("slot 10")
+                    && e.message().contains(r#"Hydro "FURNAS" (id=1)"#)
+                    && e.message().contains(r#"Hydro "ITAIPU" (id=2)"#)),
             "expected a slot-10 gap naming both hydros, got: {errors:?}"
+        );
+        assert_message(
+            &ctx,
+            "slot 11 lag seed is not fully covered for: Hydro \"FURNAS\" (id=1), Hydro \"ITAIPU\" \
+             (id=2); slot 11 exceeds max(max_AR_order, L_state - n_fin) and is never read at the \
+             terminal boundary, so the partial or zero seed there is harmless",
         );
     }
 
@@ -600,14 +886,9 @@ mod tests {
     #[test]
     fn test_conditioning_window_extending_past_study_start_errors() {
         let data_stages = make_stages(vec![0, 1, 2]);
-        let mut data = make_data(
-            vec![make_hydro(1, None)],
-            vec![],
-            vec![],
-            data_stages,
-            vec![],
-            vec![],
-        );
+        let mut hydro = make_hydro(1, None);
+        hydro.name = "FURNAS".to_string();
+        let mut data = make_data(vec![hydro], vec![], vec![], data_stages, vec![], vec![]);
         data.initial_conditions.recent_observations = vec![RecentObservation {
             hydro_id: EntityId::from(1),
             start_date: date(2023, 12, 20),
@@ -620,9 +901,9 @@ mod tests {
 
         let errors = ctx.errors();
         assert!(
-            errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
-                && e.message.contains("Hydro 1")
-                && e.message.contains("study")),
+            errors.iter().any(|e| e.kind() == ErrorKind::InvalidValue
+                && e.message().contains(r#"Hydro "FURNAS" (id=1)"#)
+                && e.message().contains("study")),
             "a conditioning window extending past study_start must error, got: {errors:?}"
         );
     }
@@ -651,7 +932,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::InvalidValue),
+                .any(|e| e.kind() == ErrorKind::InvalidValue),
             "a fully pre-study window ending exactly at study_start must not error, got: {:?}",
             ctx.errors()
         );
@@ -667,6 +948,7 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.initial_conditions.recent_observations = vec![RecentObservation {
             hydro_id: EntityId::from(1),
             start_date: date(2023, 12, 20),
@@ -675,6 +957,10 @@ mod tests {
         }];
         let mut legacy = ValidationContext::new();
         validate_inflow_seeding(&data, &mut legacy);
+        crate::test_support::assert_message(
+            &legacy,
+            r#"Hydro "FURNAS" (id=1): recent_observations window [2023-12-20, 2024-01-10) extends past the study start 2024-01-01, into the solved study itself; a conditioning window must stay entirely pre-study"#,
+        );
         assert!(
             legacy
                 .errors()
@@ -682,7 +968,7 @@ mod tests {
                 .chain(legacy.warnings().iter())
                 .all(|e| {
                     e.file.to_string_lossy() == "initial_conditions.json"
-                        && e.message.contains("recent_observations")
+                        && e.message().contains("recent_observations")
                 }),
             "control: legacy wording, got: {:?}",
             legacy.errors()
@@ -691,6 +977,14 @@ mod tests {
         data.boundary_format = BoundaryFormat::Current;
         let mut ctx = ValidationContext::new();
         validate_inflow_seeding(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"1 recent_inflows value(s) are negative (most negative -4 m³/s at Hydro "FURNAS" (id=1)); accepted as incremental inflow, and the inflow non-negativity method `truncation_with_penalty` lets the LP lift a negative inflow up to zero at penalties.json hydro.inflow_nonnegativity_cost"#,
+        );
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1): recent_inflows window [2023-12-20, 2024-01-10) extends past the study start 2024-01-01, into the solved study itself; a conditioning window must stay entirely pre-study"#,
+        );
 
         let (errors, warnings) = (ctx.errors(), ctx.warnings());
         assert_eq!(errors.len(), 1, "got: {errors:?}");
@@ -698,10 +992,10 @@ mod tests {
         for entry in errors.into_iter().chain(warnings) {
             assert_eq!(entry.file.to_string_lossy(), "boundary_conditions.json");
             assert!(
-                entry.message.contains("recent_inflows")
-                    && !entry.message.contains("recent_observations"),
+                entry.message().contains("recent_inflows")
+                    && !entry.message().contains("recent_observations"),
                 "got: {}",
-                entry.message
+                entry.message()
             );
         }
     }
@@ -727,14 +1021,14 @@ mod tests {
             let errors = ctx.errors();
             let gaps: Vec<_> = errors
                 .iter()
-                .filter(|e| e.message.contains("slot 3"))
+                .filter(|e| e.message().contains("slot 3"))
                 .collect();
             assert_eq!(gaps.len(), 1, "got: {errors:?}");
             assert_eq!(
                 gaps[0].file.to_string_lossy(),
                 "scenarios/inflow_history.parquet"
             );
-            gaps[0].message.clone()
+            gaps[0].message().clone()
         };
 
         let mut legacy = ValidationContext::new();
@@ -775,10 +1069,10 @@ mod tests {
         );
         assert!(
             warnings[0]
-                .message
+                .message()
                 .ends_with("provide season_map/season_id or recent_inflows"),
             "got: {}",
-            warnings[0].message
+            warnings[0].message()
         );
     }
 
@@ -799,6 +1093,7 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.inflow_history = vec![history_row(1, date(2026, 4, 1), date(2026, 4, 11))];
 
         let mut ctx = ValidationContext::new();
@@ -809,9 +1104,9 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality
-                    && w.entity.as_deref() == Some("Hydro 1")
-                    && w.message.contains(&format!("{expected_fraction}"))
+                w.kind() == ErrorKind::ModelQuality
+                    && w.entity.as_deref() == Some("Hydro \"FURNAS\" (id=1)")
+                    && w.message().contains(&format!("{expected_fraction}"))
             })
             .collect();
         assert_eq!(
@@ -856,6 +1151,7 @@ mod tests {
             vec![],
             vec![],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.inflow_ar_coefficients = vec![make_ar_row(1, 0, 1)];
 
         let mut ctx = ValidationContext::new();
@@ -864,9 +1160,9 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("no resolvable season")
-                    && w.message.contains("hydro 1")),
+                .any(|w| w.kind() == ErrorKind::ModelQuality
+                    && w.message().contains("no resolvable season")
+                    && w.message().contains("Hydro \"FURNAS\" (id=1)")),
             "expected the unresolvable-season zero-fill warning, got: {:?}",
             ctx.warnings()
         );
@@ -914,8 +1210,8 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("monthly-exclusive")),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains("monthly-exclusive")),
             "expected a monthly-exclusive reject from inflow_seeding, got: {:?}",
             ctx.errors()
         );
@@ -934,9 +1230,9 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("Weekly")
-                    && e.message.contains("monthly-exclusive")),
+                .any(|e| e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains("Weekly")
+                    && e.message().contains("monthly-exclusive")),
             "expected a Weekly PAR(p)-A monthly-exclusive reject, got: {errors:?}"
         );
     }
@@ -1023,18 +1319,18 @@ mod tests {
             "one warning per file, not per row, got: {warnings:?}"
         );
         assert!(
-            warnings.iter().any(|w| w.kind == ErrorKind::ModelQuality
+            warnings.iter().any(|w| w.kind() == ErrorKind::ModelQuality
                 && w.file.ends_with("inflow_history.parquet")
-                && w.message.contains('2')
-                && w.message.contains("-30")
-                && w.message.contains("hydro 2")),
+                && w.message().contains('2')
+                && w.message().contains("-30")
+                && w.message().contains("Hydro (id=2)")),
             "expected the history warning to name the count and the worst offender, got: {warnings:?}"
         );
         assert!(
-            warnings.iter().any(|w| w.kind == ErrorKind::ModelQuality
+            warnings.iter().any(|w| w.kind() == ErrorKind::ModelQuality
                 && w.file.ends_with("initial_conditions.json")
-                && w.message.contains("-4")
-                && w.message.contains("hydro 1")),
+                && w.message().contains("-4")
+                && w.message().contains("(id=1)")),
             "expected the observation warning to name its own worst offender, got: {warnings:?}"
         );
     }
@@ -1066,7 +1362,7 @@ mod tests {
             let warnings = ctx.warnings();
             assert_eq!(warnings.len(), 2, "{method:?}: {warnings:?}");
             assert!(
-                warnings.iter().all(|w| w.message.contains(expected)),
+                warnings.iter().all(|w| w.message().contains(expected)),
                 "{method:?} must state its treatment, got: {warnings:?}"
             );
         }
@@ -1107,5 +1403,157 @@ mod tests {
     #[test]
     fn test_seed_lag_depth_is_the_classical_ar_order() {
         assert_eq!(max_seed_lag_depth(&order_six_data()), 6);
+    }
+
+    #[test]
+    fn inflow_seeding_display_matches_the_pre_migration_text() {
+        use super::InflowSeedingDiagnostic as D;
+
+        let hydro = |name: &str, id: i32| EntityLabel::hydro(name, EntityId(id));
+        let negative = |field: &str, method| D::NegativeRecord {
+            field: field.to_string(),
+            count: 2,
+            worst_value_m3s: -30.0,
+            worst_hydro: hydro("ITAIPU", 2),
+            method,
+        };
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                negative("inflow_history", InflowNonNegativityMethod::None),
+                "semantic.5a.34a",
+                "2 inflow_history value(s) are negative (most negative -30 m³/s at Hydro \"ITAIPU\" (id=2)); accepted as incremental inflow, and the inflow non-negativity method `none` adds no water to a negative inflow, so a stage may become infeasible",
+            ),
+            (
+                negative("inflow_history", InflowNonNegativityMethod::Truncation),
+                "semantic.5a.34a",
+                "2 inflow_history value(s) are negative (most negative -30 m³/s at Hydro \"ITAIPU\" (id=2)); accepted as incremental inflow, and the inflow non-negativity method `truncation` lifts a negative inflow to zero at no cost",
+            ),
+            (
+                negative("recent_observations", InflowNonNegativityMethod::Penalty),
+                "semantic.5a.34a",
+                "2 recent_observations value(s) are negative (most negative -30 m³/s at Hydro \"ITAIPU\" (id=2)); accepted as incremental inflow, and the inflow non-negativity method `penalty` lets the LP add water to a negative inflow at penalties.json hydro.inflow_nonnegativity_cost",
+            ),
+            (
+                negative(
+                    "inflow_history",
+                    InflowNonNegativityMethod::TruncationWithPenalty,
+                ),
+                "semantic.5a.34a",
+                "2 inflow_history value(s) are negative (most negative -30 m³/s at Hydro \"ITAIPU\" (id=2)); accepted as incremental inflow, and the inflow non-negativity method `truncation_with_penalty` lets the LP lift a negative inflow up to zero at penalties.json hydro.inflow_nonnegativity_cost",
+            ),
+            (
+                D::AnnualComponentNotMonthly {
+                    annual_component_row_count: 12,
+                    cycle_type: SeasonCycleType::Weekly,
+                },
+                "semantic.5a.29",
+                "the study supplies 12 inflow annual component row(s) under a Weekly season cycle; PAR(p)-A (the annual/long-memory extension) is monthly-exclusive by design — declare a Monthly season cycle or remove the annual component",
+            ),
+            (
+                D::AnnualComponentNotMonthly {
+                    annual_component_row_count: 1,
+                    cycle_type: SeasonCycleType::Custom,
+                },
+                "semantic.5a.29",
+                "the study supplies 1 inflow annual component row(s) under a Custom season cycle; PAR(p)-A (the annual/long-memory extension) is monthly-exclusive by design — declare a Monthly season cycle or remove the annual component",
+            ),
+            (
+                D::ReadSlotUncovered {
+                    slot: 3,
+                    hydros: vec![hydro("FURNAS", 1), hydro("LAJES", 7)],
+                    legacy_format: false,
+                },
+                "semantic.5a.30",
+                "slot 3 lag seed requires full coverage (coverage == 1.0) at load time but is not fully covered for: Hydro \"FURNAS\" (id=1), Hydro \"LAJES\" (id=7); supply inflow_history/recent_inflows windows spanning slot 3's season occurrence",
+            ),
+            (
+                D::ReadSlotUncovered {
+                    slot: 3,
+                    hydros: vec![hydro("LAJES", 7)],
+                    legacy_format: true,
+                },
+                "semantic.5a.30",
+                "slot 3 lag seed requires full coverage (coverage == 1.0) at load time but is not fully covered for: Hydro \"LAJES\" (id=7); supply inflow_history/recent_observations windows spanning slot 3's season occurrence",
+            ),
+            (
+                D::UnreadSlotUncovered {
+                    slot: 11,
+                    hydros: vec![hydro("FURNAS", 1), hydro("LAJES", 7)],
+                },
+                "semantic.5a.31",
+                "slot 11 lag seed is not fully covered for: Hydro \"FURNAS\" (id=1), Hydro \"LAJES\" (id=7); slot 11 exceeds max(max_AR_order, L_state - n_fin) and is never read at the terminal boundary, so the partial or zero seed there is harmless",
+            ),
+            (
+                D::ConditioningPastStudyStart {
+                    hydro: hydro("FURNAS", 1),
+                    window_start: date(2025, 12, 1),
+                    window_end: date(2026, 2, 1),
+                    study_start: date(2026, 1, 1),
+                    legacy_format: false,
+                },
+                "semantic.5a.32",
+                "Hydro \"FURNAS\" (id=1): recent_inflows window [2025-12-01, 2026-02-01) extends past the study start 2026-01-01, into the solved study itself; a conditioning window must stay entirely pre-study",
+            ),
+            (
+                D::ConditioningPastStudyStart {
+                    hydro: hydro("FURNAS", 1),
+                    window_start: date(2025, 12, 1),
+                    window_end: date(2026, 2, 1),
+                    study_start: date(2026, 1, 1),
+                    legacy_format: true,
+                },
+                "semantic.5a.32",
+                "Hydro \"FURNAS\" (id=1): recent_observations window [2025-12-01, 2026-02-01) extends past the study start 2026-01-01, into the solved study itself; a conditioning window must stay entirely pre-study",
+            ),
+            (
+                D::PartialCurrentPeriod {
+                    hydro: hydro("FURNAS", 1),
+                    period_start: date(2026, 1, 1),
+                    period_end: date(2026, 1, 15),
+                    coverage: 0.5,
+                    legacy_format: false,
+                },
+                "semantic.5a.33",
+                "Hydro \"FURNAS\" (id=1): the in-progress period [2026-01-01, 2026-01-15) is covered only a fraction 0.5 of the way by inflow_history/recent_inflows; the accumulator seed reflects this partial period",
+            ),
+            (
+                D::PartialCurrentPeriod {
+                    hydro: hydro("FURNAS", 1),
+                    period_start: date(2026, 1, 1),
+                    period_end: date(2026, 1, 15),
+                    coverage: 0.5,
+                    legacy_format: true,
+                },
+                "semantic.5a.33",
+                "Hydro \"FURNAS\" (id=1): the in-progress period [2026-01-01, 2026-01-15) is covered only a fraction 0.5 of the way by inflow_history/recent_observations; the accumulator seed reflects this partial period",
+            ),
+            (
+                D::FirstSeasonUnresolved {
+                    hydros: vec![hydro("FURNAS", 1), hydro("LAJES", 7)],
+                    legacy_format: false,
+                },
+                "semantic.5a.34",
+                "Hydro \"FURNAS\" (id=1), Hydro \"LAJES\" (id=7): initial inflow lags seed to 0 — no resolvable season; provide season_map/season_id or recent_inflows",
+            ),
+            (
+                D::FirstSeasonUnresolved {
+                    hydros: vec![hydro("FURNAS", 1)],
+                    legacy_format: true,
+                },
+                "semantic.5a.34",
+                "Hydro \"FURNAS\" (id=1): initial inflow lags seed to 0 — no resolvable season; provide season_map/season_id or recent_observations",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

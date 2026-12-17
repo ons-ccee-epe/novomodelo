@@ -12,7 +12,7 @@ use novomodelo_core::{
 };
 
 use super::seasonal_stats::{SeasonalStats, build_stage_index};
-use crate::StochasticError;
+use crate::{InsufficientDataReason, StochasticError};
 
 // ---------------------------------------------------------------------------
 // AR coefficient estimation
@@ -169,12 +169,11 @@ pub fn estimate_ar_coefficients_with_season_map(
     _season_map: Option<&SeasonMap>,
 ) -> Result<Vec<ArCoefficientEstimate>, StochasticError> {
     if max_order > 0 {
-        return Err(StochasticError::InsufficientData {
-            context: format!(
-                "estimate_ar_coefficients_with_season_map called with max_order={max_order}; \
-                 only max_order=0 (white-noise) is supported"
-            ),
-        });
+        return Err(InsufficientDataReason::Internal(format!(
+            "estimate_ar_coefficients_with_season_map called with max_order={max_order}; \
+             only max_order=0 (white-noise) is supported"
+        ))
+        .into());
     }
 
     let stage_id_to_season: HashMap<i32, usize> = stages

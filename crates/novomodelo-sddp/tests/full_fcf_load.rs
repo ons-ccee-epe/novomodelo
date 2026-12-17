@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use novomodelo_core::System;
 use novomodelo_core::scenario::ScenarioSource;
 use novomodelo_io::config::{
-    BoundaryPolicy, Config, InflowResidualDistribution, SelectionMethod, SimulationRowSet,
-    StoppingRuleConfig, TrainingSelection,
+    BoundaryPolicy, BoundaryRowSet, Config, InflowResidualDistribution, SelectionMethod,
+    SimulationRowSet, StoppingRuleConfig, TrainingSelection,
 };
 use novomodelo_io::{OwnedPolicyCutRecord, read_policy_checkpoint};
 use novomodelo_sddp::cut::{CutPool, CutSet, SlotOrigin};
@@ -974,16 +974,18 @@ fn a_load_is_refused_for_a_dynamic_all_simulation_over_deactivated_cuts_only() {
 }
 
 /// What a `dynamic` run simulating `cut_set` gets from using pool `pool_id` of
-/// `policy_dir`, a 1dtoy policy, as its `policy.boundary`.
+/// `policy_dir`, a 1dtoy policy, as its `policy.boundary` under `boundary_cut_set`.
 fn reconcile_boundary_of(
     policy_dir: &Path,
     pool_id: usize,
     cut_set: SimulationRowSet,
+    boundary_cut_set: BoundaryRowSet,
 ) -> Result<BoundaryReconciliation, SddpError> {
     let case = truncated_toy_case(pool_id + 1);
     let boundary = BoundaryPolicy {
         path: policy_dir.to_str().expect("utf-8 path").to_string(),
         strict: false,
+        cut_set: boundary_cut_set,
     };
     let (system, setup) = common::fresh_system_and_setup_with(case.path(), |config| {
         dynamic_simulating(cut_set)(config);
@@ -999,8 +1001,13 @@ fn reconcile_boundary_of(
 fn a_dynamic_simulation_of_all_refuses_boundary_cuts_outside_the_active_set() {
     let (_output, policy_dir, (pool_id, held, active)) = deactivating_checkpoint();
 
-    let loaded = reconcile_boundary_of(&policy_dir, pool_id, SimulationRowSet::Active)
-        .expect("the active rows are what a dynamic lazy solve reads");
+    let loaded = reconcile_boundary_of(
+        &policy_dir,
+        pool_id,
+        SimulationRowSet::Active,
+        BoundaryRowSet::Active,
+    )
+    .expect("the active rows are what a dynamic lazy solve reads");
     assert!(
         loaded
             .cuts
@@ -1009,8 +1016,13 @@ fn a_dynamic_simulation_of_all_refuses_boundary_cuts_outside_the_active_set() {
         "power: the boundary must hold a scored inactive row"
     );
 
-    let err = reconcile_boundary_of(&policy_dir, pool_id, SimulationRowSet::All)
-        .expect_err("the boundary must be refused");
+    let err = reconcile_boundary_of(
+        &policy_dir,
+        pool_id,
+        SimulationRowSet::All,
+        BoundaryRowSet::Active,
+    )
+    .expect_err("the boundary must be refused");
     assert!(matches!(err, SddpError::Validation(_)), "{err}");
     let message = err.to_string();
     for fragment in [
@@ -1024,18 +1036,66 @@ fn a_dynamic_simulation_of_all_refuses_boundary_cuts_outside_the_active_set() {
     }
 }
 
+/// `policy.boundary.cut_set = all` sets the active flag of every boundary row and
+/// changes nothing else, `scored` included, so a `dynamic` simulation of `all`
+/// over the rows of a source that deactivated some loads.
+#[test]
+fn a_boundary_cut_set_of_all_activates_every_boundary_row() {
+    let (_output, policy_dir, (pool_id, _, _)) = deactivating_checkpoint();
+    let as_written = reconcile_boundary_of(
+        &policy_dir,
+        pool_id,
+        SimulationRowSet::Active,
+        BoundaryRowSet::Active,
+    )
+    .expect("the active rows are what a dynamic lazy solve reads");
+    assert!(
+        as_written.cuts.active_count() < as_written.cuts.len(),
+        "power: the source must have deactivated a boundary row"
+    );
+
+    let all = reconcile_boundary_of(
+        &policy_dir,
+        pool_id,
+        SimulationRowSet::All,
+        BoundaryRowSet::All,
+    )
+    .expect("every boundary row is active, so a dynamic lazy solve reads all of them");
+    assert_eq!(all.cuts.active_count(), all.cuts.len());
+    let without_flag = |loaded: &BoundaryReconciliation| {
+        loaded
+            .cuts
+            .iter()
+            .map(|record| {
+                (
+                    record.scored,
+                    record.intercept.to_bits(),
+                    record
+                        .coefficients
+                        .iter()
+                        .map(|c| c.to_bits())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(without_flag(&all), without_flag(&as_written));
+}
+
 /// 1dtoy over its first `pool_id + 1` stages as a `level1` run under a budget
 /// with two forward passes, whose `policy.boundary` is pool `pool_id` of
-/// `boundary_dir`.
+/// `boundary_dir` under `cut_set`.
 fn boundary_run_setup(
     boundary_dir: &Path,
     pool_id: usize,
     iteration_limit: u32,
+    cut_set: BoundaryRowSet,
 ) -> (TempDir, BoundaryPolicy, System, StudySetup) {
     let case = truncated_toy_case(pool_id + 1);
     let boundary = BoundaryPolicy {
         path: boundary_dir.to_str().expect("utf-8 path").to_string(),
         strict: false,
+        cut_set,
     };
     let (system, setup) = common::fresh_system_and_setup_with(case.path(), |config| {
         config.training.selection = Some(TrainingSelection::sampled(2));
@@ -1054,7 +1114,8 @@ fn boundary_run_setup(
 /// `boundary_dir`: its terminal pool holds the boundary rows with the flags of
 /// their source, and it carries the binding counters a `dynamic` resume reads.
 fn boundary_run_checkpoint(boundary_dir: &Path, pool_id: usize) -> (TempDir, PathBuf) {
-    let (case, boundary, system, mut setup) = boundary_run_setup(boundary_dir, pool_id, 2);
+    let (case, boundary, system, mut setup) =
+        boundary_run_setup(boundary_dir, pool_id, 2, BoundaryRowSet::Active);
     let reconciled = reconcile_boundary_policy(&setup, &system, &boundary, case.path())
         .expect("the boundary reconciles");
     inject_boundary_cuts(&mut setup, &reconciled.cuts).expect("inject");
@@ -1086,6 +1147,7 @@ fn a_boundary_replaces_the_loaded_terminal_pool_the_dynamic_check_reads() {
     let boundary = BoundaryPolicy {
         path: plain_dir.to_str().expect("utf-8 path").to_string(),
         strict: false,
+        cut_set: BoundaryRowSet::Active,
     };
     let (system, setup) = common::fresh_system_and_setup_with(case.path(), |config| {
         config.training.selection = Some(TrainingSelection::sampled(2));
@@ -1112,16 +1174,18 @@ fn a_boundary_replaces_the_loaded_terminal_pool_the_dynamic_check_reads() {
 
 /// A resume of a run that declared `policy.boundary` keeps the binding counters
 /// its checkpoint holds for the terminal rows and refuses a boundary whose rows
-/// differ from them; a warm start of the same checkpoint takes any boundary and
-/// restarts the counters.
+/// differ from them, from another source or under another
+/// `policy.boundary.cut_set`; a warm start of the same checkpoint takes any
+/// boundary and restarts the counters.
 #[test]
 fn a_resume_refuses_a_boundary_that_no_longer_matches_its_checkpoint() {
     let (_source, source_dir, (pool_id, _, _)) = deactivating_checkpoint();
     let (_checkpoint, checkpoint_dir) = boundary_run_checkpoint(&source_dir, pool_id);
     let (_plain, plain_dir) = toy_checkpoint(2, |_| {});
 
-    let load_then_inject = |kind: FullFcfLoadKind, boundary_dir: &Path| {
-        let (case, boundary, system, mut setup) = boundary_run_setup(boundary_dir, pool_id, 3);
+    let load_then_inject = |kind: FullFcfLoadKind, boundary_dir: &Path, cut_set: BoundaryRowSet| {
+        let (case, boundary, system, mut setup) =
+            boundary_run_setup(boundary_dir, pool_id, 3, cut_set);
         check_full_fcf_load(kind, &checkpoint_dir, &system, &setup, &mut |_| {})
             .expect("the checkpoint loads")
             .apply_to_training(&mut setup);
@@ -1145,7 +1209,8 @@ fn a_resume_refuses_a_boundary_that_no_longer_matches_its_checkpoint() {
             .collect()
     };
 
-    let (injected, loaded, resumed) = load_then_inject(FullFcfLoadKind::Resume, &source_dir);
+    let (injected, loaded, resumed) =
+        load_then_inject(FullFcfLoadKind::Resume, &source_dir, BoundaryRowSet::Active);
     injected.expect("the boundary the interrupted run used is admitted");
     assert!(
         counters(&loaded).iter().any(|&(count, _)| count > 0),
@@ -1153,7 +1218,18 @@ fn a_resume_refuses_a_boundary_that_no_longer_matches_its_checkpoint() {
     );
     assert_eq!(counters(&resumed), counters(&loaded));
 
-    let (injected, _, _) = load_then_inject(FullFcfLoadKind::Resume, &plain_dir);
+    let (injected, _, _) =
+        load_then_inject(FullFcfLoadKind::Resume, &source_dir, BoundaryRowSet::All);
+    let message = injected
+        .expect_err("a resume under another policy.boundary.cut_set is refused")
+        .to_string();
+    assert!(
+        message.contains("active flag (false in the checkpoint, true in the boundary)"),
+        "{message}"
+    );
+
+    let (injected, _, _) =
+        load_then_inject(FullFcfLoadKind::Resume, &plain_dir, BoundaryRowSet::Active);
     let err = injected.expect_err("another boundary is refused");
     assert!(matches!(err, SddpError::Validation(_)), "{err}");
     let message = err.to_string();
@@ -1165,7 +1241,11 @@ fn a_resume_refuses_a_boundary_that_no_longer_matches_its_checkpoint() {
         assert!(message.contains(fragment), "{message}");
     }
 
-    let (injected, _, restarted) = load_then_inject(FullFcfLoadKind::WarmStart, &plain_dir);
+    let (injected, _, restarted) = load_then_inject(
+        FullFcfLoadKind::WarmStart,
+        &plain_dir,
+        BoundaryRowSet::Active,
+    );
     injected.expect("a warm start takes any boundary");
     assert!(counters(&restarted).iter().all(|&c| c == (0, 0)));
 }
@@ -1188,6 +1268,7 @@ fn a_dynamic_simulation_of_all_loads_boundary_cuts_a_cap_evicted() {
         &output.path().join(&source.policy_path),
         pool_id,
         SimulationRowSet::All,
+        BoundaryRowSet::Active,
     )
     .expect("a boundary row outside the active set that is unscored is in neither set");
     assert!(

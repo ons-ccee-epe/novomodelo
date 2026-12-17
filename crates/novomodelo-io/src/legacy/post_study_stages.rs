@@ -55,6 +55,9 @@ use serde_json::json;
 
 use crate::LoadError;
 use crate::boundary::checks::check_bound_values;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::legacy::LegacyReason;
 use crate::windowed_history::parse_iso_date;
 
 /// Format of a deck's `post_study_stages.json`.
@@ -161,7 +164,7 @@ pub(crate) fn parse_post_study_file(
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawPostStudyStagesFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     let format = PostStudyFormat::Present {
         thermal_stages: raw.thermal_stages.is_some(),
@@ -202,7 +205,7 @@ pub(crate) fn parse_post_study_file(
 /// ascending by `start_date`.
 fn convert_stages(
     entries: &[RawPostStudyStage],
-    key: &str,
+    key: &'static str,
     path: &Path,
 ) -> Result<Vec<PostStudyStage>, LoadError> {
     let mut stages: Vec<PostStudyStage> = Vec::with_capacity(entries.len());
@@ -214,17 +217,19 @@ fn convert_stages(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{key}[{i}].duration_hours"),
-                message: format!(
-                    "duration_hours must be a finite number > 0.0, got {}",
-                    entry.duration_hours
-                ),
+                reason: SchemaReason::Legacy(LegacyReason::DurationNotPositive {
+                    value: entry.duration_hours,
+                }),
             });
         }
         if !seen.insert(start_date) {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{key}[{i}].start_date"),
-                message: format!("duplicate start_date {start_date} in {key}"),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateStartDate {
+                    start_date,
+                    key,
+                })),
             });
         }
         stages.push(PostStudyStage {
@@ -261,21 +266,20 @@ fn convert_thermal_bounds(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("thermal_bounds[{i}].post_study_stage_index"),
-                message: format!(
-                    "post_study_stage_index {} is out of range for {num_stages} post-study \
-                     stage(s)",
-                    entry.post_study_stage_index
-                ),
+                reason: SchemaReason::Legacy(LegacyReason::StageIndexOutOfRange {
+                    index: entry.post_study_stage_index,
+                    num_stages,
+                }),
             });
         }
         if !seen.insert((entry.thermal_id, entry.post_study_stage_index)) {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("thermal_bounds[{i}]"),
-                message: format!(
-                    "duplicate (thermal_id {}, post_study_stage_index {}) in thermal_bounds",
-                    entry.thermal_id, entry.post_study_stage_index
-                ),
+                reason: SchemaReason::Legacy(LegacyReason::DuplicateThermalBound {
+                    thermal_id: entry.thermal_id,
+                    index: entry.post_study_stage_index,
+                }),
             });
         }
         bounds.push(PostStudyThermalBound {
@@ -371,8 +375,11 @@ mod tests {
           "thermal_stages": [{ "start_date": "2026-11-01", "duration_hours": 720.0 }],
           "thermal_bounds": [{ "thermal_id": 1, "post_study_stage_index": 0, "cost_per_mwh": 1.0, "min_mw": 10.0, "max_mw": 5.0 }]
         }"#;
-        match parse_err(json) {
-            LoadError::SchemaError { message, .. } => assert!(message.contains("max_mw")),
+        let err = parse_err(json);
+        match &err {
+            LoadError::SchemaError { .. } => {
+                assert!(err.schema_message().unwrap().contains("max_mw"));
+            }
             other => panic!("expected SchemaError, got {other:?}"),
         }
     }
@@ -400,8 +407,11 @@ mod tests {
             { "thermal_id": 1, "post_study_stage_index": 0, "cost_per_mwh": 2.0, "min_mw": 0.0, "max_mw": 6.0 }
           ]
         }"#;
-        match parse_err(json) {
-            LoadError::SchemaError { message, .. } => assert!(message.contains("duplicate")),
+        let err = parse_err(json);
+        match &err {
+            LoadError::SchemaError { .. } => {
+                assert!(err.schema_message().unwrap().contains("duplicate"));
+            }
             other => panic!("expected SchemaError, got {other:?}"),
         }
     }
@@ -415,7 +425,8 @@ mod tests {
     #[test]
     fn test_stages_key_rejected() {
         match parse_err(r#"{ "stages": [], "thermal_bounds": [] }"#) {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(message.contains("unknown field `stages`"), "{message}");
             }
             other => panic!("expected ParseError, got {other:?}"),
@@ -553,10 +564,15 @@ mod tests {
           { "start_date": "2026-11-01", "duration_hours": 720.0 },
           { "start_date": "2026-11-01", "duration_hours": 744.0 }
         ] }"#;
-        match parse_err(water) {
-            LoadError::SchemaError { field, message, .. } => {
+        let err = parse_err(water);
+        match &err {
+            LoadError::SchemaError { field, .. } => {
                 assert_eq!(field, "water_bucket_stages[1].start_date");
-                assert!(message.contains("in water_bucket_stages"));
+                assert!(
+                    err.schema_message()
+                        .unwrap()
+                        .contains("in water_bucket_stages")
+                );
             }
             other => panic!("expected SchemaError, got {other:?}"),
         }

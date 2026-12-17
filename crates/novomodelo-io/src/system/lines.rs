@@ -40,6 +40,8 @@
 //! 1. No two lines share the same `id`.
 //! 2. `direct_mw >= 0.0` and `reverse_mw >= 0.0`.
 //! 3. `losses_percent >= 0.0` (defaults to 0.0 when absent).
+//! 4. `exchange_cost > 0.0` when given, the range of `line.exchange_cost` in
+//!    `penalties.json`.
 //!
 //! Cross-reference validation (e.g., checking that `source_bus_id` and `target_bus_id`
 //! exist in the bus registry) is deferred to Layer 3.
@@ -55,6 +57,9 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::LoadError;
+use crate::penalty_range::{OwnerKind, PenaltyOwner};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// Root object of `lines.json`.
 #[derive(Deserialize)]
@@ -91,7 +96,7 @@ pub(crate) struct RawLine {
     exit_stage_id: Option<i32>,
     /// Nested capacity object with direct and reverse MW limits.
     capacity: RawLineCapacity,
-    /// Optional entity-level exchange cost override ($/`MWh`).
+    /// Optional entity-level exchange cost override ($/`MWh`). Must be > 0.
     /// When absent, falls back to `line.exchange_cost` in `penalties.json`.
     #[serde(default)]
     exchange_cost: Option<f64>,
@@ -131,6 +136,7 @@ pub(crate) struct RawLineCapacity {
 /// | Duplicate `id` within the lines array         | [`LoadError::SchemaError`] |
 /// | Negative `direct_mw` or `reverse_mw`          | [`LoadError::SchemaError`] |
 /// | Negative `losses_percent`                     | [`LoadError::SchemaError`] |
+/// | `exchange_cost` given and not above 0         | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -151,7 +157,7 @@ pub fn parse_lines(
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawLineFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw_lines(&raw, path)?;
 
@@ -163,6 +169,7 @@ fn validate_raw_lines(raw: &RawLineFile, path: &Path) -> Result<(), LoadError> {
     for (i, line) in raw.lines.iter().enumerate() {
         validate_line_capacity(&line.capacity, i, path)?;
         validate_losses_percent(line.losses_percent, i, path)?;
+        validate_exchange_cost(line.exchange_cost, line.id, i, path)?;
     }
     Ok(())
 }
@@ -174,7 +181,10 @@ fn validate_no_duplicate_line_ids(lines: &[RawLine], path: &Path) -> Result<(), 
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("lines[{i}].id"),
-                message: format!("duplicate id {} in lines array", line.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: line.id,
+                    array: "lines",
+                })),
             });
         }
     }
@@ -190,14 +200,20 @@ fn validate_line_capacity(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("lines[{line_index}].capacity.direct_mw"),
-            message: format!("direct_mw must be >= 0.0, got {}", capacity.direct_mw),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "direct_mw".to_owned(),
+                value: capacity.direct_mw,
+            })),
         });
     }
     if capacity.reverse_mw < 0.0 {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("lines[{line_index}].capacity.reverse_mw"),
-            message: format!("reverse_mw must be >= 0.0, got {}", capacity.reverse_mw),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "reverse_mw".to_owned(),
+                value: capacity.reverse_mw,
+            })),
         });
     }
     Ok(())
@@ -212,10 +228,31 @@ fn validate_losses_percent(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("lines[{line_index}].losses_percent"),
-            message: format!("losses_percent must be >= 0.0, got {losses_percent}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "losses_percent".to_owned(),
+                value: losses_percent,
+            })),
         });
     }
     Ok(())
+}
+
+fn validate_exchange_cost(
+    exchange_cost: Option<f64>,
+    line_id: i32,
+    line_index: usize,
+    path: &Path,
+) -> Result<(), LoadError> {
+    let Some(value) = exchange_cost else {
+        return Ok(());
+    };
+    PenaltyOwner::entity(OwnerKind::Line, EntityId(line_id))
+        .check("exchange_cost", value)
+        .map_err(|reason| LoadError::SchemaError {
+            path: path.to_path_buf(),
+            field: format!("lines[{line_index}].exchange_cost"),
+            reason: SchemaReason::Penalties(reason),
+        })
 }
 
 fn convert_lines(
@@ -355,14 +392,14 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("lines[1].id"),
                     "field should contain 'lines[1].id', got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "duplicate id 5 in lines array"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -386,14 +423,14 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("direct_mw"),
                     "field should contain 'direct_mw', got: {field}"
                 );
-                assert!(
-                    message.contains(">= 0.0"),
-                    "message should mention >= 0.0, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "direct_mw must be >= 0.0, got -100"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -415,14 +452,14 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("reverse_mw"),
                     "field should contain 'reverse_mw', got: {field}"
                 );
-                assert!(
-                    message.contains(">= 0.0"),
-                    "message should mention >= 0.0, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "reverse_mw must be >= 0.0, got -50"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -445,18 +482,91 @@ mod tests {
         let global = make_global();
         let err = parse_lines(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("losses_percent"),
                     "field should contain 'losses_percent', got: {field}"
                 );
-                assert!(
-                    message.contains(">= 0.0"),
-                    "message should mention >= 0.0, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "losses_percent must be >= 0.0, got -1"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_zero_entity_exchange_cost_names_the_line() {
+        let json = r#"{
+          "lines": [
+            {
+              "id": 7, "name": "Alpha", "operational_start_date": "2024-01-01", "source_bus_id": 0, "target_bus_id": 1,
+              "capacity": { "direct_mw": 100.0, "reverse_mw": 100.0 },
+              "exchange_cost": 0.0
+            }
+          ]
+        }"#;
+        let f = write_json(json);
+        let global = make_global();
+        let err = parse_lines(f.path(), &global).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
+                assert_eq!(field, "lines[0].exchange_cost");
+                assert_eq!(message, "penalty value must be > 0.0, got 0 (line 7)");
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_negative_entity_exchange_cost_rejected() {
+        let json = r#"{
+          "lines": [
+            {
+              "id": 0, "name": "Alpha", "operational_start_date": "2024-01-01", "source_bus_id": 0, "target_bus_id": 1,
+              "capacity": { "direct_mw": 100.0, "reverse_mw": 100.0 },
+              "exchange_cost": -1.0
+            }
+          ]
+        }"#;
+        let f = write_json(json);
+        let global = make_global();
+        let err = parse_lines(f.path(), &global).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
+                assert_eq!(field, "lines[0].exchange_cost");
+                assert!(
+                    message.contains("> 0.0, got -1"),
+                    "message should mention > 0.0, got: {message}"
+                );
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_positive_or_absent_entity_exchange_cost_accepted() {
+        let json = r#"{
+          "lines": [
+            {
+              "id": 0, "name": "Alpha", "operational_start_date": "2024-01-01", "source_bus_id": 0, "target_bus_id": 1,
+              "capacity": { "direct_mw": 100.0, "reverse_mw": 100.0 },
+              "exchange_cost": 1e-6
+            },
+            {
+              "id": 1, "name": "Beta", "operational_start_date": "2024-01-01", "source_bus_id": 1, "target_bus_id": 2,
+              "capacity": { "direct_mw": 200.0, "reverse_mw": 200.0 }
+            }
+          ]
+        }"#;
+        let f = write_json(json);
+        let global = make_global();
+        let lines = parse_lines(f.path(), &global).unwrap();
+        assert!((lines[0].exchange_cost - 1e-6).abs() < f64::EPSILON);
+        assert!((lines[1].exchange_cost - global.line_exchange_cost).abs() < f64::EPSILON);
     }
 
     // ── declaration-order invariance ──────────────────────────────────────────

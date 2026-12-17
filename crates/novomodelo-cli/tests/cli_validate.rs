@@ -1,6 +1,6 @@
 //! Integration tests for the `novomodelo validate` subcommand.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs;
 use std::path::Path;
@@ -11,22 +11,45 @@ use arrow::array::{ArrayRef, Float64Array, Int32Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
-use novomodelo_core::EntityId;
-use novomodelo_io::InflowSeasonalStatsRow;
+use novomodelo_core::{EntityId, EntityLabel};
 use novomodelo_io::output::write_inflow_seasonal_stats;
+use novomodelo_io::schema_reason::config::ConfigReason;
+use novomodelo_io::validation::diagnostic::{
+    Diagnostic, HydroDiagnostic, PostStudyFormatDiagnostic, StructuralDiagnostic,
+};
+use novomodelo_io::{InflowSeasonalStatsRow, SOFTWARE_NAME, SchemaReason, StateFamily};
+use novomodelo_sddp::ValidationReason;
+use novomodelo_sddp::cut_selection::CutSelectionConfigError;
+use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
+use novomodelo_sddp::solver_phase::Phase;
 use novomodelo_sddp::test_support::decks::committed_decks;
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
+use novomodelo_sddp::validation_reason::{
+    InflowResidualWarning, NonpositiveMeanHydro, ParamsReason, PolicyLoadReason, SetupReason,
+};
+use novomodelo_sddp::{DroppedSourceDetail, DroppedSourceGroup, SddpError, SupersetSummary};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
 mod common;
+use common::golden::{Rule, assert_golden, assert_neutral, normalize};
+use common::i18n::{
+    Active as T, CommandText, DiagnosticText, ErrorText, PayloadText, ProgressText,
+};
 use common::{
     PENALTIES_JSON, copy_dir_recursive, snapshot_files, write_supplied_opening_tree_case,
 };
 
 // ── fixture helpers ───────────────────────────────────────────────────────────
+
+fn policy_mismatch(software: &str, version: &str) -> String {
+    T.sddp_error(&SddpError::PolicySoftwareMismatch {
+        policy_software: Some(software.to_string()),
+        policy_version: version.to_string(),
+    })
+}
 
 fn novomodelo() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("novomodelo"))
@@ -93,6 +116,13 @@ fn make_valid_case(dir: &TempDir) {
     write_file(root, "system/thermals.json", THERMALS_JSON);
 }
 
+fn make_warning_case(dir: &TempDir) {
+    make_valid_case(dir);
+    let mut config: serde_json::Value = serde_json::from_str(CONFIG_JSON).unwrap();
+    config["training"]["cut_selection"] = serde_json::json!({ "max_active_per_stage": 5 });
+    write_file(dir.path(), "config.json", &config.to_string());
+}
+
 #[test]
 fn valid_case_exits_0() {
     let dir = TempDir::new().unwrap();
@@ -111,7 +141,7 @@ fn valid_case_stdout_contains_buses_count() {
         .args(["validate", dir.path().to_str().unwrap()])
         .assert()
         .success()
-        .stdout(predicate::str::contains("buses,"));
+        .stdout(predicate::str::contains(T.validate_valid_case(1, 0, 0, 0)));
 }
 
 #[test]
@@ -136,7 +166,7 @@ fn missing_buses_json_stdout_contains_error() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("error"));
+        .stdout(predicate::str::contains(T::ERROR_LABEL));
 }
 
 #[test]
@@ -200,6 +230,102 @@ fn missing_buses_json_json_mode_emits_parseable_error_object() {
     );
 }
 
+fn run_scrubbed(args: &[&str]) -> (Option<i32>, String, String) {
+    let output = common::novomodelo_scrubbed().args(args).output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn case_mask(case: &Path) -> [Rule; 1] {
+    [Rule::Substitute {
+        expected: case.to_str().unwrap().to_owned(),
+        placeholder: "<CASE>",
+    }]
+}
+
+fn make_missing_buses_case(dir: &TempDir) {
+    make_valid_case(dir);
+    fs::remove_file(dir.path().join("system/buses.json")).unwrap();
+}
+
+#[test]
+fn golden_validate_warnings() {
+    let dir = TempDir::new().unwrap();
+    make_warning_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", case]);
+    assert_eq!(code, Some(0));
+    let rules = case_mask(dir.path());
+    assert_golden("e2e/validate-warnings.stdout", &normalize(&stdout, &rules));
+    assert_golden("e2e/validate-warnings.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_error() {
+    let dir = TempDir::new().unwrap();
+    make_missing_buses_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", case]);
+    assert_eq!(code, Some(1));
+    let rules = case_mask(dir.path());
+    assert_golden("e2e/validate-error.stdout", &normalize(&stdout, &rules));
+    assert_golden("e2e/validate-error.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_error_color() {
+    let dir = TempDir::new().unwrap();
+    make_missing_buses_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "always", "validate", case]);
+    assert_eq!(code, Some(1));
+    let rules = case_mask(dir.path());
+    assert_golden(
+        "e2e/validate-error-color.stdout",
+        &normalize(&stdout, &rules),
+    );
+    assert_golden("e2e/validate-error-color.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_json_warnings() {
+    let dir = TempDir::new().unwrap();
+    make_warning_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", "--json", case]);
+    assert_eq!(code, Some(0));
+    assert_neutral("e2e/validate-json-warnings.stdout", &stdout);
+    assert_golden("e2e/validate-json-warnings.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_json_missing_case() {
+    let (code, stdout, stderr) = run_scrubbed(&[
+        "--color",
+        "never",
+        "validate",
+        "--json",
+        "/nonexistent/novomodelo-golden-case",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_neutral("e2e/validate-json-missing-case.stdout", &stdout);
+    assert_golden("e2e/validate-json-missing-case.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_json_error() {
+    let dir = TempDir::new().unwrap();
+    make_missing_buses_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", "--json", case]);
+    assert_eq!(code, Some(1));
+    assert_neutral("e2e/validate-json-error.stdout", &stdout);
+    assert_golden("e2e/validate-json-error.stderr", &stderr);
+}
+
 /// stderr must NOT carry the "run `novomodelo validate`" hint — that would point the
 /// user back at the very command they just ran.
 #[test]
@@ -212,9 +338,9 @@ fn validate_failure_report_in_stdout_not_stderr() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("error"))
+        .stdout(predicate::str::contains(T::ERROR_LABEL))
         .stderr(predicate::str::contains("buses.json").not())
-        .stderr(predicate::str::contains("run `novomodelo validate`").not());
+        .stderr(predicate::str::contains(T::VALIDATE_HINT).not());
 }
 
 /// The offending path must surface exactly once: the relative prefix and the
@@ -380,7 +506,14 @@ fn validate_reports_a_negative_row_activity_tolerance() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("cut_selection config error"))
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::Params(ParamsReason::CutSelection(
+                CutSelectionConfigError::ToleranceNotNonNegative {
+                    name: "row_activity_tolerance",
+                    value: -1.0,
+                },
+            )),
+        )))
         .stdout(predicate::str::contains("row_activity_tolerance"));
 }
 
@@ -590,7 +723,9 @@ fn validate_rejects_a_budget_with_enumerated_training() {
         .failure()
         .code(1)
         .stdout(predicate::str::contains("max_active_per_stage"))
-        .stdout(predicate::str::contains("enumerated"));
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::Setup(SetupReason::BudgetUnderEnumerated),
+        )));
 }
 
 /// A `dynamic` violation tolerance below a phase's primal feasibility tolerance
@@ -626,7 +761,13 @@ fn validate_rejects_a_violation_tolerance_below_the_solver_tolerance() {
         .failure()
         .code(1)
         .stdout(predicate::str::contains("violation_tolerance"))
-        .stdout(predicate::str::contains("primal feasibility tolerance"));
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::Setup(SetupReason::ViolationToleranceBelowSolverTolerance {
+                value: 1e-10,
+                phase: Phase::Backward,
+                tolerance: Phase::Backward.profile().primal_feasibility_tolerance,
+            }),
+        )));
 
     #[cfg(feature = "highs")]
     {
@@ -644,7 +785,13 @@ fn validate_rejects_a_violation_tolerance_below_the_solver_tolerance() {
         validate()
             .failure()
             .code(1)
-            .stdout(predicate::str::contains("of the forward solver profile"));
+            .stdout(predicate::str::contains(T.validation_reason(
+                &ValidationReason::Setup(SetupReason::ViolationToleranceBelowSolverTolerance {
+                    value: 1e-8,
+                    phase: Phase::Forward,
+                    tolerance: 1e-7,
+                }),
+            )));
     }
 }
 
@@ -683,11 +830,7 @@ fn validate_rejects_a_removed_selection_method() {
 #[test]
 fn validate_prints_the_budget_below_forward_passes_warning_once() {
     let dir = TempDir::new().unwrap();
-    make_valid_case(&dir);
-
-    let mut config: serde_json::Value = serde_json::from_str(CONFIG_JSON).unwrap();
-    config["training"]["cut_selection"] = serde_json::json!({ "max_active_per_stage": 5 });
-    write_file(dir.path(), "config.json", &config.to_string());
+    make_warning_case(&dir);
     let output = novomodelo()
         .env_remove("RUST_LOG")
         .args(["validate", dir.path().to_str().unwrap()])
@@ -697,9 +840,7 @@ fn validate_prints_the_budget_below_forward_passes_warning_once() {
     assert!(output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(
-        stderr
-            .matches("max_active_per_stage (5) is less than forward_passes (10)")
-            .count(),
+        stderr.matches("max_active_per_stage (5)").count(),
         1,
         "{stderr}"
     );
@@ -710,7 +851,9 @@ fn validate_prints_the_budget_below_forward_passes_warning_once() {
 /// config stays valid so the failure is unambiguously the simulation source.
 #[test]
 fn invalid_simulation_scenario_source_fails_validate_and_run() {
-    const MSG: &str = "historical scheme is only valid for the inflow class";
+    let msg = T.schema_reason(&SchemaReason::Config(
+        ConfigReason::HistoricalSchemeNotInflow,
+    ));
 
     let dir = TempDir::new().unwrap();
     make_valid_case(&dir);
@@ -725,13 +868,13 @@ fn invalid_simulation_scenario_source_fails_validate_and_run() {
         .args(["validate", dir.path().to_str().unwrap()])
         .assert()
         .failure()
-        .stdout(predicate::str::contains(MSG));
+        .stdout(predicate::str::contains(msg.as_str()));
 
     novomodelo()
         .args(["run", dir.path().to_str().unwrap()])
         .assert()
         .failure()
-        .stderr(predicate::str::contains(MSG));
+        .stderr(predicate::str::contains(msg.as_str()));
 }
 
 #[test]
@@ -775,12 +918,16 @@ fn simulation_out_of_sample_with_its_own_seed_passes_validate_and_run() {
 
 #[test]
 fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent() {
-    const NONPOSITIVE_MEAN: &str = "modeling.inflow_residual.distribution = \"lognormal_3p\": \
-        the seasonal mean inflow is <= 0 at hydro 0 (stages 0, 2); there the inflow takes the \
-        normal residual whenever its conditional mean is not positive";
-    const NEGATIVE_INFLOW: &str = "modeling.inflow_residual.distribution = \"lognormal_3p\" \
-        with modeling.inflow_non_negativity.method = \"none\": an inflow that takes the normal \
-        residual can be negative";
+    let nonpositive_mean =
+        T.inflow_residual_warning(&InflowResidualWarning::NonpositiveSeasonalMeans {
+            named: vec![NonpositiveMeanHydro {
+                hydro: EntityLabel::hydro("FURNAS", EntityId(0)),
+                seasons: vec![],
+                stages: vec![(0, 0), (2, 2)],
+            }],
+            unnamed: 0,
+        });
+    let negative_inflow = T.inflow_residual_warning(&InflowResidualWarning::NegativeInflowPossible);
 
     let dir = TempDir::new().unwrap();
     copy_dir_recursive(&common::case_dir("1dtoy"), dir.path());
@@ -793,6 +940,11 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
         serde_json::json!([{ "type": "iteration_limit", "limit": 2 }]);
     config["simulation"]["selection"]["num_scenarios"] = serde_json::json!(4);
     fs::write(&config_path, config.to_string()).unwrap();
+    let hydros_path = dir.path().join("system/hydros.json");
+    let mut hydros: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hydros_path).unwrap()).unwrap();
+    hydros["hydros"][0]["name"] = serde_json::json!("FURNAS");
+    fs::write(&hydros_path, hydros.to_string()).unwrap();
     let rows: Vec<_> = (0..4)
         .map(|stage_id| InflowSeasonalStatsRow {
             hydro_id: EntityId(0),
@@ -812,7 +964,7 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
-    for message in [NONPOSITIVE_MEAN, NEGATIVE_INFLOW] {
+    for message in [&nonpositive_mean, &negative_inflow] {
         assert_eq!(stdout.matches(message).count(), 1, "stdout: {stdout}");
     }
 
@@ -830,10 +982,10 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
     let run_stdout = String::from_utf8_lossy(&run.stdout);
     let run_stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        run_stdout.contains("Training"),
+        run_stdout.contains(&T.training_log_starting(2)),
         "run did not reach training: {run_stdout}{run_stderr}"
     );
-    for message in [NONPOSITIVE_MEAN, NEGATIVE_INFLOW] {
+    for message in [&nonpositive_mean, &negative_inflow] {
         assert!(!run_stdout.contains(message), "stdout: {run_stdout}");
         assert!(!run_stderr.contains(message), "stderr: {run_stderr}");
     }
@@ -846,6 +998,7 @@ fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
     let hydros_path = dir.path().join("system/hydros.json");
     let mut hydros: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&hydros_path).unwrap()).unwrap();
+    hydros["hydros"][0]["name"] = serde_json::json!("FURNAS");
     hydros["hydros"][0]["entry_stage_id"] = serde_json::json!(2);
     fs::write(&hydros_path, hydros.to_string()).unwrap();
     fs::create_dir_all(dir.path().join("constraints")).unwrap();
@@ -864,10 +1017,16 @@ fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
         .success();
 
     let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
-    let warning = "warning: constraints/hydro_bounds.parquet: A minimum outflow has no effect \
-        before a hydro enters operation or starts filling, or after it leaves operation, at 1 \
-        (hydro, stage) pair(s): Hydro 0 at stage 0 (20)";
-    assert_eq!(stdout.matches(warning).count(), 1, "stdout: {stdout}");
+    let finding = T.diagnostic(&Diagnostic::Hydro(
+        HydroDiagnostic::PrefillingMinOutflowIgnored {
+            ignored: vec![(EntityLabel::hydro("FURNAS", EntityId(0)), 0, 20.0)],
+        },
+    ));
+    let warning = format!(
+        "{} constraints/hydro_bounds.parquet: {finding}",
+        T::WARNING_LABEL
+    );
+    assert_eq!(stdout.matches(&warning).count(), 1, "stdout: {stdout}");
 }
 
 #[test]
@@ -1378,6 +1537,33 @@ fn append_simulation_only_policy(dir: &Path) {
     );
 }
 
+/// The text of the boundary line `novomodelo validate` prints, up to the boundary date.
+fn boundary_priced_start() -> String {
+    let probe = T.validate_boundary_priced("DATE", 0, 0);
+    probe[..probe.find("DATE").unwrap()].to_owned()
+}
+
+/// The `(cuts, active)` counts of the boundary line `novomodelo validate` prints.
+fn boundary_cut_counts(dir: &Path) -> (usize, usize) {
+    let output = novomodelo()
+        .args(["validate", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    let start = boundary_priced_start();
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with(&start))
+        .unwrap_or_else(|| panic!("no boundary line in: {stdout}"));
+    let mut counts = line
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .filter(|count| !count.is_empty());
+    let active = counts.next().unwrap();
+    let cuts = counts.next().unwrap();
+    (cuts.parse().unwrap(), active.parse().unwrap())
+}
+
 fn validate_json(dir: &Path) -> (std::process::Output, serde_json::Value) {
     let output = novomodelo()
         .args(["validate", dir.to_str().unwrap(), "--json"])
@@ -1404,8 +1590,8 @@ fn boundary_report_summary_prints_and_exits_0() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let date_pos = stdout.find("boundary policy priced at 2024-03-01");
-    let summary_pos = stdout.find("boundary reconciliation:");
+    let date_pos = stdout.find(&format!("{}2024-03-01", boundary_priced_start()));
+    let summary_pos = stdout.find(&T.validate_boundary_reconciliation(""));
     assert!(
         date_pos.is_some() && summary_pos.is_some() && date_pos < summary_pos,
         "boundary date line must precede the reconciliation summary: {stdout}"
@@ -1470,7 +1656,9 @@ fn boundary_relative_path_resolves_against_case_dir_not_output_dir() {
         .args(["validate", dir.path().to_str().unwrap()])
         .assert()
         .success()
-        .stdout(predicate::str::contains("boundary reconciliation:"));
+        .stdout(predicate::str::contains(
+            T.validate_boundary_reconciliation(""),
+        ));
 }
 
 /// `--json` emits a single, parseable JSON object carrying the per-family
@@ -1537,8 +1725,11 @@ fn boundary_mismatched_hydro_set_exits_nonzero_and_names_hydro() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("hydro 0"))
-        .stdout(predicate::str::contains("different set of plants"));
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::PolicyLoad(PolicyLoadReason::BoundaryPlantsNotPriced {
+                hydros: vec![EntityLabel::hydro("H", EntityId(0))],
+            }),
+        )));
 }
 
 /// A run that does not train never injects its boundary, so `validate` does not
@@ -1560,7 +1751,11 @@ fn boundary_is_reconciled_only_when_the_run_trains() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("different set of plants"));
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::PolicyLoad(PolicyLoadReason::BoundaryPlantsNotPriced {
+                hydros: vec![EntityLabel::hydro("H", EntityId(0))],
+            }),
+        )));
 
     let config_path = target_dir.path().join("config.json");
     let mut config: serde_json::Value =
@@ -1605,7 +1800,7 @@ fn boundary_mismatched_hydro_set_json_mode_reports_boundary_reconciliation_error
     assert!(
         value["error"]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("hydro 0")),
+            .is_some_and(|m| m.contains(r#"does not price Hydro "H" (id=0);"#)),
         "expected the offending hydro named in the message, got: {value}"
     );
 }
@@ -1632,7 +1827,7 @@ fn boundary_superset_source_exits_zero_and_reports_the_drop_in_json() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        !stdout.contains("warning:") && !stderr.contains("warning:"),
+        !stdout.contains(T::WARNING_LABEL) && !stderr.contains(T::WARNING_LABEL),
         "boundary path must never warn: stdout={stdout:?} stderr={stderr:?}"
     );
     assert!(
@@ -1656,10 +1851,9 @@ fn boundary_superset_source_exits_zero_and_reports_the_drop_in_json() {
     assert!(value["report"]["straddling_slots"].is_array());
 }
 
-/// A superset source's dropped source-study ids are printed on a line of the boundary summary,
-/// which is information, not a warning: the exit code stays 0.
-#[test]
-fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
+/// A target case whose boundary policy is a one-hydro-larger source; the source directory is
+/// returned so it outlives the validate run.
+fn superset_boundary_case() -> (TempDir, TempDir) {
     let target_dir = TempDir::new().unwrap();
     write_boundary_case(target_dir.path(), 0);
     run_case(target_dir.path());
@@ -1669,6 +1863,14 @@ fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
     run_case(source_dir.path());
 
     append_boundary_policy(target_dir.path(), &source_dir.path().join("output/policy"));
+    (target_dir, source_dir)
+}
+
+/// A superset source's dropped source-study ids are printed on a line of the boundary summary,
+/// which is information, not a warning: the exit code stays 0.
+#[test]
+fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
+    let (target_dir, _source_dir) = superset_boundary_case();
 
     let output = novomodelo()
         .args(["validate", target_dir.path().to_str().unwrap()])
@@ -1681,16 +1883,42 @@ fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
         "stdout={stdout:?} stderr={stderr:?}"
     );
     assert!(
-        !stdout.contains("warning:") && !stderr.contains("warning:"),
+        !stdout.contains(T::WARNING_LABEL) && !stderr.contains(T::WARNING_LABEL),
         "the dropped ids are not a warning: stdout={stdout:?} stderr={stderr:?}"
     );
     assert!(
         stdout.lines().any(|line| {
-            line.starts_with("boundary reconciliation: ")
-                && line.contains("source-study ids: storage 1")
+            line.starts_with(&T.validate_boundary_reconciliation(""))
+                && line.contains(&T.boundary_dropped_detail(&DroppedSourceDetail {
+                    summary: SupersetSummary {
+                        total: 1,
+                        per_family: vec![(Some(StateFamily::HydroStorage), 1)],
+                    },
+                    groups: vec![DroppedSourceGroup {
+                        family: Some(StateFamily::HydroStorage),
+                        ids: vec![1],
+                        span: None,
+                    }],
+                }))
         }),
         "stdout={stdout:?}"
     );
+}
+
+#[test]
+fn payload_probe_boundary_matches_golden() {
+    let (target_dir, source_dir) = superset_boundary_case();
+    let target = target_dir.path().to_str().unwrap();
+
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", target]);
+    assert_eq!(code, Some(0), "stdout={stdout:?} stderr={stderr:?}");
+    for dir in [target_dir.path(), source_dir.path()] {
+        assert!(
+            !stdout.contains(dir.to_str().unwrap()),
+            "the boundary stdout must not carry a case path: stdout={stdout:?}"
+        );
+    }
+    assert_golden("e2e/payload-probe-boundary.stdout", &stdout);
 }
 
 /// The same superset under `policy.boundary.strict = true` is a reject:
@@ -1718,7 +1946,7 @@ fn boundary_superset_source_under_strict_exits_nonzero_and_names_the_family() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        !stdout.contains("warning:") && !stderr.contains("warning:"),
+        !stdout.contains(T::WARNING_LABEL) && !stderr.contains(T::WARNING_LABEL),
         "boundary path must never warn: stdout={stdout:?} stderr={stderr:?}"
     );
     assert_eq!(
@@ -1727,10 +1955,15 @@ fn boundary_superset_source_under_strict_exits_nonzero_and_names_the_family() {
         "stdout={stdout:?} stderr={stderr:?}"
     );
     assert!(
-        stdout.contains("price entities this study does not model"),
+        stdout.contains(&T.boundary_dropped_detail(&DroppedSourceDetail {
+            summary: SupersetSummary {
+                total: 1,
+                per_family: vec![(Some(StateFamily::HydroStorage), 1)],
+            },
+            groups: vec![],
+        })),
         "stdout={stdout:?}"
     );
-    assert!(stdout.contains("(storage: 1)"), "stdout={stdout:?}");
     assert!(
         stdout.contains("policy.boundary.strict"),
         "stdout={stdout:?}"
@@ -1826,17 +2059,10 @@ fn warm_start_refuses_a_policy_written_by_another_version() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by novomodelo 0.0.1"))
-        .stderr(predicate::str::contains(format!(
-            "this is novomodelo {}",
-            env!("CARGO_PKG_VERSION")
+        .stderr(predicate::str::contains(policy_mismatch(
+            SOFTWARE_NAME,
+            "0.0.1",
         )))
-        .stderr(predicate::str::contains(
-            "re-run the program that produced it with novomodelo",
-        ))
-        .stderr(predicate::str::contains(
-            "for a converted boundary policy, convert it again",
-        ))
         .stderr(predicate::str::contains("re-export").not());
 }
 
@@ -1856,9 +2082,9 @@ fn warm_start_refuses_a_policy_written_by_other_software() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains(format!(
-            "written by another-program {}",
-            env!("CARGO_PKG_VERSION")
+        .stderr(predicate::str::contains(policy_mismatch(
+            "another-program",
+            env!("CARGO_PKG_VERSION"),
         )));
 }
 
@@ -1894,10 +2120,9 @@ fn boundary_policy_written_by_another_version_is_refused_at_run() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by novomodelo 0.0.1"))
-        .stderr(predicate::str::contains(format!(
-            "this is novomodelo {}",
-            env!("CARGO_PKG_VERSION")
+        .stderr(predicate::str::contains(policy_mismatch(
+            SOFTWARE_NAME,
+            "0.0.1",
         )));
 }
 
@@ -1916,10 +2141,11 @@ fn validate_refuses_a_warm_start_policy_written_by_other_software() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by another-program"))
-        .stderr(predicate::str::contains(
-            "run `novomodelo validate <CASE_DIR>`",
-        ));
+        .stderr(predicate::str::contains(policy_mismatch(
+            "another-program",
+            env!("CARGO_PKG_VERSION"),
+        )))
+        .stderr(predicate::str::contains(T::VALIDATE_HINT));
 
     let before = snapshot_files(&dir.path().join("output/policy"));
     let (output, value) = validate_json(dir.path());
@@ -2059,7 +2285,8 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_cuts() {
 
 /// A `dynamic` simulation of every cut reads only the active cuts of the terminal
 /// pool, so it is refused over the `policy.boundary` rows of a `level1` run that
-/// deactivated one; the same boundary validates under `simulation.cut_set = active`.
+/// deactivated one; the same boundary validates under `simulation.cut_set = active`,
+/// and under `policy.boundary.cut_set = all`, which activates every boundary row.
 #[test]
 fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     let dir = TempDir::new().unwrap();
@@ -2088,6 +2315,8 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     });
     let (output, value) = validate_json(dir.path());
     assert_eq!(output.status.code(), Some(0), "{value}");
+    let (cuts, active) = boundary_cut_counts(dir.path());
+    assert!(active < cuts, "power: a boundary row must be inactive");
 
     edit_json(&config, |config| {
         config["simulation"]["cut_set"] = serde_json::json!("all");
@@ -2104,6 +2333,13 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     ] {
         assert!(message.contains(fragment), "got: {value}");
     }
+
+    edit_json(&config, |config| {
+        config["policy"]["boundary"]["cut_set"] = serde_json::json!("all");
+    });
+    let (output, value) = validate_json(dir.path());
+    assert_eq!(output.status.code(), Some(0), "{value}");
+    assert_eq!(boundary_cut_counts(dir.path()), (cuts, cuts));
 }
 
 /// A run that fails in-band writes its policy to `policy.partial`, whose bases
@@ -2303,7 +2539,10 @@ fn validate_output_flag_checks_the_policy_run_loads_from_that_directory() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by another-program"));
+        .stderr(predicate::str::contains(policy_mismatch(
+            "another-program",
+            env!("CARGO_PKG_VERSION"),
+        )));
 
     let output = novomodelo()
         .args([
@@ -2367,7 +2606,12 @@ fn validate_output_flag_never_creates_the_directory() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("Policy directory not found"));
+        .stdout(predicate::str::contains(T.policy_load_error(
+            &FullFcfLoadError::MissingPolicyDirectory {
+                kind: FullFcfLoadKind::WarmStart,
+                path: absent.join("./policy"),
+            },
+        )));
     assert!(!absent.exists());
 }
 
@@ -2413,7 +2657,6 @@ fn validate_help_lists_the_output_flag() {
         .stdout(predicate::str::contains("<DIR>"));
 }
 
-const PADDED_WATER_CALENDAR_WARNING: &str = "padded to cover the travel time";
 const LEGACY_BOUNDARY_FILE_SET_WARNING: &str = "'boundary_conditions.json' replaces them";
 
 fn deprecation_lines(output: &std::process::Output, warning: &str) -> Vec<String> {
@@ -2444,10 +2687,16 @@ fn validate_warns_once_on_arc_deck_without_post_study_file() {
         .unwrap();
 
     assert!(output.status.success(), "{output:?}");
-    let lines = deprecation_lines(&output, PADDED_WATER_CALENDAR_WARNING);
+    let padded_water_calendar_warning = T.diagnostic(&Diagnostic::PostStudyFormat(
+        PostStudyFormatDiagnostic::TravelTimeArcWithoutWaterCalendar,
+    ));
+    let lines = deprecation_lines(&output, &padded_water_calendar_warning);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("post_study_water_stages"), "{lines:?}");
-    let file_set_lines = deprecation_lines(&output, LEGACY_BOUNDARY_FILE_SET_WARNING);
+    let file_set_warning = T.diagnostic(&Diagnostic::Structural(
+        StructuralDiagnostic::LegacyBoundaryFileSet { post_study: false },
+    ));
+    let file_set_lines = deprecation_lines(&output, &file_set_warning);
     assert_eq!(file_set_lines.len(), 1, "{file_set_lines:?}");
 }
 

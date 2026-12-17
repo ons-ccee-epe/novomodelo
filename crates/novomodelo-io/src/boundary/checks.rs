@@ -6,6 +6,9 @@ use std::path::Path;
 use chrono::NaiveDate;
 
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::boundary::BoundaryReason;
+use crate::schema_reason::common::CommonReason;
 use crate::windowed_history::WindowedRecord;
 
 /// Rejects two windows sharing an `(entity, start_date)`; a repeated start on
@@ -17,7 +20,7 @@ use crate::windowed_history::WindowedRecord;
 pub(crate) fn reject_duplicate_window_starts(
     windows: &[WindowedRecord],
     surface: &str,
-    entity_label: &str,
+    entity_label: &'static str,
     path: &Path,
 ) -> Result<(), LoadError> {
     let mut seen: HashSet<(i32, NaiveDate)> = HashSet::new();
@@ -26,10 +29,12 @@ pub(crate) fn reject_duplicate_window_starts(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{surface}[{i}].start_date"),
-                message: format!(
-                    "duplicate ({entity_label} {}, start_date {}) in {surface}",
-                    window.entity_id, window.start_date
-                ),
+                reason: SchemaReason::Boundary(BoundaryReason::DuplicateWindowStart {
+                    entity_label,
+                    entity_id: window.entity_id,
+                    start_date: window.start_date,
+                    surface: surface.to_owned(),
+                }),
             });
         }
     }
@@ -53,10 +58,10 @@ pub(crate) fn reject_negative_window_values(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{surface}[{i}].{value_label}"),
-                message: format!(
-                    "{surface}[{i}].{value_label} must be >= 0.0, got {}",
-                    window.value
-                ),
+                reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                    name: format!("{surface}[{i}].{value_label}"),
+                    value: window.value,
+                })),
             });
         }
     }
@@ -89,7 +94,7 @@ pub(crate) fn check_bound_values(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{field_prefix}.{name}"),
-                message: format!("{name} must be a finite number, got {value}"),
+                reason: SchemaReason::Boundary(BoundaryReason::BoundValueNotFinite { name, value }),
             });
         }
     }
@@ -97,7 +102,11 @@ pub(crate) fn check_bound_values(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{field_prefix}.max_mw"),
-            message: format!("max_mw ({max_mw}) must be >= min_mw ({min_mw}) for {cell}"),
+            reason: SchemaReason::Boundary(BoundaryReason::MaxBelowMinForCell {
+                max_mw,
+                min_mw,
+                cell: cell.to_owned(),
+            }),
         });
     }
     Ok(())
@@ -129,8 +138,9 @@ mod tests {
     }
 
     fn field_and_message(result: Result<(), LoadError>) -> (String, String) {
-        match result.unwrap_err() {
-            LoadError::SchemaError { field, message, .. } => (field, message),
+        let err = result.unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, .. } => (field.clone(), err.schema_message().unwrap()),
             other => panic!("expected SchemaError, got: {other:?}"),
         }
     }

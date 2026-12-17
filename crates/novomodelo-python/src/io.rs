@@ -32,7 +32,9 @@ use novomodelo_io::LoadError;
 use novomodelo_io::ReportEntry;
 use novomodelo_io::parse_config;
 use novomodelo_io::validate_case_with_artifacts;
-use novomodelo_sddp::validate_phases::{self, PolicyLoadFailure, ValidateRequest, validate_study};
+use novomodelo_sddp::validate_phases::{
+    self, PolicyLoadFailure, StudyWarning, ValidateRequest, validate_study,
+};
 
 use crate::convert::pydict_to_json_map;
 use crate::errors::ErrorSource::Load;
@@ -52,8 +54,8 @@ fn load_validate_config(
         Some(map) if !map.is_empty() => {
             let raw =
                 std::fs::read_to_string(config_path).map_err(|e| LoadError::io(config_path, e))?;
-            let base: serde_json::Value = serde_json::from_str(&raw)
-                .map_err(|e| LoadError::parse(config_path, e.to_string()))?;
+            let base: serde_json::Value =
+                serde_json::from_str(&raw).map_err(|e| LoadError::json(config_path, &e))?;
             Config::with_overrides(&base, map)
         }
         _ => parse_config(config_path),
@@ -268,6 +270,6 @@ fn run_validate_pipeline(
     })?;
 
     let mut warnings = report.warnings;
-    warnings.extend(validated.warnings);
+    warnings.extend(validated.warnings.iter().map(StudyWarning::to_report_entry));
     Ok(warnings)
 }

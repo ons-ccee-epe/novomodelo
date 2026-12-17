@@ -7,6 +7,8 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 mod common;
+use common::golden::{Class, Rule, assert_golden, erase, normalize};
+use common::i18n::{Active as T, ProgressText, SummaryText};
 
 const CONFIG_JSON: &str = r#"{
     "training": {
@@ -62,12 +64,12 @@ fn make_valid_case(dir: &TempDir) {
 }
 
 #[test]
-fn color_always_flag_forces_ansi_in_banner() {
+fn golden_run_color_always() {
     let dir = TempDir::new().unwrap();
     make_valid_case(&dir);
     let out = TempDir::new().unwrap();
 
-    common::novomodelo()
+    let output = common::novomodelo_scrubbed()
         .args([
             "run",
             "--color",
@@ -75,11 +77,67 @@ fn color_always_flag_forces_ansi_in_banner() {
             dir.path().to_str().unwrap(),
             "--output",
             out.path().to_str().unwrap(),
+            "--threads",
+            "1",
         ])
         .assert()
         .success()
         // `--color always` forces the escape on a piped (non-TTY) stdout.
-        .stdout(predicate::str::contains("\x1b[38;5;172m"));
+        .stdout(predicate::str::contains("\x1b[38;5;172m"))
+        .get_output()
+        .clone();
+
+    let rules = [
+        Rule::Substitute {
+            expected: env!("CARGO_PKG_VERSION").to_owned(),
+            placeholder: "<VERSION>",
+        },
+        Rule::Substitute {
+            expected: dir.path().to_str().unwrap().to_owned(),
+            placeholder: "<CASE>",
+        },
+        Rule::Substitute {
+            expected: out.path().to_str().unwrap().to_owned(),
+            placeholder: "<OUT>",
+        },
+        Rule::Substitute {
+            expected: format!(
+                "{} {}",
+                novomodelo_solver::active_solver_name(),
+                novomodelo_solver::active_solver_version()
+            ),
+            placeholder: "<SOLVER>",
+        },
+        erase(T::EXECUTION_HOST_LABEL, Class::Eol),
+        erase(T::SETUP_LOAD_LABEL, Class::Duration),
+        erase(T::SETUP_STOCHASTIC_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_PRODUCTION_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_EVAPORATION_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_BROADCAST_LABEL, Class::Duration),
+        erase(T::LB_LABEL, Class::Sci),
+        erase(T::UB_LABEL, Class::Sci),
+        erase(T::GAP_LABEL, Class::Fixed),
+        erase(T::FWD_LABEL, Class::Int),
+        erase(T::BWD_LABEL, Class::Int),
+        erase("  [", Class::Hms),
+        erase(" < ", Class::Hms),
+        erase(T::TRAINING_COMPLETE_PREFIX, Class::Duration),
+        erase(T::TRAINING_LOWER_BOUND_LABEL, Class::Sci),
+        erase(T::TRAINING_UPPER_BOUND_LABEL, Class::Sci),
+        erase(" +/- ", Class::Sci),
+        erase(T::TRAINING_GAP_LABEL, Class::Fixed),
+        erase(T::TRAINING_POLICY_ROWS_LABEL, Class::Eol),
+        erase(T::LP_SOLVES_LABEL, Class::Eol),
+        erase(T::TRAINING_AVG_ITER_LABEL, Class::Int),
+        erase(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX, Class::Eol),
+        erase(T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX, Class::Eol),
+        erase(T::TRAINING_TIME_SPLIT_SERIAL_PREFIX, Class::Eol),
+        erase("/ \x1b[2m(", Class::Fixed),
+    ];
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden("e2e/run-color-always.stdout", &normalize(&stdout, &rules));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden("e2e/run-color-always.stderr", &stderr);
 }
 
 /// `--quiet` suppresses the `indicatif` progress bar, whose cursor-movement

@@ -1,9 +1,9 @@
-//! Table of the diagnostics the validation layers emit through
-//! [`ValidationContext::emit`](super::ValidationContext::emit).
+//! Table of the diagnostics the validation layers record through
+//! [`ValidationContext::record`](super::ValidationContext::record).
 //!
 //! Each rule is declared once, by the `declare_rules!` macro below, which both names the
-//! rule's constant and lists it in [`RULES`]. An emitter passes that constant to `emit`, so
-//! a diagnostic takes its kind and severity from the table and cannot state its own.
+//! rule's constant and lists it in [`RULES`]. A typed diagnostic returns that constant as its
+//! rule, so a diagnostic takes its kind and severity from the table and cannot state its own.
 //!
 //! # Rule ids
 //!
@@ -423,9 +423,6 @@ declare_rules! {
     SEMANTIC_PENALTY_FLOW_VIOLATION_NOT_ABOVE_RESOURCE = "semantic.5b.9",
         Semantic, ModelQuality, Warning,
         "A hydro's minimum flow-violation cost does not exceed the maximum spillage or diversion cost over all hydros (both $/(m³/s·h))";
-    SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE = "semantic.5b.10",
-        Semantic, ModelQuality, Warning,
-        "A hydro's spillage_cost is not positive";
     SEMANTIC_INFLOW_STD_ZERO = "semantic.5b.12",
         Semantic, ModelQuality, Warning,
         "An inflow seasonal standard deviation is zero (deterministic inflow) while a scenario source generates inflow";
@@ -568,6 +565,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{RULES, ValidationLayer};
+    use crate::validation::diagnostic::Diagnostic;
     use crate::validation::{Severity, ValidationContext};
 
     const RETIRED_RULE_IDS: &[&str] = &[
@@ -592,6 +590,7 @@ mod tests {
         "semantic.5b.5",
         "semantic.5b.6",
         "semantic.5b.7",
+        "semantic.5b.10",
         "semantic.5b.11",
         "semantic.5b.13",
         "semantic.5b.18",
@@ -603,6 +602,9 @@ mod tests {
         "semantic.5b.49",
         "semantic.5b.50",
     ];
+
+    /// `(rule id, reason)` of each rule that no [`Diagnostic`] raises.
+    const RULES_WITHOUT_DIAGNOSTIC: &[(&str, &str)] = &[];
 
     const BANNED_WORDS: [&str; 2] = ["sddp", "benders"];
 
@@ -723,12 +725,13 @@ mod tests {
     }
 
     #[test]
-    fn emit_takes_kind_and_severity_from_the_rule() {
+    fn an_entry_takes_kind_and_severity_from_its_diagnostic_rule() {
         let mut problems: Vec<String> = Vec::new();
 
-        for rule in RULES {
+        for (name, diagnostic) in Diagnostic::samples() {
+            let rule = diagnostic.rule();
             let mut ctx = ValidationContext::new();
-            ctx.emit(rule, "case/file.json", None::<&str>, "message");
+            ctx.record("case/file.json", None::<&str>, diagnostic);
 
             let (own, other) = match rule.severity {
                 Severity::Error => (ctx.errors(), ctx.warnings()),
@@ -736,7 +739,7 @@ mod tests {
             };
             if own.len() != 1 || !other.is_empty() {
                 problems.push(format!(
-                    "{}: expected one {:?} entry and none of the other severity, got {} and {}",
+                    "{name} ({}): expected one {:?} entry and none of the other severity, got {} and {}",
                     rule.id,
                     rule.severity,
                     own.len(),
@@ -745,13 +748,38 @@ mod tests {
                 continue;
             }
             let entry = own[0];
-            if entry.kind != rule.kind || entry.severity != rule.severity {
+            if entry.kind() != rule.kind || entry.severity() != rule.severity {
                 problems.push(format!(
-                    "{}: emitted {:?}/{:?}, the rule says {:?}/{:?}",
-                    rule.id, entry.kind, entry.severity, rule.kind, rule.severity
+                    "{name} ({}): recorded {:?}/{:?}, the rule says {:?}/{:?}",
+                    rule.id,
+                    entry.kind(),
+                    entry.severity(),
+                    rule.kind,
+                    rule.severity
                 ));
             }
         }
+
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
+    fn every_rule_is_raised_by_a_diagnostic() {
+        let raised: HashSet<&str> = Diagnostic::samples()
+            .iter()
+            .map(|(_, diagnostic)| diagnostic.rule().id)
+            .collect();
+
+        let problems: Vec<String> = RULES
+            .iter()
+            .filter(|rule| {
+                !raised.contains(rule.id)
+                    && !RULES_WITHOUT_DIAGNOSTIC
+                        .iter()
+                        .any(|(id, _)| *id == rule.id)
+            })
+            .map(|rule| format!("{}: no diagnostic sample raises the rule", rule.id))
+            .collect();
 
         assert!(problems.is_empty(), "{problems:#?}");
     }

@@ -37,7 +37,8 @@ violation, when:
   name reachable in the same scope (a builder-local `Phase` vs a
   solver-local `Phase` enum). Qualify the locally rarer name; do not
   introduce an `as`-alias unless the alias is already the file's established
-  idiom.
+  idiom. The CLI's `use crate::i18n::{Active as T, <Area>Text};` is a
+  sanctioned alias; `cli-i18n.md` governs it.
 - **(ii) Single-use reference inside a large `#[cfg(test)]` module.** A path
   that would otherwise import a name used exactly once, deep inside a large
   test module, may stay qualified rather than adding a module-scoped import

@@ -8,9 +8,41 @@
 //! silently re-based. Contiguity and 0-basedness are never assumed.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::fmt;
 
-use crate::LoadError;
+/// A `stage_id` that resolves to no declared study stage; `Display` is the English text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageResolveError {
+    /// The offending `stage_id`.
+    pub stage_id: i32,
+    /// The declared study-stage ids in canonical study order.
+    pub declared: Vec<i32>,
+}
+
+impl fmt::Display for StageResolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "stage_id {} resolves to no declared study stage; declared study stage ids: {:?}",
+            self.stage_id, self.declared
+        )
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl StageResolveError {
+    /// One error, named by its type.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![(
+            "StageResolve",
+            Self {
+                stage_id: 5,
+                declared: vec![0, 1],
+            },
+        )]
+    }
+}
 
 /// Bidirectional map between a study's declared `stage_id` domain ids and their
 /// canonical study-stage indices, built over the ordered study-stage id slice
@@ -62,31 +94,20 @@ impl StageIdResolver {
         &self.by_id
     }
 
-    /// The canonical [`LoadError`] for a `stage_id` that resolves to no declared
-    /// study stage: names the file (`path`), the per-row `field` label, the
-    /// offending value, and the declared study-stage-id set. Every input file
-    /// carrying an out-of-range `stage_id` reports through this one constructor so
-    /// the message shape is identical regardless of which file carried it.
-    pub fn unresolved_stage_id_error(
-        &self,
-        path: impl AsRef<Path>,
-        field: impl Into<String>,
-        stage_id: i32,
-    ) -> LoadError {
-        LoadError::SchemaError {
-            path: path.as_ref().to_path_buf(),
-            field: field.into(),
-            message: format!(
-                "stage_id {stage_id} resolves to no declared study stage; \
-                 declared study stage ids: {:?}",
-                self.ids
-            ),
+    /// The canonical [`StageResolveError`] for a `stage_id` that resolves to no declared
+    /// study stage. Every input file carrying an out-of-range `stage_id` reports through
+    /// this one constructor so the message shape is identical regardless of which file
+    /// carried it.
+    #[must_use]
+    pub fn unresolved_stage_id_error(&self, stage_id: i32) -> StageResolveError {
+        StageResolveError {
+            stage_id,
+            declared: self.ids.clone(),
         }
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
 mod tests {
     use super::*;
 
@@ -129,32 +150,38 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_stage_id_error_names_file_value_and_declared_set() {
+    fn unresolved_stage_id_error_names_value_and_declared_set() {
         let resolver = StageIdResolver::from_study_stage_ids(&[0, 1]);
-        let err = resolver.unresolved_stage_id_error(
-            "scenarios/noise_openings.parquet",
-            "noise_openings[3].stage_id",
-            5,
-        );
-        match &err {
-            LoadError::SchemaError {
-                path,
-                field,
-                message,
-            } => {
-                assert!(
-                    path.to_string_lossy()
-                        .contains("scenarios/noise_openings.parquet"),
-                    "path names the file: {path:?}"
-                );
-                assert_eq!(field, "noise_openings[3].stage_id");
-                assert!(message.contains('5'), "message names the value: {message}");
-                assert!(
-                    message.contains("[0, 1]"),
-                    "message names the declared set: {message}"
-                );
+        assert_eq!(
+            resolver.unresolved_stage_id_error(5),
+            StageResolveError {
+                stage_id: 5,
+                declared: vec![0, 1],
             }
-            other => panic!("expected SchemaError, got {other:?}"),
+        );
+    }
+
+    #[test]
+    fn display_matches_the_pre_migration_text() {
+        let table: [(StageResolveError, &str); 1] = [(
+            StageResolveError {
+                stage_id: 5,
+                declared: vec![0, 1],
+            },
+            "stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]",
+        )];
+        assert_eq!(table.len(), StageResolveError::samples().len());
+        for (error, expected) in table {
+            assert_eq!(error.to_string(), expected);
         }
+
+        assert_eq!(
+            StageResolveError {
+                stage_id: -1,
+                declared: vec![],
+            }
+            .to_string(),
+            "stage_id -1 resolves to no declared study stage; declared study stage ids: []"
+        );
     }
 }

@@ -1,0 +1,7 @@
+erro: argumento '--bogus' inesperado
+
+  dica: para passar '--bogus' como valor, use '-- --bogus'
+
+Uso: novomodelo run [OPTIONS] <CASE_DIR>
+
+Para mais informações, tente '--help'.

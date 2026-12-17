@@ -22,6 +22,8 @@ use std::path::Path;
 use crate::LoadError;
 use crate::StageIdResolver;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::scenarios::ScenariosReason;
 
 /// A single row from `scenarios/noise_openings.parquet`.
 ///
@@ -161,11 +163,13 @@ pub fn validate_noise_openings(
 ) -> Result<(), LoadError> {
     for (i, row) in rows.iter().enumerate() {
         if resolver.resolve(row.stage_id).is_none() {
-            return Err(resolver.unresolved_stage_id_error(
-                "scenarios/noise_openings.parquet",
-                format!("noise_openings[{i}].stage_id"),
-                row.stage_id,
-            ));
+            return Err(LoadError::SchemaError {
+                path: PathBuf::from("scenarios/noise_openings.parquet"),
+                field: format!("noise_openings[{i}].stage_id"),
+                reason: SchemaReason::StageResolve(
+                    resolver.unresolved_stage_id_error(row.stage_id),
+                ),
+            });
         }
     }
 
@@ -175,9 +179,10 @@ pub fn validate_noise_openings(
         return Err(LoadError::SchemaError {
             path: PathBuf::from("scenarios/noise_openings.parquet"),
             field: "entity_index".to_string(),
-            message: format!(
-                "dimension mismatch: expected {expected_dim} entities, found {actual_dim}"
-            ),
+            reason: SchemaReason::Scenarios(ScenariosReason::EntityCountMismatch {
+                expected: expected_dim,
+                actual: actual_dim,
+            }),
         });
     }
 
@@ -191,9 +196,10 @@ pub fn validate_noise_openings(
         return Err(LoadError::SchemaError {
             path: PathBuf::from("scenarios/noise_openings.parquet"),
             field: "stage_id".to_string(),
-            message: format!(
-                "stage count mismatch: expected {expected_stages} stages, found {actual_stages}"
-            ),
+            reason: SchemaReason::Scenarios(ScenariosReason::StageCountMismatch {
+                expected: expected_stages,
+                actual: actual_stages,
+            }),
         });
     }
 
@@ -215,16 +221,17 @@ pub fn validate_noise_openings(
             return Err(LoadError::SchemaError {
                 path: PathBuf::from("scenarios/noise_openings.parquet"),
                 field: "opening_index".to_string(),
-                message: format!(
-                    "opening count mismatch for stage {stage_id}: declared {declared} openings, \
-                     found {count}"
-                ),
+                reason: SchemaReason::Scenarios(ScenariosReason::OpeningCountMismatch {
+                    stage_id,
+                    declared,
+                    found: count,
+                }),
             });
         }
         let expected_max = u32::try_from(count).map_err(|_| LoadError::SchemaError {
             path: PathBuf::from("scenarios/noise_openings.parquet"),
             field: String::new(),
-            message: format!("opening count {count} exceeds u32::MAX"),
+            reason: SchemaReason::Scenarios(ScenariosReason::OpeningCountOverflow { count }),
         })?;
         let expected_set: BTreeSet<u32> = (0..expected_max).collect();
         if *opening_set != expected_set {
@@ -232,7 +239,9 @@ pub fn validate_noise_openings(
             return Err(LoadError::SchemaError {
                 path: PathBuf::from("scenarios/noise_openings.parquet"),
                 field: "opening_index".to_string(),
-                message: format!("missing opening indices for stage {stage_id}"),
+                reason: SchemaReason::Scenarios(ScenariosReason::MissingOpeningIndices {
+                    stage_id,
+                }),
             });
         }
     }
@@ -435,14 +444,14 @@ mod tests {
         let err = parse_noise_openings(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("value"),
                     "field should contain 'value', got: {field}"
                 );
-                assert!(
-                    message.contains("missing required column"),
-                    "message should mention missing column, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "missing required column \"value\""
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -467,10 +476,10 @@ mod tests {
         let err = validate_noise_openings(&rows, 2, &[3, 3], &resolver).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(
-                    message.contains("dimension mismatch"),
-                    "message should contain 'dimension mismatch', got: {message}"
+            LoadError::SchemaError { .. } => {
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "dimension mismatch: expected 2 entities, found 3"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -487,10 +496,10 @@ mod tests {
         let err = validate_noise_openings(&rows, 2, &[3, 3, 3], &resolver).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(
-                    message.contains("stage count mismatch"),
-                    "message should contain 'stage count mismatch', got: {message}"
+            LoadError::SchemaError { .. } => {
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "stage count mismatch: expected 3 stages, found 2"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -520,10 +529,10 @@ mod tests {
         let err = validate_noise_openings(&rows, 2, &[2], &resolver).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(
-                    message.contains("missing opening indices"),
-                    "message should contain 'missing opening indices', got: {message}"
+            LoadError::SchemaError { .. } => {
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "missing opening indices for stage 0"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -544,13 +553,10 @@ mod tests {
         let err = validate_noise_openings(&rows, 2, &[3, 2], &resolver).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(
-                    message.contains("opening count mismatch")
-                        && message.contains("stage 1")
-                        && message.contains("declared 2")
-                        && message.contains("found 3"),
-                    "message should name stage/declared/found, got: {message}"
+            LoadError::SchemaError { .. } => {
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "opening count mismatch for stage 1: declared 2 openings, found 3"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -642,12 +648,13 @@ mod tests {
         let err = validate_noise_openings(&rows, 2, &[3, 3], &resolver).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { path, message, .. } => {
+            LoadError::SchemaError { path, .. } => {
                 assert!(
                     path.to_string_lossy()
                         .contains("scenarios/noise_openings.parquet"),
                     "path names the file, got: {path:?}"
                 );
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains('5'),
                     "message names the offending value, got: {message}"

@@ -19,6 +19,7 @@ use super::types::{
 };
 use crate::SddpError;
 use crate::block_clock::BlockClock;
+use crate::validation_reason::{EvaporationReason, ValidationReason};
 // ── Evaporation model resolution ──────────────────────────────────────────────
 
 /// Resolve per-hydro linearized evaporation models from a pre-parsed
@@ -183,10 +184,12 @@ fn resolve_evaporation_core(
         // the whole run — DisabledNoArea is the provenance the summary surfaces.
         if geo_rows.is_empty() {
             tracing::warn!(
-                "hydro {} (id={}) has evaporation_coefficients_mm but no geometry data \
+                code = "sddp.production.evaporation_without_geometry",
+                arg.hydro_name = %hydro.name,
+                arg.hydro_id = hydro.id.0,
+                "{} has evaporation_coefficients_mm but no geometry data \
                  in hydro_geometry.parquet; disabling evaporation for this hydro",
-                hydro.name,
-                hydro.id.0
+                hydro.label()
             );
             all_models.push(EvaporationModel::None);
             provenance.push((hydro.id, EvaporationSource::DisabledNoArea));
@@ -196,11 +199,13 @@ fn resolve_evaporation_core(
 
         if geo_rows.iter().all(|r| r.area_km2 == 0.0) {
             tracing::warn!(
-                "hydro {} (id={}) has evaporation_coefficients_mm but every area_km2 in \
+                code = "sddp.production.evaporation_zero_area",
+                arg.hydro_name = %hydro.name,
+                arg.hydro_id = hydro.id.0,
+                "{} has evaporation_coefficients_mm but every area_km2 in \
                  hydro_geometry.parquet is zero; disabling evaporation for this hydro \
                  (zero surface area produces zero evaporation)",
-                hydro.name,
-                hydro.id.0
+                hydro.label()
             );
             all_models.push(EvaporationModel::None);
             provenance.push((hydro.id, EvaporationSource::DisabledNoArea));
@@ -251,16 +256,16 @@ fn resolve_evaporation_core(
             // zero-duration stage would not surface as a non-finite coefficient;
             // reject it explicitly here.
             if stage_hours <= 0.0 {
-                return Err(SddpError::Validation(format!(
-                    "hydro {} (id={}) stage {}: total block duration is {stage_hours} h; \
+                return Err(SddpError::from(ValidationReason::Internal(format!(
+                    "{} stage {}: total block duration is {stage_hours} h; \
                      evaporation needs a positive stage duration.",
-                    hydro.name, hydro.id.0, stage.id
-                )));
+                    hydro.label(),
+                    stage.id
+                ))));
             }
 
-            // Divide by the CALENDAR month's hours, not the stage's: the
-            // water-balance `zeta` (∝ stage_seconds) cancels a stage-hours divisor
-            // and would deposit a whole month of evaporation per stage.
+            // Calendar-month divisor, not the stage's: the water-balance `zeta`
+            // (∝ stage_seconds) would cancel a stage-hours divisor.
             let month_hours = hours_in_calendar_month(stage.start_date);
             let mm_km2_to_m3s = 1.0 / (3.6 * month_hours);
 
@@ -269,18 +274,21 @@ fn resolve_evaporation_core(
                 - volume_slope_m3s_per_hm3 * reference_volume;
 
             if !volume_slope_m3s_per_hm3.is_finite() {
-                return Err(SddpError::Validation(format!(
-                    "hydro {} (id={}) stage {}: computed volume_slope_m3s_per_hm3 = \
-                     {volume_slope_m3s_per_hm3} is not finite. Check geometry data for \
-                     degenerate area-volume curve points.",
-                    hydro.name, hydro.id.0, stage.id
+                return Err(SddpError::from(ValidationReason::Evaporation(
+                    EvaporationReason::SlopeNotFinite {
+                        hydro: hydro.label(),
+                        stage: stage.id,
+                        volume_slope_m3s_per_hm3,
+                    },
                 )));
             }
             if !intercept_m3s.is_finite() {
-                return Err(SddpError::Validation(format!(
-                    "hydro {} (id={}) stage {}: computed intercept_m3s = {intercept_m3s} is not \
-                     finite. Check geometry data for degenerate area-volume curve points.",
-                    hydro.name, hydro.id.0, stage.id
+                return Err(SddpError::from(ValidationReason::Evaporation(
+                    EvaporationReason::InterceptNotFinite {
+                        hydro: hydro.label(),
+                        stage: stage.id,
+                        intercept_m3s,
+                    },
                 )));
             }
 
@@ -427,6 +435,7 @@ mod tests {
 
     use crate::SddpError;
     use crate::test_support::builders::{HydroSpec, StageSpec};
+    use crate::test_support::captured_log;
 
     use super::*;
 
@@ -933,9 +942,26 @@ mod tests {
         let study_stages = [make_stage_with_month(0, 0)];
         let stage_refs: Vec<_> = study_stages.iter().collect();
 
-        let (models, provenance, _ref_provenance) =
-            super::resolve_evaporation_core(&[hydro], &geometry_map, &stage_refs)
-                .expect("missing geometry must degrade, not error");
+        let mut resolved = None;
+        let log = captured_log(|| {
+            resolved = Some(super::resolve_evaporation_core(
+                &[hydro],
+                &geometry_map,
+                &stage_refs,
+            ));
+        });
+        let (models, provenance, _ref_provenance) = resolved
+            .expect("the resolution ran")
+            .expect("missing geometry must degrade, not error");
+
+        assert!(
+            log.contains(
+                "Hydro \"Hydro0\" (id=0) has evaporation_coefficients_mm but no geometry data in \
+                 hydro_geometry.parquet; disabling evaporation for this hydro \
+                 code=\"sddp.production.evaporation_without_geometry\""
+            ),
+            "{log}"
+        );
 
         assert!(
             matches!(models.model(0), EvaporationModel::None),
@@ -966,9 +992,27 @@ mod tests {
         let study_stages = [make_stage_with_month(0, 0)];
         let stage_refs: Vec<_> = study_stages.iter().collect();
 
-        let (models, provenance, _ref_provenance) =
-            super::resolve_evaporation_core(&[hydro], &geometry_map, &stage_refs)
-                .expect("all-zero area must degrade, not error");
+        let mut resolved = None;
+        let log = captured_log(|| {
+            resolved = Some(super::resolve_evaporation_core(
+                &[hydro],
+                &geometry_map,
+                &stage_refs,
+            ));
+        });
+        let (models, provenance, _ref_provenance) = resolved
+            .expect("the resolution ran")
+            .expect("all-zero area must degrade, not error");
+
+        assert!(
+            log.contains(
+                "Hydro \"Hydro0\" (id=0) has evaporation_coefficients_mm but every area_km2 in \
+                 hydro_geometry.parquet is zero; disabling evaporation for this hydro (zero \
+                 surface area produces zero evaporation) \
+                 code=\"sddp.production.evaporation_zero_area\""
+            ),
+            "{log}"
+        );
 
         assert!(
             matches!(models.model(0), EvaporationModel::None),
@@ -1066,11 +1110,53 @@ mod tests {
 
         let err = super::resolve_evaporation_core(&[hydro], &geometry_map, &stage_refs)
             .expect_err("a zero-duration stage must return an error");
+        assert_eq!(
+            err.to_string(),
+            r#"configuration validation error: Hydro "Hydro0" (id=0) stage 0: total block duration is 0 h; evaporation needs a positive stage duration."#
+        );
 
         assert!(
             matches!(err, SddpError::Validation(_)),
             "expected Validation error for non-finite coefficients, got {err:?}"
         );
+    }
+
+    /// An infinite coefficient makes the slope infinite; the largest finite one on a flat
+    /// area curve keeps the slope at 0 and overflows the intercept.
+    #[test]
+    fn resolve_evaporation_non_finite_coefficient_is_rejected() {
+        for (evap_mm, area_km2, expected) in [
+            (
+                f64::INFINITY,
+                [1.0, 1.5, 2.0],
+                "configuration validation error: Hydro \"Hydro0\" (id=0) stage 0: computed \
+                 volume_slope_m3s_per_hm3 = inf is not finite. Check geometry data for \
+                 degenerate area-volume curve points.",
+            ),
+            (
+                f64::MAX,
+                [1e10, 1e10, 1e10],
+                "configuration validation error: Hydro \"Hydro0\" (id=0) stage 0: computed \
+                 intercept_m3s = inf is not finite. Check geometry data for degenerate \
+                 area-volume curve points.",
+            ),
+        ] {
+            let hydro = make_hydro_with_evaporation(0, 100.0, 500.0, Some([evap_mm; 12]));
+            let geo_rows = make_geo_rows(&[
+                (100.0, area_km2[0]),
+                (200.0, area_km2[1]),
+                (300.0, area_km2[2]),
+            ]);
+            let geo_refs: Vec<_> = geo_rows.iter().collect();
+            let mut geometry_map: HashMap<EntityId, Vec<&HydroGeometryRow>> = HashMap::new();
+            geometry_map.insert(EntityId::from(0), geo_refs);
+            let stage = make_stage_with_month(0, 0);
+
+            let err = super::resolve_evaporation_core(&[hydro], &geometry_map, &[&stage])
+                .expect_err("a non-finite coefficient must be rejected");
+
+            assert_eq!(err.to_string(), expected);
+        }
     }
 
     // ── Per-season reference volume tests ────────────────────────────────────

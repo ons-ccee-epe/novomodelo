@@ -1,0 +1,11 @@
+# case: empty
+
+
+# case: one-warning-with-entity
+Validação: 0 erros, 1 aviso em /case/dir
+aviso: system/buses.json (bus_01): bus is unreferenced
+
+# case: two-warnings-without-entity
+Validação: 0 erros, 2 avisos em /case/dir
+aviso: system/thermals.json: thermal has zero capacity
+aviso: system/hydros.json: hydro has no downstream

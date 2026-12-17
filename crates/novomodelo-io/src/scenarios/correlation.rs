@@ -69,6 +69,8 @@ use novomodelo_core::scenario::{
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::scenarios_external::ScenariosExternalReason;
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
 
@@ -226,7 +228,7 @@ pub fn parse_correlation(path: &Path) -> Result<CorrelationModel, LoadError> {
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawCorrelationFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw(&raw, path)?;
 
@@ -244,7 +246,7 @@ fn validate_raw(raw: &RawCorrelationFile, path: &Path) -> Result<(), LoadError> 
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "profiles".to_string(),
-            message: "at least one correlation profile must be defined".to_string(),
+            reason: SchemaReason::ScenariosExternal(ScenariosExternalReason::NoProfiles),
         });
     }
 
@@ -264,9 +266,10 @@ fn validate_raw(raw: &RawCorrelationFile, path: &Path) -> Result<(), LoadError> 
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("schedule[{i}].profile_name"),
-                    message: format!(
-                        "profile_name \"{}\" not found in profiles",
-                        entry.profile_name
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::UnknownProfile {
+                            name: entry.profile_name.clone(),
+                        },
                     ),
                 });
             }
@@ -291,7 +294,10 @@ fn validate_matrix(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: field_prefix,
-            message: format!("matrix row count ({n_rows}) must equal entity count ({n_entities})"),
+            reason: SchemaReason::ScenariosExternal(ScenariosExternalReason::RowCountMismatch {
+                rows: n_rows,
+                entities: n_entities,
+            }),
         });
     }
 
@@ -300,10 +306,11 @@ fn validate_matrix(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: field_prefix,
-                message: format!(
-                    "matrix is not square: row {r} has {} columns but expected {n_entities}",
-                    row.len()
-                ),
+                reason: SchemaReason::ScenariosExternal(ScenariosExternalReason::MatrixNotSquare {
+                    row: r,
+                    columns: row.len(),
+                    expected: n_entities,
+                }),
             });
         }
     }
@@ -316,7 +323,9 @@ fn validate_matrix(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("{field_prefix}[{r}][{c}]"),
-                    message: format!("correlation value {val} is outside [-1.0, 1.0]"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::CorrelationOutOfRange { value: val },
+                    ),
                 });
             }
 
@@ -324,7 +333,12 @@ fn validate_matrix(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("{field_prefix}[{r}][{r}]"),
-                    message: format!("diagonal entry at [{r}][{r}] must be 1.0, got {val}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::DiagonalNotOne {
+                            index: r,
+                            value: val,
+                        },
+                    ),
                 });
             }
 
@@ -334,8 +348,13 @@ fn validate_matrix(
                     return Err(LoadError::SchemaError {
                         path: path.to_path_buf(),
                         field: format!("{field_prefix}[{r}][{c}]"),
-                        message: format!(
-                            "matrix is not symmetric: m[{r}][{c}]={val} vs m[{c}][{r}]={mirror}"
+                        reason: SchemaReason::ScenariosExternal(
+                            ScenariosExternalReason::MatrixNotSymmetric {
+                                row: r,
+                                col: c,
+                                value: val,
+                                mirror,
+                            },
                         ),
                     });
                 }
@@ -572,14 +591,14 @@ mod tests {
         let err = parse_correlation(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("matrix"),
                     "field should contain 'matrix', got: {field}"
                 );
-                assert!(
-                    message.contains("symmetric"),
-                    "message should contain 'symmetric', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "matrix is not symmetric: m[0][1]=0.8 vs m[1][0]=0.7"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -612,14 +631,14 @@ mod tests {
         let err = parse_correlation(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("matrix"),
                     "field should contain 'matrix', got: {field}"
                 );
-                assert!(
-                    message.contains("1.0"),
-                    "message should mention 1.0, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "diagonal entry at [0][0] must be 1.0, got 0.9"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -652,14 +671,14 @@ mod tests {
         let err = parse_correlation(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("matrix"),
                     "field should contain 'matrix', got: {field}"
                 );
-                assert!(
-                    message.contains("[-1.0, 1.0]"),
-                    "message should mention range, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "correlation value 1.2 is outside [-1.0, 1.0]"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -692,14 +711,14 @@ mod tests {
         let err = parse_correlation(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("matrix"),
                     "field should contain 'matrix', got: {field}"
                 );
-                assert!(
-                    message.contains("[-1.0, 1.0]"),
-                    "message should mention range, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "correlation value -1.5 is outside [-1.0, 1.0]"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -738,6 +757,10 @@ mod tests {
                     field.contains("matrix"),
                     "field should contain 'matrix', got: {field}"
                 );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "matrix row count (3) must equal entity count (2)"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -775,6 +798,47 @@ mod tests {
                     field.contains("matrix"),
                     "field should contain 'matrix', got: {field}"
                 );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "matrix row count (2) must equal entity count (3)"
+                );
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_matrix_row_length_mismatch_rejected() {
+        let json = r#"{
+  "method": "spectral",
+  "profiles": {
+    "default": {
+      "correlation_groups": [
+        {
+          "name": "group_a",
+          "entities": [
+            { "type": "inflow", "id": 0 },
+            { "type": "inflow", "id": 1 }
+          ],
+          "matrix": [
+            [1.0, 0.5],
+            [0.5]
+          ]
+        }
+      ]
+    }
+  }
+}"#;
+        let tmp = write_json(json);
+        let err = parse_correlation(tmp.path()).unwrap_err();
+
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                assert_eq!(field, "profiles.default.correlation_groups[0].matrix");
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "matrix is not square: row 1 has 1 columns but expected 2"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -805,14 +869,14 @@ mod tests {
         let err = parse_correlation(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("schedule[0].profile_name"),
                     "field should contain 'schedule[0].profile_name', got: {field}"
                 );
-                assert!(
-                    message.contains("nonexistent"),
-                    "message should mention the unknown profile name, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "profile_name \"nonexistent\" not found in profiles"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -833,6 +897,10 @@ mod tests {
                 assert!(
                     field.contains("profiles"),
                     "field should contain 'profiles', got: {field}"
+                );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "at least one correlation profile must be defined"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -888,7 +956,8 @@ mod tests {
         let err = parse_correlation(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("spectral"),
                     "message should name the accepted set, got: {message}"
@@ -959,7 +1028,8 @@ mod tests {
         let err = parse_correlation(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("spectral"),
                     "message should name the accepted set, got: {message}"

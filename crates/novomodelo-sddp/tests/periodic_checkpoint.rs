@@ -19,7 +19,8 @@ use novomodelo_comm::{BackendKind, CommError, Communicator, create_communicator}
 use novomodelo_core::{System, TrainingEvent};
 use novomodelo_io::Config;
 use novomodelo_io::config::{
-    BoundaryPolicy, CheckpointingConfig, SelectionMethod, StoppingRuleConfig, TrainingSelection,
+    BoundaryPolicy, BoundaryRowSet, CheckpointingConfig, SelectionMethod, StoppingRuleConfig,
+    TrainingSelection,
 };
 use novomodelo_io::output::policy::{
     BasisEntry, PolicyBasisRecord, PolicyCheckpoint, deserialize_stage_basis,
@@ -32,6 +33,7 @@ use novomodelo_sddp::policy::orchestration::{
 };
 use novomodelo_sddp::setup::{NodePos, StageIdx};
 use novomodelo_sddp::test_support::snapshot_files;
+use novomodelo_sddp::validation_reason::PolicyLoadWarning;
 use novomodelo_sddp::{
     CapturedBasis, DEFAULT_COST_SCALE_FACTOR, SddpError, StoredBasisMisfit, StudySetup,
     TrainingOutcome, TrainingResult, inject_boundary_cuts, reconcile_boundary_policy,
@@ -360,7 +362,7 @@ fn a_failed_periodic_write_leaves_the_last_whole_checkpoint_and_a_partial_beside
         &policy_dir,
         &system,
         &resumed,
-        &mut |_msg: &str| {},
+        &mut |_: &PolicyLoadWarning| {},
     )
     .expect("the checkpoint must load beside the foreign file")
     .apply_to_training(&mut resumed);
@@ -398,7 +400,7 @@ fn a_failed_periodic_write_leaves_the_last_whole_checkpoint_and_a_partial_beside
         &policy_dir,
         &system,
         &third,
-        &mut |_msg: &str| {},
+        &mut |_: &PolicyLoadWarning| {},
     )
     .expect("the policy directory still resumes");
     assert_eq!(load.completed_iterations(), 3);
@@ -473,7 +475,7 @@ fn a_failed_periodic_write_on_the_world_leaves_the_last_whole_checkpoint_and_a_p
         &policy_dir,
         &system,
         &resumed,
-        &mut |_msg: &str| {},
+        &mut |_: &PolicyLoadWarning| {},
     )
     .expect("the checkpoint must load beside the foreign file")
     .apply_to_training(&mut resumed);
@@ -532,7 +534,7 @@ fn a_failed_periodic_write_on_the_world_leaves_the_last_whole_checkpoint_and_a_p
         &policy_dir,
         &system,
         &third,
-        &mut |_msg: &str| {},
+        &mut |_: &PolicyLoadWarning| {},
     )
     .expect("the policy directory still resumes");
     assert_eq!(load.completed_iterations(), 3);
@@ -796,9 +798,15 @@ fn train_source(leg: &Leg, source: SourceRun) -> TrainedSource {
 }
 
 fn load(kind: FullFcfLoadKind, policy_dir: &Path, system: &System, setup: &mut StudySetup) {
-    check_full_fcf_load(kind, policy_dir, system, setup, &mut |_msg: &str| {})
-        .expect("the checkpoint must load")
-        .apply_to_training(setup);
+    check_full_fcf_load(
+        kind,
+        policy_dir,
+        system,
+        setup,
+        &mut |_: &PolicyLoadWarning| {},
+    )
+    .expect("the checkpoint must load")
+    .apply_to_training(setup);
 }
 
 /// The case a leg with a boundary trains on, the `policy.boundary` it declares
@@ -816,6 +824,7 @@ impl BoundaryCase {
         let policy = BoundaryPolicy {
             path: source.policy_dir.to_str().expect("utf-8 path").to_string(),
             strict: false,
+            cut_set: BoundaryRowSet::Active,
         };
         Self {
             rows: source.rows[boundary.stages - 1],
@@ -1570,7 +1579,7 @@ fn a_resume_from_bases_with_lag_and_z_columns_continues_cold() {
         &policy_dir,
         &system,
         &resumed_setup,
-        &mut |msg: &str| warnings.push(msg.to_owned()),
+        &mut |warning: &PolicyLoadWarning| warnings.push(warning.to_string()),
     )
     .expect("a checkpoint whose bases do not fit the LP still loads");
     let unused = checked

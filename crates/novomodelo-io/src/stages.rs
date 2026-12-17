@@ -56,6 +56,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::stages::{StagesReason, WeightSumDefect};
 
 const POST_STUDY_THERMAL_KEY: &str = "post_study_thermal_stages";
 const POST_STUDY_WATER_KEY: &str = "post_study_water_stages";
@@ -525,16 +528,13 @@ pub fn parse_stages(path: &Path) -> Result<StagesData, LoadError> {
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawStagesFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     if raw.scenario_source.is_some() {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "scenario_source".to_string(),
-            message: "the 'scenario_source' field has moved from stages.json to config.json \
-                      (training.scenario_source / simulation.scenario_source). \
-                      Remove it from stages.json."
-                .to_string(),
+            reason: SchemaReason::Stages(StagesReason::ScenarioSourceMoved),
         });
     }
 
@@ -572,7 +572,10 @@ fn validate_annual_discount_rate(rate: f64, path: &Path) -> Result<(), LoadError
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "policy_graph.annual_discount_rate".to_string(),
-            message: format!("annual_discount_rate must be >= 0.0, got {rate}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "annual_discount_rate".to_owned(),
+                value: rate,
+            })),
         });
     }
     Ok(())
@@ -580,7 +583,7 @@ fn validate_annual_discount_rate(rate: f64, path: &Path) -> Result<(), LoadError
 
 fn validate_no_duplicate_ids(
     ids: impl Iterator<Item = i32>,
-    array_name: &str,
+    array_name: &'static str,
     path: &Path,
 ) -> Result<(), LoadError> {
     let mut seen: HashSet<i32> = HashSet::new();
@@ -589,7 +592,10 @@ fn validate_no_duplicate_ids(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{array_name}[{i}].id"),
-                message: format!("duplicate id {id} in {array_name} array"),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id,
+                    array: array_name,
+                })),
             });
         }
     }
@@ -607,10 +613,7 @@ fn validate_no_id_collision_between_sets(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("pre_study_stages[{i}].id"),
-                message: format!(
-                    "pre_study_stages id {} collides with a study stage id",
-                    pss.id
-                ),
+                reason: SchemaReason::Stages(StagesReason::PreStudyIdCollides { id: pss.id }),
             });
         }
     }
@@ -648,17 +651,21 @@ fn validate_post_study_ids(raw: &RawStagesFile, path: &Path) -> Result<(), LoadE
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("{key}[{i}].id"),
-                    message: format!("{key} id {} collides with another stage id", entry.id),
+                    reason: SchemaReason::Stages(StagesReason::StageIdCollides {
+                        key,
+                        id: entry.id,
+                    }),
                 });
             }
             if key == POST_STUDY_WATER_KEY && entry.id <= max_study_id {
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("{key}[{i}].id"),
-                    message: format!(
-                        "{key} id {} must exceed the largest study stage id {max_study_id}",
-                        entry.id
-                    ),
+                    reason: SchemaReason::Stages(StagesReason::StageIdNotAboveStudy {
+                        key,
+                        id: entry.id,
+                        max_study_id,
+                    }),
                 });
             }
         }
@@ -680,12 +687,12 @@ fn validate_num_openings(
         Some(0) => Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("stages[{stage_index}].num_openings"),
-            message: "num_openings must be > 0".to_string(),
+            reason: SchemaReason::Stages(StagesReason::NumOpeningsZero),
         }),
         None if !nodes_declared => Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("stages[{stage_index}].num_openings"),
-            message: "num_openings is required".to_string(),
+            reason: SchemaReason::Stages(StagesReason::NumOpeningsMissing),
         }),
         _ => Ok(()),
     }
@@ -701,7 +708,7 @@ fn validate_block_hours(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("stages[{stage_index}].blocks[{block_index}].hours"),
-            message: format!("block hours must be > 0.0, got {hours}"),
+            reason: SchemaReason::Stages(StagesReason::BlockHoursNotPositive { hours }),
         });
     }
     Ok(())
@@ -720,10 +727,10 @@ fn validate_block_ids_contiguous(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("stages[{stage_index}].blocks"),
-            message: format!(
-                "block ids must be contiguous (0..{n}), got {:?}",
-                blocks.iter().map(|b| b.id).collect::<Vec<_>>()
-            ),
+            reason: SchemaReason::Stages(StagesReason::BlockIdsNotContiguous {
+                count: n,
+                ids: blocks.iter().map(|b| b.id).collect(),
+            }),
         });
     }
     Ok(())
@@ -740,9 +747,7 @@ fn validate_risk_measure(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("stages[{stage_index}].risk_measure"),
-            message: format!(
-                "unrecognized risk measure string '{s}'; expected \"expectation\" or a CVaR object"
-            ),
+            reason: SchemaReason::Stages(StagesReason::UnknownRiskMeasure { value: s.clone() }),
         });
     }
     if let RawRiskMeasure::CVaR { cvar } = risk {
@@ -750,14 +755,18 @@ fn validate_risk_measure(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("stages[{stage_index}].risk_measure.cvar.alpha"),
-                message: format!("cvar alpha must be in (0.0, 1.0], got {}", cvar.alpha),
+                reason: SchemaReason::Stages(StagesReason::CvarAlphaOutOfRange {
+                    alpha: cvar.alpha,
+                }),
             });
         }
         if cvar.lambda < 0.0 || cvar.lambda > 1.0 {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("stages[{stage_index}].risk_measure.cvar.lambda"),
-                message: format!("cvar lambda must be in [0.0, 1.0], got {}", cvar.lambda),
+                reason: SchemaReason::Stages(StagesReason::CvarLambdaOutOfRange {
+                    lambda: cvar.lambda,
+                }),
             });
         }
     }
@@ -924,7 +933,7 @@ fn convert_post_study_calendars(
 /// index, sorted ascending by `start_date`.
 fn convert_post_study_calendar(
     entries: &[RawPostStudyCalendarStage],
-    key: &str,
+    key: &'static str,
     path: &Path,
 ) -> Result<Vec<(usize, PostStudyCalendarStage)>, LoadError> {
     let mut stages = Vec::with_capacity(entries.len());
@@ -936,7 +945,10 @@ fn convert_post_study_calendar(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{key}[{i}].start_date"),
-                message: format!("duplicate start_date {start_date} in {key}"),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateStartDate {
+                    start_date,
+                    key,
+                })),
             });
         }
         stages.push((
@@ -960,16 +972,14 @@ fn validate_thermal_continuation(
     for (position, (i, stage)) in sorted.iter().enumerate() {
         let expected = post_study_thermal_stage_id(max_study_id, position);
         if expected != Some(stage.id) {
-            let expected =
-                expected.map_or_else(|| "an id beyond i32".to_string(), |id| id.to_string());
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{POST_STUDY_THERMAL_KEY}[{i}].id"),
-                message: format!(
-                    "stage starting {} has id {}, expected {expected} \
-                     (the largest study stage id + 1 + its position in start_date order)",
-                    stage.start_date, stage.id
-                ),
+                reason: SchemaReason::Stages(StagesReason::PostStudyIdOutOfOrder {
+                    start_date: stage.start_date,
+                    id: stage.id,
+                    expected,
+                }),
             });
         }
     }
@@ -1016,14 +1026,6 @@ fn convert_policy_graph(raw: RawPolicyGraph, path: &Path) -> Result<HorizonGraph
 
 // ── Weight-vector normalization ─────────────────────────────────────────────────
 
-/// A weight vector whose compensated sum cannot be scaled to 1.0.
-enum WeightSumError {
-    /// The sum is exactly zero (or `-0.0`).
-    Zero,
-    /// The sum is `NaN` or infinite.
-    NonFinite,
-}
-
 /// Scale `weights` in place so they sum to 1.0 within 1 ULP, dividing each by the
 /// Neumaier compensated sum of the slice in its given order; the caller supplies the
 /// slice already in canonical order. The one weight vector normalized today is a
@@ -1033,9 +1035,9 @@ enum WeightSumError {
 ///
 /// # Errors
 ///
-/// [`WeightSumError`] when the compensated sum is zero or non-finite — a vector that
+/// [`WeightSumDefect`] when the compensated sum is zero or non-finite — a vector that
 /// cannot be scaled to 1.0.
-fn normalize_weights(weights: &mut [f64]) -> Result<(), WeightSumError> {
+fn normalize_weights(weights: &mut [f64]) -> Result<(), WeightSumDefect> {
     let mut sum = 0.0_f64;
     let mut compensation = 0.0_f64;
     for &w in weights.iter() {
@@ -1049,10 +1051,10 @@ fn normalize_weights(weights: &mut [f64]) -> Result<(), WeightSumError> {
     }
     let total = sum + compensation;
     if !total.is_finite() {
-        return Err(WeightSumError::NonFinite);
+        return Err(WeightSumDefect::NonFinite);
     }
     if total == 0.0 {
-        return Err(WeightSumError::Zero);
+        return Err(WeightSumDefect::Zero);
     }
     for w in weights.iter_mut() {
         *w /= total;
@@ -1090,7 +1092,8 @@ pub(crate) fn normalize_out_edge_probabilities(
             .iter()
             .map(|&i| graph.transitions[i].probability)
             .collect();
-        normalize_weights(&mut weights).map_err(|err| out_edge_sum_error(source_id, &err, path))?;
+        normalize_weights(&mut weights)
+            .map_err(|defect| out_edge_sum_error(source_id, defect, path))?;
         for (&i, &w) in edges.iter().zip(&weights) {
             graph.transitions[i].probability = w;
         }
@@ -1098,18 +1101,11 @@ pub(crate) fn normalize_out_edge_probabilities(
     Ok(())
 }
 
-fn out_edge_sum_error(source_id: i32, err: &WeightSumError, path: &Path) -> LoadError {
-    let reason = match err {
-        WeightSumError::Zero => "sums to zero",
-        WeightSumError::NonFinite => "has a non-finite sum",
-    };
+fn out_edge_sum_error(source_id: i32, defect: WeightSumDefect, path: &Path) -> LoadError {
     LoadError::SchemaError {
         path: path.to_path_buf(),
         field: "policy_graph.transitions".to_string(),
-        message: format!(
-            "outgoing transition probabilities from source {source_id} {reason}; a weight \
-             vector must have a positive, finite sum to normalize to 1.0"
-        ),
+        reason: SchemaReason::Stages(StagesReason::TransitionWeightsInvalid { source_id, defect }),
     }
 }
 
@@ -1178,9 +1174,7 @@ fn convert_policy_graph_type(
         RawPolicyGraphType::Cyclic => Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "policy_graph.type".to_string(),
-            message: "policy_graph type 'cyclic' is reserved and not yet supported; \
-                      expected 'finite_horizon'"
-                .to_string(),
+            reason: SchemaReason::Stages(StagesReason::CyclicGraphReserved),
         }),
     }
 }
@@ -1193,9 +1187,9 @@ fn convert_cycle_type(s: &str, path: &Path) -> Result<SeasonCycleType, LoadError
         other => Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "season_definitions.cycle_type".to_string(),
-            message: format!(
-                "unknown cycle_type '{other}', expected 'monthly', 'weekly', or 'custom'"
-            ),
+            reason: SchemaReason::Stages(StagesReason::UnknownCycleType {
+                value: other.to_owned(),
+            }),
         }),
     }
 }
@@ -1204,7 +1198,7 @@ fn parse_date(s: &str, field: &str, path: &Path) -> Result<NaiveDate, LoadError>
     NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| LoadError::SchemaError {
         path: path.to_path_buf(),
         field: field.to_string(),
-        message: format!("invalid date '{s}', expected format YYYY-MM-DD"),
+        reason: SchemaReason::Stages(StagesReason::InvalidDate { raw: s.to_owned() }),
     })
 }
 
@@ -1223,7 +1217,10 @@ fn parse_stage_date_range(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{prefix}[{i}].end_date"),
-            message: format!("end_date ({end_date}) must be after start_date ({start_date})"),
+            reason: SchemaReason::Stages(StagesReason::EndNotAfterStart {
+                start_date,
+                end_date,
+            }),
         });
     }
     Ok((start_date, end_date))
@@ -1258,11 +1255,11 @@ fn convert_season_definitions(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: "season_definitions.seasons".into(),
-                    message: format!(
-                        "seasons {a} and {b} overlap within one resolution level; \
-                         seasons whose spans differ by at most {SUB_PERIOD_TOLERANCE_DAYS} days \
-                         form one level and must not share a calendar day"
-                    ),
+                    reason: SchemaReason::Stages(StagesReason::SeasonsOverlap {
+                        a,
+                        b,
+                        tolerance_days: SUB_PERIOD_TOLERANCE_DAYS,
+                    }),
                 });
             }
             Ok(Some(season_map))
@@ -1311,10 +1308,7 @@ fn resolve_or_validate_season_id(
             None => Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: field.to_string(),
-                message: format!(
-                    "stage {stage_id}: declare an explicit season_id: a multi-resolution \
-                     season_map cannot be auto-resolved"
-                ),
+                reason: SchemaReason::Stages(StagesReason::SeasonIdRequired { stage_id }),
             }),
         };
     }
@@ -1342,11 +1336,12 @@ fn resolve_or_validate_season_id(
     Err(LoadError::SchemaError {
         path: path.to_path_buf(),
         field: field.to_string(),
-        message: format!(
-            "stage {stage_id} declares season_id {declared} but start_date {start_date} \
-             resolves to season_id {derived_id}; declare {derived_id}, or omit season_id to \
-             derive it automatically"
-        ),
+        reason: SchemaReason::Stages(StagesReason::SeasonIdMismatch {
+            stage_id,
+            declared,
+            start_date,
+            derived_id,
+        }),
     })
 }
 
@@ -1768,8 +1763,10 @@ mod tests {
         ];
 
         for (case, extra_keys, expected_field, expected_message) in cases {
-            match parse_study_json_with(&extra_keys) {
-                Err(LoadError::SchemaError { field, message, .. }) => {
+            let result = parse_study_json_with(&extra_keys);
+            match &result {
+                Err(err @ LoadError::SchemaError { field, .. }) => {
+                    let message = err.schema_message().unwrap();
                     assert_eq!(field, expected_field, "{case}: {message}");
                     assert!(
                         message.contains(expected_message),
@@ -1822,7 +1819,8 @@ mod tests {
         let err = parse_stages(f.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(
                     field, "scenario_source",
                     "field should be 'scenario_source', got: {field}"
@@ -1999,7 +1997,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("season_id"), "field: {field}");
                 assert!(message.contains("stage 7"), "message: {message}");
                 assert!(message.contains('5'), "message: {message}");
@@ -2120,7 +2119,8 @@ mod tests {
         let f = write_json(&json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("season_id"), "field: {field}");
                 assert!(
                     message.contains("multi-resolution") && message.contains("explicit"),
@@ -2159,7 +2159,8 @@ mod tests {
         let f = write_json(&json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "season_definitions.seasons");
                 assert!(
                     message.contains("overlap within one resolution level")
@@ -2296,7 +2297,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("stages["),
                     "field should contain 'stages[', got: {field}"
@@ -2327,7 +2329,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("pre_study_stages["),
                     "field should contain 'pre_study_stages[', got: {field}"
@@ -2357,7 +2360,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("pre_study_stages["),
                     "field should contain 'pre_study_stages[', got: {field}"
@@ -2385,7 +2389,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("num_openings"),
                     "field should contain 'num_openings', got: {field}"
@@ -2412,7 +2417,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("annual_discount_rate"),
                     "field should contain 'annual_discount_rate', got: {field}"
@@ -2439,7 +2445,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("blocks[0].hours"),
                     "field should contain 'blocks[0].hours', got: {field}"
@@ -2468,7 +2475,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("cvar.alpha"),
                     "field should contain 'cvar.alpha', got: {field}"
@@ -2497,7 +2505,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("cvar.lambda"),
                     "field should contain 'cvar.lambda', got: {field}"
@@ -2524,7 +2533,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("end_date"),
                     "field should contain 'end_date', got: {field}"
@@ -2555,7 +2565,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("blocks"),
                     "field should contain 'blocks', got: {field}"
@@ -2582,7 +2593,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("start_date"),
                     "field should contain 'start_date', got: {field}"
@@ -2673,7 +2685,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "policy_graph.type", "field: {field}");
                 assert!(
                     message.contains("cyclic") && message.contains("reserved"),
@@ -2702,7 +2715,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("finite_horizon") && message.contains("cyclic"),
                     "message should name the accepted set, got: {message}"
@@ -2727,7 +2741,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("parallel") && message.contains("chronological"),
                     "message should name the accepted set, got: {message}"
@@ -2752,7 +2767,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("saa") && message.contains("historical_residuals"),
                     "message should name the accepted set, got: {message}"
@@ -2777,7 +2793,8 @@ mod tests {
         }"#;
         let f = write_json(rejected);
         match parse_stages(f.path()).unwrap_err() {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("num_scenarios") && message.contains("unknown field"),
                     "num_scenarios must surface as an unknown-field error naming it, got: {message}"
@@ -2821,7 +2838,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_stages(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("risk_measure"), "field: {field}");
                 assert!(
                     message.contains("cvar"),
@@ -3120,9 +3138,9 @@ mod tests {
         let mut graph = graph_with(vec![tr(0, 1, 1.0), tr(0, 2, -1.0)]);
         let err =
             normalize_out_edge_probabilities(&mut graph, Path::new("stages.json")).unwrap_err();
-        let LoadError::SchemaError { message, .. } = err else {
-            panic!("expected SchemaError, got {err:?}");
-        };
+        let message = err
+            .schema_message()
+            .unwrap_or_else(|| panic!("expected SchemaError, got {err:?}"));
         assert!(
             message.contains("source 0") && message.contains("sums to zero"),
             "message must name the source and the zero sum, got: {message}"
@@ -3136,9 +3154,9 @@ mod tests {
         let mut graph = graph_with(vec![tr(0, 1, f64::NAN), tr(0, 2, 0.5)]);
         let err =
             normalize_out_edge_probabilities(&mut graph, Path::new("stages.json")).unwrap_err();
-        let LoadError::SchemaError { message, .. } = err else {
-            panic!("expected SchemaError, got {err:?}");
-        };
+        let message = err
+            .schema_message()
+            .unwrap_or_else(|| panic!("expected SchemaError, got {err:?}"));
         assert!(
             message.contains("source 0") && message.contains("non-finite"),
             "message must name the source and the non-finite sum, got: {message}"

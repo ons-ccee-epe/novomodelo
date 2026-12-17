@@ -17,6 +17,8 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// A single row from `scenarios/load_seasonal_stats.parquet`.
 ///
@@ -107,7 +109,9 @@ pub fn parse_load_seasonal_stats(path: &Path) -> Result<Vec<LoadSeasonalStatsRow
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("load_seasonal_stats[{row_idx}].mean_mw"),
-                    message: format!("value must be finite, got {mean_mw}"),
+                    reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite {
+                        value: mean_mw,
+                    })),
                 });
             }
 
@@ -115,7 +119,9 @@ pub fn parse_load_seasonal_stats(path: &Path) -> Result<Vec<LoadSeasonalStatsRow
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("load_seasonal_stats[{row_idx}].std_mw"),
-                    message: format!("value must be non-negative and finite, got {std_mw}"),
+                    reason: SchemaReason::Common(Box::new(
+                        CommonReason::ValueNotNonNegativeFinite { value: std_mw },
+                    )),
                 });
             }
 
@@ -192,6 +198,39 @@ mod tests {
     #[test]
     fn test_nan_mean_mw() {
         assert_stats_nan_mean(parse_load_seasonal_stats, "bus_id", "mean_mw", "std_mw");
+    }
+
+    #[test]
+    fn test_schema_messages() {
+        let nan_mean = make_stats_batch(
+            "bus_id",
+            "mean_mw",
+            "std_mw",
+            &[1],
+            &[0],
+            &[f64::NAN],
+            &[10.0],
+        );
+        let err = parse_load_seasonal_stats(write_parquet(&nan_mean).path()).unwrap_err();
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "value must be finite, got NaN"
+        );
+
+        let negative_std = make_stats_batch(
+            "bus_id",
+            "mean_mw",
+            "std_mw",
+            &[1],
+            &[0],
+            &[500.0],
+            &[-10.0],
+        );
+        let err = parse_load_seasonal_stats(write_parquet(&negative_std).path()).unwrap_err();
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "value must be non-negative and finite, got -10"
+        );
     }
 
     // ── missing required column -> SchemaError ────────────────────────────────

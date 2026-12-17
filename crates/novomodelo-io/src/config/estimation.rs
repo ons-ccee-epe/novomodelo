@@ -6,6 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::LoadError;
 use crate::config::HistoricalYearRange;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::config::ConfigReason;
 
 /// Order selection criterion for autoregressive model fitting.
 ///
@@ -112,7 +114,7 @@ impl EstimationConfig {
             Some(HistoricalYearRange { from, to }) if from > to => Err(LoadError::SchemaError {
                 path: config_path.to_path_buf(),
                 field: "estimation.history_years".to_string(),
-                message: format!("range 'from' ({from}) must be <= 'to' ({to})"),
+                reason: SchemaReason::Config(ConfigReason::RangeFromAfterTo { from, to }),
             }),
             _ => Ok(()),
         }

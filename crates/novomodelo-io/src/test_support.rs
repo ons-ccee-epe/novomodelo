@@ -157,22 +157,23 @@ pub fn make_stats_batch(
 }
 
 /// Assert that `err` is a [`LoadError::SchemaError`] whose `field` contains
-/// `field_substr`, and — when given — whose `message` contains
+/// `field_substr`, and — when given — whose reason text contains
 /// `message_substr`.
 fn assert_schema_error_shape(err: &LoadError, field_substr: &str, message_substr: Option<&str>) {
     assert!(
         matches!(err, LoadError::SchemaError { .. }),
         "expected SchemaError, got: {err:?}"
     );
-    if let LoadError::SchemaError { field, message, .. } = err {
+    if let LoadError::SchemaError { field, .. } = err {
         assert!(
             field.contains(field_substr),
             "field should contain '{field_substr}', got: {field}"
         );
         if let Some(expected) = message_substr {
+            let message = err.schema_message();
             assert!(
-                message.contains(expected),
-                "message should mention '{expected}', got: {message}"
+                message.as_deref().is_some_and(|m| m.contains(expected)),
+                "message should mention '{expected}', got: {message:?}"
             );
         }
     }
@@ -226,7 +227,7 @@ pub fn assert_stats_happy_path<T>(
 }
 
 /// Assert that `parse` rejects a batch missing `mean_column`: a
-/// [`LoadError::SchemaError`] whose `field` names it and whose `message`
+/// [`LoadError::SchemaError`] whose `field` names it and whose reason text
 /// says the column is missing.
 ///
 /// # Panics
@@ -407,6 +408,31 @@ pub const VALID_PENALTIES_JSON: &str = r#"{
         "non_controllable_source": { "curtailment_cost": 0.005 }
     }"#;
 
+/// Every penalty cost key with whether 0 is in its range, written by hand so
+/// tests never derive the expected range from the code under test.
+pub const PENALTY_RANGE_ORACLE: [(&str, bool); 20] = [
+    ("excess_cost", false),
+    ("exchange_cost", false),
+    ("curtailment_cost", true),
+    ("spillage_cost", true),
+    ("turbined_cost", true),
+    ("diversion_cost", true),
+    ("storage_violation_below_cost", false),
+    ("filling_target_violation_cost", false),
+    ("turbined_violation_below_cost", false),
+    ("outflow_violation_below_cost", false),
+    ("outflow_violation_above_cost", false),
+    ("generation_violation_below_cost", false),
+    ("fpha_violation_cost", false),
+    ("evaporation_violation_cost", false),
+    ("water_withdrawal_violation_cost", false),
+    ("water_withdrawal_violation_pos_cost", false),
+    ("water_withdrawal_violation_neg_cost", false),
+    ("evaporation_violation_pos_cost", false),
+    ("evaporation_violation_neg_cost", false),
+    ("inflow_nonnegativity_cost", false),
+];
+
 /// stages.json: `target_id` in transitions must be an integer (not null).
 /// For a single-stage finite horizon we omit transitions entirely.
 /// Only mandatory per-stage fields: id, start_date, end_date, blocks,
@@ -464,6 +490,33 @@ pub fn write_file(root: &Path, relative: &str, content: &str) {
         fs::create_dir_all(parent).expect("create parent directories");
     }
     fs::write(&full, content).expect("write fixture file");
+}
+
+/// Assert that `ctx` holds an error or a warning whose message is exactly
+/// `expected` and that cites its entity when that is a plant or a bus, so
+/// its line names the entity once.
+///
+/// # Panics
+///
+/// If no diagnostic of `ctx` reads `expected`, the panic lists the messages
+/// `ctx` holds; if the one that does is about a plant or a bus `expected`
+/// does not cite.
+pub fn assert_message(ctx: &ValidationContext, expected: &str) {
+    let held: Vec<_> = ctx.errors().into_iter().chain(ctx.warnings()).collect();
+    let entry = held.iter().find(|entry| entry.message() == expected);
+    assert!(
+        entry.is_some(),
+        "no diagnostic reads {expected:?}; held: {:#?}",
+        held.iter().map(|entry| entry.message()).collect::<Vec<_>>()
+    );
+    if let Some(entity) = entry.and_then(|entry| entry.entity.as_deref())
+        && crate::validation::is_plant_or_bus(entity)
+    {
+        assert!(
+            crate::validation::cites(expected, entity),
+            "{expected:?} does not cite its entity {entity:?}"
+        );
+    }
 }
 
 /// Populate `dir` with a minimal valid case: 1 bus, 0 lines/hydros/thermals,

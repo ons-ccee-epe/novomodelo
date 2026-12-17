@@ -10,7 +10,7 @@
 //! The transform `b = D * z` where `z ~ N(0, I)` yields correlated noise `b` with
 //! covariance `D * Dᵀ = C`.
 
-use crate::StochasticError;
+use crate::{InvalidCorrelationReason, StochasticError};
 
 const SYMMETRY_TOL: f64 = 1e-10;
 
@@ -82,10 +82,10 @@ impl SpectralFactor {
             if row.len() != n {
                 return Err(StochasticError::InvalidCorrelation {
                     profile_name: String::new(),
-                    reason: format!(
+                    reason: InvalidCorrelationReason::Internal(format!(
                         "matrix is not square: row {i} has {} columns but {n} rows",
                         row.len()
-                    ),
+                    )),
                 });
             }
         }
@@ -98,9 +98,9 @@ impl SpectralFactor {
                     if diff > SYMMETRY_TOL {
                         return Err(StochasticError::InvalidCorrelation {
                             profile_name: String::new(),
-                            reason: format!(
+                            reason: InvalidCorrelationReason::Internal(format!(
                                 "matrix is not symmetric: |M[{i}][{j}] - M[{j}][{i}]| = {diff:.2e} > {SYMMETRY_TOL:.2e}"
-                            ),
+                            )),
                         });
                     }
                 }
@@ -239,6 +239,10 @@ pub(crate) fn jacobi_eigen(a: &mut [f64], n: usize) -> (Vec<f64>, Vec<f64>) {
 
         if sweep == max_sweeps - 1 {
             tracing::warn!(
+                code = "stochastic.correlation.jacobi_not_converged",
+                arg.dim = n,
+                arg.max_sweeps = max_sweeps,
+                arg.off_diagonal_norm = off_norm_sq.sqrt(),
                 dim = n,
                 max_sweeps,
                 off_diagonal_norm = off_norm_sq.sqrt(),

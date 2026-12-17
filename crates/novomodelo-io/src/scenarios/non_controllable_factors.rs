@@ -9,6 +9,9 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::scenarios::BlockFactor;
+use crate::scenarios::load_factors::{RawBlockFactor, validate_block_factors};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::scenarios::ScenariosReason;
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
 
@@ -36,17 +39,6 @@ struct RawNcsFactorEntry {
     stage_id: i32,
     /// Per-block scaling factors for this NCS-stage pair.
     block_factors: Vec<RawBlockFactor>,
-}
-
-/// A single block factor.
-#[derive(Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-struct RawBlockFactor {
-    /// Block identifier.
-    block_id: i32,
-    /// Scaling factor. Must be strictly positive (> 0.0) and finite.
-    factor: f64,
 }
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -95,7 +87,7 @@ pub struct NcsFactorEntry {
 /// | ----------------------------------------------------- | -------------------------- |
 /// | File not found / read failure                         | [`LoadError::IoError`]     |
 /// | Invalid JSON syntax or missing required field         | [`LoadError::ParseError`]  |
-/// | `factor` not finite or `<= 0.0`                       | [`LoadError::SchemaError`] |
+/// | `factor` not finite, negative or `-0.0`               | [`LoadError::SchemaError`] |
 /// | Duplicate `(ncs_id, stage_id)` pair                   | [`LoadError::SchemaError`] |
 ///
 /// # Examples
@@ -113,7 +105,7 @@ pub fn parse_non_controllable_factors(path: &Path) -> Result<Vec<NcsFactorEntry>
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawNcsFactorsFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw(&raw, path)?;
 
@@ -125,7 +117,7 @@ pub fn parse_non_controllable_factors(path: &Path) -> Result<Vec<NcsFactorEntry>
 fn validate_raw(raw: &RawNcsFactorsFile, path: &Path) -> Result<(), LoadError> {
     validate_no_duplicate_entries(&raw.non_controllable_factors, path)?;
     for (i, entry) in raw.non_controllable_factors.iter().enumerate() {
-        validate_block_factors(&entry.block_factors, i, path)?;
+        validate_block_factors(&entry.block_factors, "non_controllable_factors", i, path)?;
     }
     Ok(())
 }
@@ -141,27 +133,12 @@ fn validate_no_duplicate_entries(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("non_controllable_factors[{i}]"),
-                message: format!(
-                    "duplicate (ncs_id={}, stage_id={}) in non_controllable_factors",
-                    entry.ncs_id, entry.stage_id
-                ),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn validate_block_factors(
-    block_factors: &[RawBlockFactor],
-    entry_idx: usize,
-    path: &Path,
-) -> Result<(), LoadError> {
-    for (j, bf) in block_factors.iter().enumerate() {
-        if !bf.factor.is_finite() || bf.factor <= 0.0 {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: format!("non_controllable_factors[{entry_idx}].block_factors[{j}].factor"),
-                message: format!("factor must be finite and > 0.0, got {}", bf.factor),
+                reason: SchemaReason::Scenarios(ScenariosReason::DuplicateFactorEntry {
+                    entity_key: "ncs_id",
+                    entity_id: entry.ncs_id,
+                    stage_id: entry.stage_id,
+                    array: "non_controllable_factors",
+                }),
             });
         }
     }
@@ -207,6 +184,7 @@ fn convert(raw: RawNcsFactorsFile) -> Vec<NcsFactorEntry> {
 #[cfg(test)]
 #[allow(
     clippy::doc_markdown,
+    clippy::float_cmp,
     clippy::panic,
     clippy::too_many_lines,
     clippy::unwrap_used
@@ -282,20 +260,15 @@ mod tests {
     }
 
     #[test]
-    fn test_zero_factor_rejected() {
+    fn test_zero_factor_accepted() {
         let json = r#"{
   "non_controllable_factors": [
     { "ncs_id": 0, "stage_id": 0, "block_factors": [{ "block_id": 0, "factor": 0.0 }] }
   ]
 }"#;
         let tmp = write_json(json);
-        let err = parse_non_controllable_factors(tmp.path()).unwrap_err();
-        match &err {
-            LoadError::SchemaError { field, .. } => {
-                assert!(field.contains("factor"), "field: {field}");
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
+        let entries = parse_non_controllable_factors(tmp.path()).unwrap();
+        assert_eq!(entries[0].block_factors[0].factor, 0.0);
     }
 
     #[test]
@@ -313,6 +286,10 @@ mod tests {
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "factor must be finite, >= 0.0 and not -0.0, got -0.5"
+        );
     }
 
     #[test]
@@ -325,12 +302,11 @@ mod tests {
 }"#;
         let tmp = write_json(json);
         let err = parse_non_controllable_factors(tmp.path()).unwrap_err();
-        match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(message.contains("duplicate"), "message: {message}");
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
+        assert!(matches!(err, LoadError::SchemaError { .. }));
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "duplicate (ncs_id=0, stage_id=0) in non_controllable_factors"
+        );
     }
 
     #[test]

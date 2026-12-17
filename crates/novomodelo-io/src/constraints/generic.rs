@@ -64,6 +64,9 @@ use crate::expression::lower::{
     NamedSource, NamedTable, Scope, lower_activation_condition, lower_relation_from,
 };
 use crate::expression::parser::{parse, parse_condition};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::{CommonReason, CycleKind};
+use crate::schema_reason::constraints::ConstraintsReason;
 
 /// The named expressions each constraint reached, by constraint id; a constraint that reached
 /// none has no entry.
@@ -262,7 +265,7 @@ pub(crate) fn parse_generic_constraints_with_provenance(
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawGenericConstraintsFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw(&raw, path)?;
     check_named_expression_names(&raw.expressions, path, name_to_id)?;
@@ -274,19 +277,16 @@ pub(crate) fn parse_generic_constraints_with_provenance(
         allocate_ids(name_to_id, atoms, capacities).ok_or_else(|| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "constraints".to_string(),
-            message:
-                "the scalar-parameter ids leave no room for the data terms and selectors of the \
-                 constraints"
-                    .to_string(),
+            reason: SchemaReason::Constraints(ConstraintsReason::NoRoomForDataIds),
         })?;
 
     let table =
         declare_named_expressions(&raw.expressions, path, name_to_id, line_index, &ids.data)?;
-    detect_cycles(&table.reference_graph(), "named-expression").map_err(|message| {
+    detect_cycles(&table.reference_graph(), CycleKind::NamedExpression).map_err(|reason| {
         LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "expressions".to_string(),
-            message,
+            reason: SchemaReason::Common(Box::new(reason)),
         }
     })?;
 
@@ -339,7 +339,10 @@ fn validate_no_duplicate_ids(constraints: &[RawConstraint], path: &Path) -> Resu
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("constraints[{i}].id"),
-                message: format!("duplicate id {} in constraints array", constraint.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: constraint.id,
+                    array: "constraints",
+                })),
             });
         }
     }
@@ -353,22 +356,26 @@ fn resolve_slack(
     constraint_index: usize,
     path: &Path,
 ) -> Result<Option<SlackConfig>, LoadError> {
-    let error = |key: &str, message: String| LoadError::SchemaError {
+    let error = |key: &str, reason: SchemaReason| LoadError::SchemaError {
         path: path.to_path_buf(),
         field: format!("constraints[{constraint_index}].slack.{key}"),
-        message,
+        reason,
     };
     if !slack.enabled {
         if slack.penalty.is_some() {
             return Err(error(
                 "penalty",
-                "slack.penalty is set but slack.enabled is false".to_string(),
+                SchemaReason::Constraints(ConstraintsReason::SlackSetWhileDisabled {
+                    key: "penalty",
+                }),
             ));
         }
         if slack.penalty_basis.is_some() {
             return Err(error(
                 "penalty_basis",
-                "slack.penalty_basis is set but slack.enabled is false".to_string(),
+                SchemaReason::Constraints(ConstraintsReason::SlackSetWhileDisabled {
+                    key: "penalty_basis",
+                }),
             ));
         }
         return Ok(None);
@@ -377,13 +384,13 @@ fn resolve_slack(
         None => {
             return Err(error(
                 "penalty",
-                "slack.enabled is true but slack.penalty is absent".to_string(),
+                SchemaReason::Constraints(ConstraintsReason::SlackPenaltyMissing),
             ));
         }
         Some(p) if p <= 0.0 => {
             return Err(error(
                 "penalty",
-                format!("slack.penalty must be > 0.0 when enabled, got {p}"),
+                SchemaReason::Constraints(ConstraintsReason::SlackPenaltyNotPositive { value: p }),
             ));
         }
         Some(p) => p,
@@ -391,9 +398,7 @@ fn resolve_slack(
     let Some(penalty_basis) = slack.penalty_basis else {
         return Err(error(
             "penalty_basis",
-            "slack.enabled is true but slack.penalty_basis is absent: use \"per_hour\" \
-             for a row in MW or m³/s, \"per_unit\" for a row in MWh or hm³"
-                .to_string(),
+            SchemaReason::Constraints(ConstraintsReason::SlackPenaltyBasisMissing),
         ));
     };
     Ok(Some(SlackConfig {
@@ -431,12 +436,17 @@ fn convert(
     let mut next_selector = first_selector;
 
     for (i, c) in raw.constraints.into_iter().enumerate() {
-        let error = |key: &str, message: String| LoadError::SchemaError {
+        let error = |key: &str, reason: SchemaReason| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("constraints[{i}].{key}"),
-            message,
+            reason,
         };
-        let render = |diagnostic: Diagnostic| error("expression", diagnostic.render(&c.expression));
+        let render = |diagnostic: Diagnostic| {
+            error(
+                "expression",
+                SchemaReason::Expression(Box::new(diagnostic.render(&c.expression))),
+            )
+        };
         let relation = parse(&c.expression).map_err(render)?;
         let equated = relation.rhs.is_none();
         let lowered = lower_relation_from(
@@ -452,8 +462,7 @@ fn convert(
             .ok_or_else(|| {
                 error(
                     "expression",
-                    "the scalar-parameter ids leave no room for the selectors of the constraints"
-                        .to_string(),
+                    SchemaReason::Constraints(ConstraintsReason::NoRoomForSelectors),
                 )
             })?;
         let mut expression = ConstraintExpression {
@@ -473,7 +482,12 @@ fn convert(
             .map(|text| {
                 parse_condition(text)
                     .and_then(|condition| lower_activation_condition(&condition, &scope))
-                    .map_err(|diagnostic| error("active_when", diagnostic.render(text)))
+                    .map_err(|diagnostic| {
+                        error(
+                            "active_when",
+                            SchemaReason::Expression(Box::new(diagnostic.render(text))),
+                        )
+                    })
             })
             .transpose()?;
 
@@ -542,10 +556,9 @@ fn check_named_expression_names(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("expressions[{i}].name"),
-                message: format!(
-                    "duplicate named expression \"{}\" in expressions array",
-                    entry.name
-                ),
+                reason: SchemaReason::Constraints(ConstraintsReason::DuplicateNamedExpression {
+                    name: entry.name.clone(),
+                }),
             });
         }
 
@@ -553,10 +566,9 @@ fn check_named_expression_names(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("expressions[{i}].name"),
-                message: format!(
-                    "name \"{}\" is declared as both a scalar parameter and a named expression; the \"@name\" namespace is shared",
-                    entry.name
-                ),
+                reason: SchemaReason::Constraints(ConstraintsReason::NameSharedWithParameter {
+                    name: entry.name.clone(),
+                }),
             });
         }
     }
@@ -585,7 +597,7 @@ fn declare_named_expressions(
         |(i, diagnostic)| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("expressions[{i}].expression"),
-            message: diagnostic.render(&entries[i].expression),
+            reason: SchemaReason::Expression(Box::new(diagnostic.render(&entries[i].expression))),
         },
     )
 }
@@ -1039,7 +1051,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("expression"),
                     "field should name the expression, got: {field}"
@@ -1151,7 +1164,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("expression"),
                     "field should contain 'expression', got: {field}"
@@ -1183,7 +1197,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("expression"),
                     "field should contain 'expression', got: {field}"
@@ -1210,7 +1225,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "constraints[0].expression");
                 assert!(
                     message.contains("repeated block argument in variable \"thermal_generation\""),
@@ -1233,7 +1249,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "expressions[0].expression");
                 assert!(
                     message.contains("repeated block argument in variable \"hydro_turbined\""),
@@ -1310,7 +1327,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("id"),
                     "field should contain 'id', got: {field}"
@@ -1342,7 +1360,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("penalty"),
                     "field should contain 'penalty', got: {field}"
@@ -1521,8 +1540,9 @@ mod tests {
     }
 
     fn slack_schema_error(slack: &str) -> (String, String) {
-        match parse_slack_err(slack) {
-            LoadError::SchemaError { field, message, .. } => (field, message),
+        let err = parse_slack_err(slack);
+        match &err {
+            LoadError::SchemaError { field, .. } => (field.clone(), err.schema_message().unwrap()),
             other => panic!("expected SchemaError, got: {other:?}"),
         }
     }
@@ -1669,8 +1689,9 @@ mod tests {
             &HashMap::new(),
         )
         .unwrap_err();
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("expressions"), "field: {field}");
                 assert!(message.contains("fnese"), "message: {message}");
             }
@@ -1688,8 +1709,9 @@ mod tests {
             &one_param_table(),
         )
         .unwrap_err();
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("expressions"), "field: {field}");
                 assert!(message.contains("rho"), "message: {message}");
             }
@@ -1740,7 +1762,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { message, .. } if message.contains("unknown name \"@other\"")),
+            err.schema_message()
+                .is_some_and(|message| message.contains("unknown name \"@other\"")),
             "expected an unknown-name error naming \"other\", got: {err:?}"
         );
     }
@@ -1921,7 +1944,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains('a') && message.contains('b'),
                     "message: {message}"
@@ -1950,9 +1974,9 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { message, .. }
-                if message.starts_with("named-expression reference cycle detected: ")
-                    && message.contains("e -> e")),
+            err.schema_message().is_some_and(|message| message
+                .starts_with("named-expression reference cycle detected: ")
+                && message.contains("e -> e")),
             "expected a self-reference cycle naming \"e\", got: {err:?}"
         );
     }
@@ -1971,7 +1995,8 @@ mod tests {
             parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("expression"), "field: {field}");
                 assert!(
                     message.contains("unknown name \"@nope\""),
@@ -2058,10 +2083,11 @@ mod tests {
             parse_generic_constraints(f.path(), &one_param_table(), &LineBusPairIndex::default())
                 .unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { field, message, .. }
-                if field.contains("constraints[0].expression")
-                    && message.contains("more than")
-                    && message.contains("100000")),
+            matches!(&err, LoadError::SchemaError { field, .. }
+                if field.contains("constraints[0].expression"))
+                && err.schema_message().is_some_and(
+                    |message| message.contains("more than") && message.contains("100000")
+                ),
             "expected a budget-exceeded error on the constraint, got: {err:?}"
         );
     }
@@ -2215,8 +2241,11 @@ mod tests {
         }
 
         fn fault_of(loading: Result<LoadedGenericConstraints, LoadError>) -> (String, String) {
-            match loading.err() {
-                Some(LoadError::SchemaError { field, message, .. }) => (field, message),
+            let err = loading.err().expect("expected a SchemaError, got Ok");
+            match &err {
+                LoadError::SchemaError { field, .. } => {
+                    (field.clone(), err.schema_message().unwrap())
+                }
                 other => panic!("expected a SchemaError, got: {other:?}"),
             }
         }
@@ -2489,7 +2518,11 @@ mod tests {
                 let (field, message) = fault(&single(src));
                 assert_eq!(field, "constraints[0].expression", "{src}");
                 let diagnostic = parse(src).expect_err("the expression does not parse");
-                assert_eq!(message, diagnostic.render(src), "{src}");
+                assert_eq!(
+                    message,
+                    SchemaReason::Expression(Box::new(diagnostic.render(src))).to_string(),
+                    "{src}"
+                );
             }
         }
 

@@ -7,7 +7,7 @@
 
 use novomodelo_core::InflowModel;
 
-use crate::StochasticError;
+use crate::{InvalidParParametersReason, ParValidationReason, StochasticError};
 
 // ---------------------------------------------------------------------------
 // validate_par_parameters
@@ -57,10 +57,10 @@ pub fn validate_par_parameters(inflow_models: &[InflowModel]) -> Result<(), Stoc
             return Err(StochasticError::InvalidParParameters {
                 hydro_id: model.hydro_id.0,
                 stage_id: model.stage_id,
-                reason: format!(
-                    "zero standard deviation with ar_order={}: \
-                     AR model requires nonzero variance to normalize coefficients",
-                    model.ar_order()
+                reason: InvalidParParametersReason::Validation(
+                    ParValidationReason::ZeroStdWithArOrder {
+                        ar_order: model.ar_order(),
+                    },
                 ),
             });
         }
@@ -78,7 +78,7 @@ mod tests {
     use novomodelo_core::{InflowModel, test_support::InflowModelSpec};
 
     use super::validate_par_parameters;
-    use crate::StochasticError;
+    use crate::{InvalidParParametersReason, ParValidationReason, StochasticError};
 
     fn make_model(
         hydro_id: i32,
@@ -152,7 +152,12 @@ mod tests {
             } => {
                 assert_eq!(hydro_id, 1);
                 assert_eq!(stage_id, 1);
-                assert!(reason.contains("zero standard deviation"));
+                assert!(matches!(
+                    reason,
+                    InvalidParParametersReason::Validation(
+                        ParValidationReason::ZeroStdWithArOrder { ar_order: 1 }
+                    )
+                ));
             }
             other => panic!("expected InvalidParParameters, got {other:?}"),
         }
@@ -203,7 +208,7 @@ mod tests {
                 assert_eq!(hydro_id, 5);
                 assert_eq!(stage_id, 7);
                 assert!(
-                    reason.contains("zero standard deviation"),
+                    reason.to_string().contains("zero standard deviation"),
                     "reason must mention zero standard deviation, got: {reason}"
                 );
             }

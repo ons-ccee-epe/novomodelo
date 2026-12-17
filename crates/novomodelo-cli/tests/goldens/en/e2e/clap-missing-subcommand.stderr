@@ -1,0 +1,6 @@
+error: 'novomodelo' requires a subcommand but one was not provided
+  [subcommands: init, run, validate, schema, version, help]
+
+Usage: novomodelo [OPTIONS] <COMMAND>
+
+For more information, try '--help'.

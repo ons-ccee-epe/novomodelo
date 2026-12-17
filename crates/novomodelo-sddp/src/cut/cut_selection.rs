@@ -229,19 +229,101 @@ impl CutSelectionStrategy {
 // Config parsing
 // ---------------------------------------------------------------------------
 
+/// Why a `cut_selection` configuration is refused; `Display` is the English text.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum CutSelectionConfigError {
+    /// A tolerance that is not finite and `>= 0`.
+    #[error("cut_selection.{name} must be finite and >= 0 (got {value})")]
+    ToleranceNotNonNegative {
+        /// The `cut_selection` key holding the tolerance.
+        name: &'static str,
+        /// The tolerance the configuration carries.
+        value: f64,
+    },
+    /// A tolerance that is not finite and `> 0`.
+    #[error("cut_selection.{name} must be finite and > 0 (got {value})")]
+    ToleranceNotPositive {
+        /// The `cut_selection` key holding the tolerance.
+        name: &'static str,
+        /// The tolerance the configuration carries.
+        value: f64,
+    },
+    /// A `level1` window shorter than the interval between two selection runs.
+    #[error(
+        "cut_selection.lookback_iterations ({window}) must be >= \
+         cut_selection.check_frequency ({check_frequency})"
+    )]
+    LookbackBelowCheckFrequency {
+        /// The configured `lookback_iterations`.
+        window: NonZeroU32,
+        /// The configured `check_frequency`.
+        check_frequency: NonZeroU32,
+    },
+    /// A `dynamic` `violation_tolerance` of 1 or more.
+    #[error("cut_selection.violation_tolerance must be < 1 (got {value})")]
+    ViolationToleranceNotBelowOne {
+        /// The tolerance the configuration carries.
+        value: f64,
+    },
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl CutSelectionConfigError {
+    /// One error per variant, named by the variant.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        let window = const { NonZeroU32::new(2).expect("2 is nonzero") };
+        let check_frequency = const { NonZeroU32::new(3).expect("3 is nonzero") };
+        vec![
+            (
+                "ToleranceNotNonNegative",
+                Self::ToleranceNotNonNegative {
+                    name: "row_activity_tolerance",
+                    value: -1.0,
+                },
+            ),
+            (
+                "ToleranceNotPositive",
+                Self::ToleranceNotPositive {
+                    name: "violation_tolerance",
+                    value: 0.0,
+                },
+            ),
+            (
+                "LookbackBelowCheckFrequency",
+                Self::LookbackBelowCheckFrequency {
+                    window,
+                    check_frequency,
+                },
+            ),
+            (
+                "ViolationToleranceNotBelowOne",
+                Self::ViolationToleranceNotBelowOne { value: 1.5 },
+            ),
+        ]
+    }
+}
+
 /// Validate a selection tolerance: finite and `>= 0`, or finite and `> 0` when
 /// `strict`.
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` naming `key` and the offending value.
-fn validate_tolerance(key: &str, value: f64, strict: bool) -> Result<f64, String> {
+/// Returns [`CutSelectionConfigError::ToleranceNotPositive`] when `strict`, else
+/// [`CutSelectionConfigError::ToleranceNotNonNegative`], naming `key` and the
+/// offending value.
+fn validate_tolerance(
+    key: &'static str,
+    value: f64,
+    strict: bool,
+) -> Result<f64, CutSelectionConfigError> {
     let in_range = value.is_finite() && if strict { value > 0.0 } else { value >= 0.0 };
     if !in_range {
-        let bound = if strict { ">" } else { ">=" };
-        return Err(format!(
-            "cut_selection.{key} must be finite and {bound} 0 (got {value})"
-        ));
+        return Err(if strict {
+            CutSelectionConfigError::ToleranceNotPositive { name: key, value }
+        } else {
+            CutSelectionConfigError::ToleranceNotNonNegative { name: key, value }
+        });
     }
     Ok(value)
 }
@@ -255,16 +337,16 @@ fn validate_tolerance(key: &str, value: f64, strict: bool) -> Result<f64, String
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` when `row_activity_tolerance` (checked even with no
-/// method) is not finite and `>= 0`, or when a method's numeric constraint is
-/// violated: for `level1`, a `lookback_iterations` below `check_frequency`; for
-/// `dynamic`, a `violation_tolerance` that is not finite and `> 0`, or is
-/// `>= 1`.
+/// Returns [`CutSelectionConfigError`] when `row_activity_tolerance` (checked
+/// even with no method) is not finite and `>= 0`, or when a method's numeric
+/// constraint is violated: for `level1`, a `lookback_iterations` below
+/// `check_frequency`; for `dynamic`, a `violation_tolerance` that is not finite
+/// and `> 0`, or is `>= 1`.
 ///
 /// [`SelectionMethod`]: novomodelo_io::config::SelectionMethod
 pub fn parse_cut_selection_config(
     config: &RowSelectionConfig,
-) -> Result<Option<CutSelectionStrategy>, String> {
+) -> Result<Option<CutSelectionStrategy>, CutSelectionConfigError> {
     use novomodelo_io::config::SelectionMethod;
 
     validate_tolerance(
@@ -287,10 +369,10 @@ pub fn parse_cut_selection_config(
             if let Some(window) = lookback_iterations
                 && window.get() < check_frequency.get()
             {
-                return Err(format!(
-                    "cut_selection.lookback_iterations ({window}) must be >= \
-                     cut_selection.check_frequency ({check_frequency})"
-                ));
+                return Err(CutSelectionConfigError::LookbackBelowCheckFrequency {
+                    window,
+                    check_frequency,
+                });
             }
             Ok(Some(CutSelectionStrategy::Level1 {
                 check_frequency: u64::from(check_frequency.get()),
@@ -310,9 +392,7 @@ pub fn parse_cut_selection_config(
             if let Some(value) = violation_tolerance
                 && value >= 1.0
             {
-                return Err(format!(
-                    "cut_selection.violation_tolerance must be < 1 (got {value})"
-                ));
+                return Err(CutSelectionConfigError::ViolationToleranceNotBelowOne { value });
             }
 
             Ok(Some(CutSelectionStrategy::Dynamic {
@@ -337,7 +417,9 @@ mod tests {
     use std::ops::RangeInclusive;
 
     use super::parse_cut_selection_config;
-    use super::{CutActivityUpdates, CutMetadata, CutSelectionStrategy, NodeId};
+    use super::{
+        CutActivityUpdates, CutMetadata, CutSelectionConfigError, CutSelectionStrategy, NodeId,
+    };
     use crate::cut::ownership::M_BLOCK;
     use crate::cut::selection_reference::tests::fixtures;
     use crate::cut::selection_reference::{RefCut, RefRole, active_after};
@@ -481,12 +563,57 @@ mod tests {
 
     #[test]
     fn parse_level1_lookback_below_check_frequency_is_rejected() {
-        let msg = parse_cut_selection_config(&level1_with_lookback(3, Some(2)))
+        let error = parse_cut_selection_config(&level1_with_lookback(3, Some(2)))
             .expect_err("a window below check_frequency must be rejected");
         assert_eq!(
-            msg,
-            "cut_selection.lookback_iterations (2) must be >= cut_selection.check_frequency (3)"
+            error,
+            CutSelectionConfigError::LookbackBelowCheckFrequency {
+                window: positive(2),
+                check_frequency: positive(3),
+            }
         );
+    }
+
+    #[test]
+    fn cut_selection_config_error_display_matches_the_pre_migration_text() {
+        let expected: [(&str, &str); 4] = [
+            (
+                "ToleranceNotNonNegative",
+                "cut_selection.row_activity_tolerance must be finite and >= 0 (got -1)",
+            ),
+            (
+                "ToleranceNotPositive",
+                "cut_selection.violation_tolerance must be finite and > 0 (got 0)",
+            ),
+            (
+                "LookbackBelowCheckFrequency",
+                "cut_selection.lookback_iterations (2) must be >= \
+                 cut_selection.check_frequency (3)",
+            ),
+            (
+                "ViolationToleranceNotBelowOne",
+                "cut_selection.violation_tolerance must be < 1 (got 1.5)",
+            ),
+        ];
+        let samples = CutSelectionConfigError::samples();
+        assert_eq!(expected.len(), samples.len());
+        for ((name, error), (expected_name, text)) in samples.iter().zip(expected) {
+            assert_eq!(*name, expected_name);
+            assert_eq!(error.to_string(), text, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_cut_selection_config_error_variant_has_a_sample() {
+        let declared = crate::validation_reason::variant_names(
+            include_str!("cut_selection.rs"),
+            "CutSelectionConfigError",
+        );
+        let sampled: Vec<&str> = CutSelectionConfigError::samples()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(declared, sampled);
     }
 
     /// One config per tolerance key, each carrying `value`.
@@ -525,6 +652,7 @@ mod tests {
             .map(|(_, cfg)| {
                 parse_cut_selection_config(&cfg)
                     .expect_err(&format!("{key} = {value} must be rejected"))
+                    .to_string()
             })
             .collect()
     }
@@ -583,7 +711,8 @@ mod tests {
         for value in [f64::INFINITY, f64::NEG_INFINITY] {
             for (key, cfg) in configs_with_tolerance(value) {
                 let msg = parse_cut_selection_config(&cfg)
-                    .expect_err(&format!("{key} = {value} must be rejected"));
+                    .expect_err(&format!("{key} = {value} must be rejected"))
+                    .to_string();
                 assert!(
                     msg.contains(key) && msg.contains(&format!("(got {value})")),
                     "error must name the key and the value, got: {msg}"
@@ -1112,7 +1241,8 @@ mod tests {
                 ..RowSelectionConfig::default()
             };
             let msg = parse_cut_selection_config(&cfg)
-                .expect_err("non-positive violation_tolerance must be rejected for dynamic");
+                .expect_err("non-positive violation_tolerance must be rejected for dynamic")
+                .to_string();
             assert!(
                 msg.contains("violation_tolerance must be finite and > 0"),
                 "error must mention the violation_tolerance constraint, got: {msg}"

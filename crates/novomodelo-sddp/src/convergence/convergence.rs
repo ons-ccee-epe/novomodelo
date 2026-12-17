@@ -170,6 +170,10 @@ impl ConvergenceMonitor {
         {
             self.gap_crossing_warned = true;
             tracing::warn!(
+                code = "sddp.convergence.lower_bound_above_upper_bound",
+                arg.iteration = self.iteration_count,
+                arg.lower_bound = lb,
+                arg.upper_bound = self.upper_bound,
                 "iteration {}: the lower bound ({lb}) is above the upper bound ({}) by more \
                  than numerical noise, so the `gap` stopping rule does not stop training at \
                  this crossing; later crossings are not reported",

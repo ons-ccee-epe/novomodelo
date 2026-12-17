@@ -1,0 +1,7 @@
+erro: os seguintes argumentos obrigatórios não foram informados:
+  --template <NAME>
+  <DIRECTORY>
+
+Uso: novomodelo init --template <NAME> <DIRECTORY>
+
+Para mais informações, tente '--help'.

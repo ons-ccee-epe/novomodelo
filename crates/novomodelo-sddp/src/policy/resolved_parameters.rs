@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use novomodelo_core::{
-    ComputedParameter, EntityId, Hydro, ParameterKind, ScalarExpr, ScalarParameter, StageId,
+    ComputedParameter, EntityId, EntityLabel, Hydro, ParameterKind, ScalarExpr, ScalarParameter,
+    StageId,
 };
 use thiserror::Error;
 
@@ -53,7 +54,7 @@ pub enum ResolvedParametersError {
     },
 
     /// A `Computed` parameter references a hydro plant that is not in `hydros`.
-    #[error("parameter '{name}': computed variant references unknown hydro_id={hydro_id:?}")]
+    #[error("parameter '{name}': computed variant references unknown hydro_id={hydro_id}")]
     UnknownHydro {
         /// Parameter name from the source record.
         name: String,
@@ -64,13 +65,16 @@ pub enum ResolvedParametersError {
     /// A `SpecificProductivity` variant could not be resolved because neither
     /// the override table nor the hydro entity record has a value.
     #[error(
-        "parameter '{name}': no specific productivity (`ρ_esp`) available for hydro_id={hydro_id:?}"
+        "parameter '{name}': no specific productivity (`ρ_esp`) available for {}",
+        EntityLabel::hydro(.hydro_name, *.hydro_id)
     )]
     MissingSpecificProductivity {
         /// Parameter name from the source record.
         name: String,
         /// The hydro entity ID whose `ρ_esp` could not be found.
         hydro_id: EntityId,
+        /// Name of that hydro.
+        hydro_name: String,
     },
 
     /// A `PerStageBlock` parameter's triples do not tile every `(stage, block)`
@@ -141,6 +145,78 @@ impl fmt::Display for PerStageBlockCoverageIssue {
             Self::Duplicated => "is covered by more than one triple",
             Self::OutOfRange => "lies outside the study's (stage, block) grid",
         })
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ResolvedParametersError {
+    /// One error per variant, named by the variant.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "PerStageLengthMismatch",
+                Self::PerStageLengthMismatch {
+                    name: "cost_ramp".to_owned(),
+                    expected: 4,
+                    got: 3,
+                },
+            ),
+            (
+                "MissingSeason",
+                Self::MissingSeason {
+                    name: "seasonal_cost".to_owned(),
+                    season_id: 5,
+                    stage_idx: 2,
+                },
+            ),
+            (
+                "UnknownHydro",
+                Self::UnknownHydro {
+                    name: "rho_eq".to_owned(),
+                    hydro_id: EntityId(9),
+                },
+            ),
+            (
+                "MissingSpecificProductivity",
+                Self::MissingSpecificProductivity {
+                    name: "rho_esp".to_owned(),
+                    hydro_id: EntityId(5),
+                    hydro_name: "Furnas".to_owned(),
+                },
+            ),
+            (
+                "PerStageBlockCoverage",
+                Self::PerStageBlockCoverage {
+                    name: "block_cost".to_owned(),
+                    stage: 1,
+                    block: 2,
+                    issue: PerStageBlockCoverageIssue::Missing,
+                },
+            ),
+            (
+                "UnknownExpressionLeaf",
+                Self::UnknownExpressionLeaf {
+                    name: "ratio".to_owned(),
+                    id: EntityId(12),
+                },
+            ),
+            (
+                "NonFiniteExpression",
+                Self::NonFiniteExpression {
+                    name: "ratio".to_owned(),
+                    stage: 3,
+                    block: 0,
+                    value: f64::INFINITY,
+                },
+            ),
+            (
+                "ExpressionCycle",
+                Self::ExpressionCycle {
+                    names: vec!["a".to_owned(), "b".to_owned()],
+                },
+            ),
+        ]
     }
 }
 
@@ -753,6 +829,7 @@ fn resolve_computed(
                 .ok_or_else(|| ResolvedParametersError::MissingSpecificProductivity {
                     name: name.to_string(),
                     hydro_id,
+                    hydro_name: hydro.name.clone(),
                 })?,
             ComputedParameter::MaxStoredEnergy { .. } => {
                 energy_conversion.integrated_accumulated_productivity(hydro_idx, t)
@@ -1359,13 +1436,18 @@ mod tests {
             1_000_000.0,
         );
 
+        let err = result.expect_err("a plant without ρ_esp must be refused");
         assert!(matches!(
-            result,
-            Err(ResolvedParametersError::MissingSpecificProductivity {
+            err,
+            ResolvedParametersError::MissingSpecificProductivity {
                 hydro_id: EntityId(0),
                 ..
-            })
+            }
         ));
+        assert_eq!(
+            err.to_string(),
+            "parameter 'param_0': no specific productivity (`ρ_esp`) available for Hydro \"h0\" (id=0)"
+        );
     }
 
     /// The `SpecificProductivity` tag and the energy-conversion builder's mean
@@ -1445,7 +1527,9 @@ mod tests {
             "the tag resolves the same override the builder consults"
         );
 
-        let recomputed_table = ForebayTable::new(&rows, "coherence").expect("table builds");
+        let recomputed_table =
+            ForebayTable::new(&rows, EntityLabel::hydro("coherence", EntityId(1)))
+                .expect("table builds");
         let mean_head = recomputed_table.mean_height(100.0, 300.0);
         let expected_integrated = tag_value * mean_head;
         assert_eq!(
@@ -2448,5 +2532,18 @@ mod tests {
             (normalized_integrated - expected).abs() <= rel_tol,
             "normalized bound on the integrated grid: got {normalized_integrated}, expected {expected}"
         );
+    }
+
+    #[test]
+    fn every_resolved_parameters_error_variant_has_a_sample() {
+        let declared = crate::validation_reason::variant_names(
+            include_str!("resolved_parameters.rs"),
+            "ResolvedParametersError",
+        );
+        let sampled: Vec<&str> = ResolvedParametersError::samples()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(declared, sampled);
     }
 }

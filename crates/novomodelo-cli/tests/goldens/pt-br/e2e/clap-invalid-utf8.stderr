@@ -1,0 +1,5 @@
+erro: foi detectado UTF-8 inválido em um ou mais argumentos
+
+Uso: novomodelo init [OPTIONS] [DIRECTORY]
+
+Para mais informações, tente '--help'.

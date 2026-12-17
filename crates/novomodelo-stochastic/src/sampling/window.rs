@@ -18,7 +18,8 @@ use novomodelo_core::{
 };
 
 use crate::{
-    StochasticError, par::fitting::find_season_for_date, season_cast::observation_occurrence_year,
+    HistoricalLibraryReason, InsufficientDataReason, StochasticError,
+    par::fitting::find_season_for_date, season_cast::observation_occurrence_year,
 };
 
 // ---------------------------------------------------------------------------
@@ -134,20 +135,22 @@ pub fn discover_historical_windows(
         .collect();
 
     if valid_windows.is_empty() {
-        return Err(StochasticError::InsufficientData {
-            context: "no valid historical windows found: ensure that inflow history covers \
-                      the required seasons for at least one starting year"
-                .to_string(),
-        });
+        return Err(InsufficientDataReason::HistoricalLibrary(
+            HistoricalLibraryReason::NoCompleteWindow,
+        )
+        .into());
     }
 
-    if valid_windows.len() < forward_passes as usize {
+    let n_windows = valid_windows.len();
+    if n_windows < forward_passes as usize {
         tracing::warn!(
-            n_windows = valid_windows.len(),
+            code = "stochastic.sampling.fewer_windows_than_forward_passes",
+            arg.n_windows = n_windows,
+            arg.forward_passes = forward_passes,
+            n_windows,
             forward_passes,
-            "fewer windows ({}) than forward passes ({forward_passes}): \
-             historical sampling will repeat windows across forward passes",
-            valid_windows.len()
+            "fewer windows ({n_windows}) than forward passes ({forward_passes}): \
+             historical sampling will repeat windows across forward passes"
         );
     }
 

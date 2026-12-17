@@ -1,0 +1,7 @@
+error: unexpected argument 'run' found
+
+  tip: subcommand 'run' exists; to use it, remove the '--' before it
+
+Usage: novomodelo [OPTIONS] <COMMAND>
+
+For more information, try '--help'.

@@ -1,0 +1,7 @@
+error: unexpected argument '--comm-backend' found
+
+  tip: 'run --comm-backend' exists
+
+Usage: novomodelo [OPTIONS] <COMMAND>
+
+For more information, try '--help'.

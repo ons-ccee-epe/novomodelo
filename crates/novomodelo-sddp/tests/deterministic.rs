@@ -8183,7 +8183,7 @@ fn computed_fpha_planes_round_trip_without_a_zero_turbining_warning() {
     const ZERO_TURBINING_PREFIX: &str = "FPHA plane below zero at zero turbining:";
     /// derived: after the shift every plane is <= -10 MW at q = s = 0 for storage in
     /// [0, 200], so all 22 pairs fall below 0 at the window's v_min.
-    const SHIFTED_PAIRS: &str = "Hydro 0 -- 22 (stage, plane) pair(s) at stages 0-1";
+    const SHIFTED_PAIRS: &str = "Hydro \"H0\" (id=0) -- 22 (stage, plane) pair(s) at stages 0-1";
     const SHIFTED_STORAGE: &str = "storage 50 hm³)";
 
     let d07_dir = Path::new("../../examples/deterministic/d07-fpha-computed");
@@ -8777,6 +8777,7 @@ mod chronological_telescoping {
             .expect_err("a Gap rule under sampled selection must be rejected");
         match err {
             novomodelo_sddp::SddpError::Validation(msg) => {
+                let msg = msg.to_string();
                 assert!(msg.contains("gap"), "names the rule: {msg}");
                 assert!(msg.contains("sampled"), "names the selection: {msg}");
             }
@@ -11291,6 +11292,7 @@ mod visit_bound_overflow_guard {
 
         match outcome.error {
             Some(SddpError::Validation(msg)) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("visit-bound overflow"),
                     "names the failure: {msg}"
@@ -12669,7 +12671,7 @@ mod water_terminal_fcf_valuation {
 
     use chrono::NaiveDate;
     use novomodelo_core::EntityId;
-    use novomodelo_io::BoundaryPolicy;
+    use novomodelo_io::{BoundaryPolicy, BoundaryRowSet};
     use novomodelo_sddp::setup::StageIdx;
     use novomodelo_sddp::test_support::{ProbeCuts, prep_for_counterfactual_probe};
     use novomodelo_sddp::workspace::SolverWorkspace;
@@ -12703,6 +12705,7 @@ mod water_terminal_fcf_valuation {
         BoundaryPolicy {
             path: "unused".to_string(),
             strict: false,
+            cut_set: BoundaryRowSet::Active,
         }
     }
 
@@ -13337,6 +13340,7 @@ mod enumerated_cvar_gap {
             try_build_setup_in_code(build_system(&[StageRiskConfig::Expectation, CVAR]), &config);
         match result {
             Err(novomodelo_sddp::SddpError::Validation(msg)) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("uniform") && msg.contains("gap"),
                     "reject message must name the uniformity requirement: {msg}"

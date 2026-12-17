@@ -10,16 +10,28 @@
 mod banner;
 mod commands;
 mod error;
+mod help;
+mod i18n;
+#[cfg(test)]
+mod i18n_checks;
+mod parse_error;
 mod progress;
 mod summary;
 mod templates;
+mod tracing_fields;
+mod tracing_level;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use clap::{Parser, Subcommand, ValueEnum};
-use tracing::Level;
+use clap::{FromArgMatches, Parser, Subcommand, ValueEnum};
+use tracing::{Level, Subscriber};
 use tracing_subscriber::{
-    Layer, filter::dynamic_filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
+    Layer,
+    filter::dynamic_filter_fn,
+    fmt::{self, MakeWriter},
+    layer::SubscriberExt,
+    registry::LookupSpan,
+    util::SubscriberInitExt,
 };
 
 use commands::{
@@ -30,15 +42,18 @@ use commands::{
     version,
 };
 use error::{CliError, ExitCode};
+use i18n::{Active, HelpText};
+use tracing_fields::LibraryFields;
+use tracing_level::LevelLabels;
 
 /// Color output mode for stdout and stderr (no environment variable override).
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum ColorWhen {
-    /// Enable color on each of stdout and stderr that is a TTY (default).
+    #[value(help = <Active as HelpText>::COLOR_AUTO_HELP)]
     Auto,
-    /// Always emit ANSI color escapes, even on a stream that is not a TTY.
+    #[value(help = <Active as HelpText>::COLOR_ALWAYS_HELP)]
     Always,
-    /// Never emit ANSI color escapes.
+    #[value(help = <Active as HelpText>::COLOR_NEVER_HELP)]
     Never,
 }
 
@@ -64,14 +79,24 @@ pub(crate) fn mark_non_root_rank() {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "novomodelo", about = "Power system optimization in Rust")]
+#[command(
+    name = "novomodelo",
+    about = <Active as HelpText>::ABOUT,
+    disable_help_flag = true,
+    next_help_heading = <Active as HelpText>::OPTIONS_HEADING,
+    subcommand_help_heading = <Active as HelpText>::COMMANDS_HEADING,
+    help_template = help::template()
+)]
 struct Cli {
-    /// Control ANSI color output on stdout and stderr.
-    ///
-    /// `always` forces color on (useful under `mpiexec` which pipes output through
-    /// a non-TTY). `never` disables all color. `auto` lets the terminal detection
-    /// decide.
-    #[arg(long, global = true, default_value = "auto")]
+    #[arg(
+        long,
+        global = true,
+        default_value = "auto",
+        hide_default_value = <Active as HelpText>::WRITES_VALUE_LISTS,
+        hide_possible_values = <Active as HelpText>::WRITES_VALUE_LISTS,
+        help = <Active as HelpText>::COLOR_HELP,
+        long_help = <Active as HelpText>::COLOR_LONG_HELP
+    )]
     color: ColorWhen,
 
     #[command(subcommand)]
@@ -80,20 +105,38 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Scaffold a new case directory from an embedded template.
+    #[command(about = <Active as HelpText>::INIT_ABOUT)]
     Init(InitArgs),
-    /// Load a case directory, train a policy, and run simulation.
+    #[command(about = <Active as HelpText>::RUN_ABOUT)]
     Run(RunArgs),
-    /// Validate a case directory and print a structured diagnostic report.
+    #[command(about = <Active as HelpText>::VALIDATE_ABOUT)]
     Validate(ValidateArgs),
-    /// Manage JSON Schema files for case directory input types.
+    #[command(about = <Active as HelpText>::SCHEMA_ABOUT)]
     Schema(SchemaArgs),
-    /// Print version, solver backend, and build information.
+    #[command(
+        about = <Active as HelpText>::VERSION_ABOUT,
+        disable_help_flag = true,
+        help_template = help::template()
+    )]
     Version,
 }
 
+fn stderr_layer<S, W>(writer: W) -> fmt::Layer<S, LibraryFields, LevelLabels, W>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> MakeWriter<'w> + 'static,
+{
+    fmt::layer()
+        .with_writer(writer)
+        .event_format(LevelLabels::new())
+        .fmt_fields(LibraryFields)
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = help::command()
+        .try_get_matches_from_mut(std::env::args_os())
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+        .unwrap_or_else(|err| parse_error::exit(err));
 
     resolve_color(cli.color);
 
@@ -102,10 +145,7 @@ fn main() {
     // A subscriber can only install once, so a failed init must not stop the command.
     let _ = tracing_subscriber::registry()
         .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(std::io::stderr)
-                .with_target(false)
-                .without_time()
+            stderr_layer(std::io::stderr)
                 .with_filter(env_filter)
                 // The rank is set after this install, so the predicate must run per
                 // event; a statically cached callsite interest would outlive the flag.
@@ -137,10 +177,93 @@ fn main() {
 mod varying_external_deck;
 
 #[cfg(test)]
-mod tests {
-    use tracing::Level;
+#[allow(
+    dead_code,
+    reason = "shared with the integration tests; the bin uses a subset"
+)]
+#[path = "../tests/common/golden.rs"]
+mod golden;
 
-    use super::{ColorWhen, keeps_event, resolve_color};
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use tracing::{Dispatch, Level, debug, error, info, trace, warn};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::{ColorWhen, LibraryFields, keeps_event, resolve_color, stderr_layer};
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn render_levels(build: impl FnOnce(Captured) -> Dispatch) -> String {
+        let captured = Captured::default();
+        tracing::dispatcher::with_default(&build(captured.clone()), || {
+            error!("level label");
+            error!(hydro_id = 3, "level label");
+            warn!("level label");
+            warn!(hydro_id = 3, "level label");
+            info!("level label");
+            info!(hydro_id = 3, "level label");
+            debug!("level label");
+            debug!(hydro_id = 3, "level label");
+            trace!("level label");
+            trace!(hydro_id = 3, "level label");
+        });
+        String::from_utf8(captured.0.lock().unwrap().clone()).unwrap()
+    }
+
+    fn labelled(ansi: bool) -> String {
+        render_levels(|sink| {
+            Dispatch::new(
+                tracing_subscriber::registry()
+                    .with(stderr_layer(move || sink.clone()).with_ansi(ansi)),
+            )
+        })
+    }
+
+    fn stock(ansi: bool) -> String {
+        render_levels(|sink| {
+            Dispatch::new(
+                tracing_subscriber::registry().with(
+                    tracing_subscriber::fmt::layer()
+                        .with_writer(move || sink.clone())
+                        .with_target(false)
+                        .without_time()
+                        .fmt_fields(LibraryFields)
+                        .with_ansi(ansi),
+                ),
+            )
+        })
+    }
+
+    #[test]
+    fn tracing_level_labels_match_golden() {
+        let text = format!("{}{}", labelled(true), labelled(false));
+        crate::golden::assert_golden("unit/tracing-levels.txt", &text);
+    }
+
+    #[test]
+    #[cfg_attr(
+        feature = "pt-br",
+        ignore = "compares against tracing-subscriber's English labels"
+    )]
+    fn tracing_level_labels_match_stock_format() {
+        for ansi in [true, false] {
+            assert_eq!(labelled(ansi), stock(ansi), "ansi = {ansi}");
+        }
+    }
 
     #[test]
     fn non_root_ranks_keep_only_errors() {

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::LoadError;
 use crate::config::{StoppingRuleConfig, TrainingConfig};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::config::ConfigReason;
 
 /// Export flags controlling which outputs are written to disk
 /// (`config.json → exports`).
@@ -88,37 +90,34 @@ impl ExportsConfig {
         let Some(forward_passes) = &self.forward_passes else {
             return Ok(());
         };
-        let refuse = |field: &str, message: String| {
+        let refuse = |field: &str, reason: ConfigReason| {
             Err(LoadError::SchemaError {
                 path: config_path.to_path_buf(),
                 field: field.to_string(),
-                message,
+                reason: SchemaReason::Config(reason),
             })
         };
         if !training.enabled {
             return refuse(
                 "exports.forward_passes",
-                "forward passes are exported only by a run that trains, but \
-                 training.enabled is false; set training.enabled to true or remove \
-                 exports.forward_passes"
-                    .to_string(),
+                ConfigReason::ForwardPassExportWithoutTraining,
             );
         }
         match &forward_passes.iterations {
             IterationSelection::Last { count: 0 } => refuse(
                 "exports.forward_passes.iterations.count",
-                "count must be at least 1".to_string(),
+                ConfigReason::IterationCountZero,
             ),
             IterationSelection::Every {
                 interval_iterations: 0,
             } => refuse(
                 "exports.forward_passes.iterations.interval_iterations",
-                "interval_iterations must be at least 1".to_string(),
+                ConfigReason::IterationIntervalZero,
             ),
             IterationSelection::List { values } => {
                 check_iteration_list(values, largest_iteration_limit(training))
-                    .map_or(Ok(()), |message| {
-                        refuse("exports.forward_passes.iterations.values", message)
+                    .map_or(Ok(()), |reason| {
+                        refuse("exports.forward_passes.iterations.values", reason)
                     })
             }
             IterationSelection::Last { .. } | IterationSelection::Every { .. } => Ok(()),
@@ -138,34 +137,28 @@ fn largest_iteration_limit(training: &TrainingConfig) -> Option<u32> {
         .max()
 }
 
-fn check_iteration_list(values: &[u32], largest_limit: Option<u32>) -> Option<String> {
+fn check_iteration_list(values: &[u32], largest_limit: Option<u32>) -> Option<ConfigReason> {
     if values.is_empty() {
-        return Some("values is empty; list at least one iteration".to_string());
+        return Some(ConfigReason::IterationListEmpty);
     }
     if values.contains(&0) {
-        return Some("iterations start at 1; remove 0 from values".to_string());
+        return Some(ConfigReason::IterationListHoldsZero);
     }
     let mut seen = BTreeSet::new();
-    if let Some(repeated) = values.iter().find(|value| !seen.insert(**value)) {
-        return Some(format!(
-            "iteration {repeated} is listed more than once; list each iteration once"
-        ));
+    if let Some(&iteration) = values.iter().find(|value| !seen.insert(**value)) {
+        return Some(ConfigReason::IterationListedTwice { iteration });
     }
-    if let Some((earlier, later)) = values
+    if let Some((&earlier, &later)) = values
         .iter()
         .zip(&values[1..])
         .find(|(earlier, later)| earlier > later)
     {
-        return Some(format!(
-            "values must be in increasing order, but {later} follows {earlier}; sort the list"
-        ));
+        return Some(ConfigReason::IterationListNotIncreasing { earlier, later });
     }
     match (largest_limit, values.last()) {
-        (Some(limit), Some(&last)) if last > limit => Some(format!(
-            "iteration {last} is above the largest iteration_limit ({limit}) in \
-             training.stopping_rules, so the run never reaches it; remove it or raise \
-             the limit"
-        )),
+        (Some(limit), Some(&iteration)) if iteration > limit => {
+            Some(ConfigReason::IterationAboveLimit { iteration, limit })
+        }
         _ => None,
     }
 }
@@ -178,6 +171,8 @@ mod tests {
     use super::IterationSelection;
     use crate::LoadError;
     use crate::config::{Config, validate_config};
+    use crate::schema_reason::SchemaReason;
+    use crate::schema_reason::config::ConfigReason;
 
     fn config_json(training_enabled: bool, forward_passes: Option<&str>) -> String {
         let exports = forward_passes.map_or_else(String::new, |selection| {
@@ -203,20 +198,20 @@ mod tests {
             .iterations
     }
 
-    fn assert_refused(training_enabled: bool, selection: &str, field: &str, fragments: &[&str]) {
+    fn assert_refused(
+        training_enabled: bool,
+        selection: &str,
+        field: &str,
+        expected: ConfigReason,
+    ) {
         match load(training_enabled, Some(selection)) {
             Err(LoadError::SchemaError {
                 field: got_field,
-                message,
+                reason,
                 ..
             }) => {
-                assert_eq!(got_field, field, "message: {message}");
-                for fragment in fragments {
-                    assert!(
-                        message.contains(fragment),
-                        "message {message:?} lacks {fragment:?}"
-                    );
-                }
+                assert_eq!(got_field, field, "reason: {reason}");
+                assert_eq!(reason, SchemaReason::Config(expected));
             }
             other => panic!("expected SchemaError on {field}, got {other:?}"),
         }
@@ -277,7 +272,7 @@ mod tests {
             false,
             r#"{"method": "last", "count": 3}"#,
             "exports.forward_passes",
-            &["training.enabled"],
+            ConfigReason::ForwardPassExportWithoutTraining,
         );
     }
 
@@ -287,7 +282,7 @@ mod tests {
             true,
             r#"{"method": "last", "count": 0}"#,
             "exports.forward_passes.iterations.count",
-            &["at least 1"],
+            ConfigReason::IterationCountZero,
         );
     }
 
@@ -297,7 +292,7 @@ mod tests {
             true,
             r#"{"method": "every", "interval_iterations": 0}"#,
             "exports.forward_passes.iterations.interval_iterations",
-            &["at least 1"],
+            ConfigReason::IterationIntervalZero,
         );
     }
 
@@ -307,7 +302,7 @@ mod tests {
             true,
             r#"{"method": "list", "values": []}"#,
             "exports.forward_passes.iterations.values",
-            &["empty"],
+            ConfigReason::IterationListEmpty,
         );
     }
 
@@ -317,7 +312,7 @@ mod tests {
             true,
             r#"{"method": "list", "values": [0, 2]}"#,
             "exports.forward_passes.iterations.values",
-            &["start at 1"],
+            ConfigReason::IterationListHoldsZero,
         );
     }
 
@@ -327,7 +322,7 @@ mod tests {
             true,
             r#"{"method": "list", "values": [3, 1, 3]}"#,
             "exports.forward_passes.iterations.values",
-            &["more than once", "3"],
+            ConfigReason::IterationListedTwice { iteration: 3 },
         );
     }
 
@@ -337,7 +332,10 @@ mod tests {
             true,
             r#"{"method": "list", "values": [4, 2]}"#,
             "exports.forward_passes.iterations.values",
-            &["increasing"],
+            ConfigReason::IterationListNotIncreasing {
+                earlier: 4,
+                later: 2,
+            },
         );
     }
 
@@ -347,7 +345,10 @@ mod tests {
             true,
             r#"{"method": "list", "values": [2, 6]}"#,
             "exports.forward_passes.iterations.values",
-            &["6", "5"],
+            ConfigReason::IterationAboveLimit {
+                iteration: 6,
+                limit: 5,
+            },
         );
     }
 

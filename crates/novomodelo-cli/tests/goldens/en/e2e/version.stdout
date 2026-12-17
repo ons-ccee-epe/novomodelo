@@ -1,0 +1,6 @@
+novomodelo   v<VERSION>
+solver: <SOLVER>
+<COMM>
+codecs: zstd, snappy, gzip, lz4
+arch:   <ARCH>
+build:  <ERASED>

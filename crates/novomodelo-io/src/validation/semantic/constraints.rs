@@ -6,15 +6,383 @@
 //! on parallel stages, and out-of-range block selectors on any per-block decision term.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 
 use novomodelo_core::{
-    ComputedParameter, EntityId, GenericConstraint, ParameterKind, ScalarExpr, ScalarParameter,
-    VariableRef, expand_expression_parameters, temporal::BlockMode,
+    ComputedParameter, EntityId, EntityLabel, GenericConstraint, ParameterKind, ScalarExpr,
+    ScalarParameter, VariableRef, expand_expression_parameters, hydro_label, temporal::BlockMode,
 };
 
 use super::super::{ValidationContext, rules, rules::ValidationRule, schema::ParsedData};
 use crate::constraints::scenario::{AvailabilityAtom, DataAtom, ScenarioLayer};
 use crate::expression::catalog::variable_call;
+
+// ── ConstraintsDiagnostic ─────────────────────────────────────────────────────
+
+/// A finding of the generic-constraint semantic checks; the variants carry the values its
+/// message is built from, and the `Display` text is the English rendering. A `term` field is
+/// the expression term rendered as a call, such as `hydro_storage_initial(3, 1)`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstraintsDiagnostic {
+    /// A decision term names a block the stage does not have.
+    BlockReferenceOutOfRange {
+        /// Constraint name.
+        constraint_name: String,
+        /// The offending expression term.
+        term: String,
+        /// The referenced block.
+        block: usize,
+        /// Study stage id.
+        stage_id: i32,
+        /// Number of blocks at the stage.
+        num_blocks: usize,
+    },
+    /// An evaporation term names a block past the stage-level evaporation of a parallel stage.
+    EvaporationBlockPastStageLevel {
+        /// Constraint name.
+        constraint_name: String,
+        /// The offending expression term.
+        term: String,
+        /// Study stage id.
+        stage_id: i32,
+        /// The referenced block.
+        block: usize,
+        /// Number of blocks at the stage.
+        num_blocks: usize,
+    },
+    /// An evaporation term without a block is ambiguous at a chronological stage.
+    EvaporationReferenceAmbiguous {
+        /// Constraint name.
+        constraint_name: String,
+        /// The offending expression term.
+        term: String,
+        /// Study stage id.
+        stage_id: i32,
+        /// Number of blocks at the stage.
+        num_blocks: usize,
+        /// The same term naming block 0.
+        example: String,
+    },
+    /// A storage-boundary term resolves to an interior boundary of a parallel stage.
+    StorageReferenceInterior {
+        /// Constraint name.
+        constraint_name: String,
+        /// The offending expression term.
+        term: String,
+        /// Study stage id.
+        stage_id: i32,
+        /// Number of blocks at the stage.
+        num_blocks: usize,
+    },
+    /// A constraint pairs a stored-energy ceiling with a productivity tag that does not cancel
+    /// it.
+    CeilingProductivityMismatch {
+        /// Constraint name.
+        constraint_name: String,
+        /// The ceiling tag.
+        ceiling_tag: String,
+        /// The mismatched productivity tag.
+        productivity_tag: String,
+        /// The hydro whose tags are paired.
+        hydro: EntityLabel,
+        /// The productivity tag that cancels the ceiling.
+        matching_tag: String,
+    },
+    /// A constraint mixes `MWh` and raw productivity tags.
+    MixedEnergyUnits {
+        /// Constraint name.
+        constraint_name: String,
+        /// The `MWh` tags.
+        mwh_tags: Vec<String>,
+        /// The raw productivity tags.
+        raw_tags: Vec<String>,
+    },
+    /// A term that is not a stage amount sits beside a stage-volume term.
+    StageVolumeNonAmountTerm {
+        /// Constraint name.
+        constraint_name: String,
+        /// The offending expression term.
+        term: String,
+        /// Names of the named expression sources that introduce the term.
+        introduced_by: Vec<String>,
+    },
+    /// A stage-volume constraint reaches a per-block parameter.
+    StageVolumePerBlockParameter {
+        /// Constraint name.
+        constraint_name: String,
+        /// Parameter name.
+        parameter_name: String,
+    },
+    /// A stage-volume constraint reads data that varies by block.
+    StageVolumeBlockDataRead {
+        /// Constraint name.
+        constraint_name: String,
+        /// The data read, rendered as a call.
+        read: String,
+    },
+    /// A stage-volume constraint has a bounds row with a block id.
+    StageVolumeBlockBoundRow {
+        /// Constraint name.
+        constraint_name: String,
+        /// The bounds row's `stage_id`.
+        stage_id: i32,
+        /// The bounds row's `block_id`.
+        block_id: i32,
+    },
+}
+
+impl ConstraintsDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::BlockReferenceOutOfRange { .. }
+            | Self::EvaporationBlockPastStageLevel { .. }
+            | Self::EvaporationReferenceAmbiguous { .. }
+            | Self::StorageReferenceInterior { .. } => {
+                &rules::SEMANTIC_GENERIC_PER_BLOCK_REFERENCE_UNRESOLVABLE
+            }
+            Self::CeilingProductivityMismatch { .. } | Self::MixedEnergyUnits { .. } => {
+                &rules::SEMANTIC_GENERIC_PRODUCTIVITY_TAG_MISMATCH
+            }
+            Self::StageVolumeNonAmountTerm { .. } => {
+                &rules::SEMANTIC_GENERIC_STAGE_VOLUME_NON_AMOUNT_TERM
+            }
+            Self::StageVolumePerBlockParameter { .. } => {
+                &rules::SEMANTIC_GENERIC_STAGE_VOLUME_PER_BLOCK_PARAMETER
+            }
+            Self::StageVolumeBlockDataRead { .. } => {
+                &rules::SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_DATA_READ
+            }
+            Self::StageVolumeBlockBoundRow { .. } => {
+                &rules::SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_BOUND_ROW
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        let name = || "storage_cap".to_owned();
+        vec![
+            (
+                "BlockReferenceOutOfRange",
+                Self::BlockReferenceOutOfRange {
+                    constraint_name: name(),
+                    term: "hydro_turbined(3, 5)".to_owned(),
+                    block: 5,
+                    stage_id: 2,
+                    num_blocks: 3,
+                },
+            ),
+            (
+                "EvaporationBlockPastStageLevel",
+                Self::EvaporationBlockPastStageLevel {
+                    constraint_name: name(),
+                    term: "hydro_evaporation(3, 2)".to_owned(),
+                    stage_id: 2,
+                    block: 2,
+                    num_blocks: 3,
+                },
+            ),
+            (
+                "EvaporationReferenceAmbiguous",
+                Self::EvaporationReferenceAmbiguous {
+                    constraint_name: name(),
+                    term: "hydro_evaporation(3)".to_owned(),
+                    stage_id: 2,
+                    num_blocks: 3,
+                    example: "hydro_evaporation(3, 0)".to_owned(),
+                },
+            ),
+            (
+                "StorageReferenceInterior",
+                Self::StorageReferenceInterior {
+                    constraint_name: name(),
+                    term: "hydro_storage_initial(3, 1)".to_owned(),
+                    stage_id: 2,
+                    num_blocks: 3,
+                },
+            ),
+            (
+                "CeilingProductivityMismatch",
+                Self::CeilingProductivityMismatch {
+                    constraint_name: name(),
+                    ceiling_tag: "max_stored_energy".to_owned(),
+                    productivity_tag: "equivalent_productivity".to_owned(),
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
+                    matching_tag: "integrated_accumulated_productivity".to_owned(),
+                },
+            ),
+            (
+                "MixedEnergyUnits",
+                Self::MixedEnergyUnits {
+                    constraint_name: name(),
+                    mwh_tags: vec!["max_stored_energy_mwh".to_owned()],
+                    raw_tags: vec![
+                        "accumulated_productivity".to_owned(),
+                        "equivalent_productivity".to_owned(),
+                    ],
+                },
+            ),
+            (
+                "StageVolumeNonAmountTerm",
+                Self::StageVolumeNonAmountTerm {
+                    constraint_name: name(),
+                    term: "hydro_turbined(3, 0)".to_owned(),
+                    introduced_by: vec!["outflow".to_owned(), "spill".to_owned()],
+                },
+            ),
+            (
+                "StageVolumePerBlockParameter",
+                Self::StageVolumePerBlockParameter {
+                    constraint_name: name(),
+                    parameter_name: "cap".to_owned(),
+                },
+            ),
+            (
+                "StageVolumeBlockDataRead",
+                Self::StageVolumeBlockDataRead {
+                    constraint_name: name(),
+                    read: "hydro_availability(3)".to_owned(),
+                },
+            ),
+            (
+                "StageVolumeBlockBoundRow",
+                Self::StageVolumeBlockBoundRow {
+                    constraint_name: name(),
+                    stage_id: 2,
+                    block_id: 1,
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for ConstraintsDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlockReferenceOutOfRange {
+                constraint_name,
+                term,
+                block,
+                stage_id,
+                num_blocks,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": expression term `{term}` references block {block} \
+                 which does not exist at stage {stage_id} (K = {num_blocks})"
+            ),
+            Self::EvaporationBlockPastStageLevel {
+                constraint_name,
+                term,
+                stage_id,
+                block,
+                num_blocks,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": per-block evaporation reference \
+                 `{term}` at stage {stage_id} names block {block}, past \
+                 the stage-level evaporation, which requires chronological block \
+                 mode (stage {stage_id} is parallel with {num_blocks} blocks); use block 0 \
+                 or no block"
+            ),
+            Self::EvaporationReferenceAmbiguous {
+                constraint_name,
+                term,
+                stage_id,
+                num_blocks,
+                example,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": stage-level `{term}` at \
+                 chronological stage {stage_id} is ambiguous — evaporation is \
+                 per-block there (K = {num_blocks}); name a block, e.g. `{example}`"
+            ),
+            Self::StorageReferenceInterior {
+                constraint_name,
+                term,
+                stage_id,
+                num_blocks,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": per-block storage reference `{term}` at \
+                 stage {stage_id} resolves to an interior boundary, which requires \
+                 chronological block mode (stage {stage_id} is parallel with {num_blocks} blocks)"
+            ),
+            Self::CeilingProductivityMismatch {
+                constraint_name,
+                ceiling_tag,
+                productivity_tag,
+                hydro,
+                matching_tag,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": pairs {ceiling_tag}({hid}) with {productivity_tag}({hid}) for \
+                 {hydro}; the two differ in scope or evaluator and would not \
+                 cancel. The coefficient matching {ceiling_tag} is {matching_tag}.",
+                hid = hydro.id()
+            ),
+            Self::MixedEnergyUnits {
+                constraint_name,
+                mwh_tags,
+                raw_tags,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": mixes MWh tags ({}) with raw productivity tags \
+                 ({}); the two units differ by a factor of 10^6/3600. Use one family \
+                 throughout.",
+                mwh_tags.join(", "),
+                raw_tags.join(", "),
+            ),
+            Self::StageVolumeNonAmountTerm {
+                constraint_name,
+                term,
+                introduced_by,
+            } => {
+                let origin = if introduced_by.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (from @{})", introduced_by.join(", @"))
+                };
+                write!(
+                    f,
+                    "Constraint \"{constraint_name}\": `{term}`{origin} cannot appear beside a stage-volume term; \
+                     such a constraint takes only stage volumes, hydro_storage, and \
+                     hydro_storage_* or hydro_useful_volume_* without a block argument"
+                )
+            }
+            Self::StageVolumePerBlockParameter {
+                constraint_name,
+                parameter_name,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": parameter `@{parameter_name}` is per_stage_block; a constraint \
+                 with a stage-volume term takes no coefficient or bound that varies \
+                 by block"
+            ),
+            Self::StageVolumeBlockDataRead {
+                constraint_name,
+                read,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": `{read}` cannot appear beside a stage-volume term; \
+                 such a constraint reads no hydro_availability and no bus_load_value \
+                 without a block argument"
+            ),
+            Self::StageVolumeBlockBoundRow {
+                constraint_name,
+                stage_id,
+                block_id,
+            } => write!(
+                f,
+                "Constraint \"{constraint_name}\": the bounds row at stage_id={stage_id} has block_id={block_id}; a \
+                 constraint with a stage-volume term takes one row per stage with a null block_id"
+            ),
+        }
+    }
+}
 
 /// Layer 5a — rejects per-block variable references that address a column a stage
 /// cannot expose ([`rules::SEMANTIC_GENERIC_PER_BLOCK_REFERENCE_UNRESOLVABLE`]),
@@ -198,20 +566,16 @@ pub(super) fn check_productivity_tag_pairing(data: &ParsedData, ctx: &mut Valida
                     && t.unit == ceiling.unit
                     && t.name != matching
             }) {
-                ctx.emit(
-                    &rules::SEMANTIC_GENERIC_PRODUCTIVITY_TAG_MISMATCH,
+                ctx.record(
                     "constraints/generic_constraints.json",
                     Some(&constraint.name),
-                    format!(
-                        "Constraint \"{}\": pairs {}({hid}) with {}({hid}) for hydro \
-                         {hid}; the two differ in scope or evaluator and would not \
-                         cancel. The coefficient matching {} is {matching}.",
-                        constraint.name,
-                        ceiling.name,
-                        other.name,
-                        ceiling.name,
-                        hid = ceiling.hydro_id.0,
-                    ),
+                    ConstraintsDiagnostic::CeilingProductivityMismatch {
+                        constraint_name: constraint.name.clone(),
+                        ceiling_tag: ceiling.name.to_owned(),
+                        productivity_tag: other.name.to_owned(),
+                        hydro: hydro_label(&data.hydros, ceiling.hydro_id),
+                        matching_tag: matching.to_owned(),
+                    },
                 );
             }
         }
@@ -228,18 +592,14 @@ pub(super) fn check_productivity_tag_pairing(data: &ParsedData, ctx: &mut Valida
         };
         let (raw, mwh) = (names_in(EnergyUnit::Raw), names_in(EnergyUnit::Mwh));
         if !raw.is_empty() && !mwh.is_empty() {
-            ctx.emit(
-                &rules::SEMANTIC_GENERIC_PRODUCTIVITY_TAG_MISMATCH,
+            ctx.record(
                 "constraints/generic_constraints.json",
                 Some(&constraint.name),
-                format!(
-                    "Constraint \"{}\": mixes MWh tags ({}) with raw productivity tags \
-                     ({}); the two units differ by a factor of 10^6/3600. Use one family \
-                     throughout.",
-                    constraint.name,
-                    mwh.join(", "),
-                    raw.join(", "),
-                ),
+                ConstraintsDiagnostic::MixedEnergyUnits {
+                    constraint_name: constraint.name.clone(),
+                    mwh_tags: mwh.into_iter().map(str::to_owned).collect(),
+                    raw_tags: raw.into_iter().map(str::to_owned).collect(),
+                },
             );
         }
     }
@@ -256,15 +616,13 @@ enum StorageRef {
 
 fn add_constraint_error(
     ctx: &mut ValidationContext,
-    rule: &ValidationRule,
     constraint: &GenericConstraint,
-    message: String,
+    diagnostic: ConstraintsDiagnostic,
 ) {
-    ctx.emit(
-        rule,
+    ctx.record(
         "constraints/generic_constraints.json",
         Some(format!("constraint[id={}]", constraint.id.0)),
-        message,
+        diagnostic,
     );
 }
 
@@ -287,13 +645,14 @@ fn validate_block_ref(
         let term = variable_call(variable);
         add_constraint_error(
             ctx,
-            &rules::SEMANTIC_GENERIC_PER_BLOCK_REFERENCE_UNRESOLVABLE,
             constraint,
-            format!(
-                "Constraint \"{}\": expression term `{term}` references block {b} \
-                 which does not exist at stage {stage_id} (K = {k})",
-                constraint.name
-            ),
+            ConstraintsDiagnostic::BlockReferenceOutOfRange {
+                constraint_name: constraint.name.clone(),
+                term,
+                block: b,
+                stage_id,
+                num_blocks: k,
+            },
         );
         return;
     }
@@ -308,16 +667,14 @@ fn validate_block_ref(
             let term = variable_call(variable);
             add_constraint_error(
                 ctx,
-                &rules::SEMANTIC_GENERIC_PER_BLOCK_REFERENCE_UNRESOLVABLE,
                 constraint,
-                format!(
-                    "Constraint \"{}\": per-block evaporation reference \
-                     `{term}` at stage {stage_id} names block {b}, past \
-                     the stage-level evaporation, which requires chronological block \
-                     mode (stage {stage_id} is parallel with {k} blocks); use block 0 \
-                     or no block",
-                    constraint.name
-                ),
+                ConstraintsDiagnostic::EvaporationBlockPastStageLevel {
+                    constraint_name: constraint.name.clone(),
+                    term,
+                    stage_id,
+                    block: *b,
+                    num_blocks: k,
+                },
             );
         }
         VariableRef::HydroEvaporation {
@@ -331,14 +688,14 @@ fn validate_block_ref(
             });
             add_constraint_error(
                 ctx,
-                &rules::SEMANTIC_GENERIC_PER_BLOCK_REFERENCE_UNRESOLVABLE,
                 constraint,
-                format!(
-                    "Constraint \"{}\": stage-level `{term}` at \
-                     chronological stage {stage_id} is ambiguous — evaporation is \
-                     per-block there (K = {k}); name a block, e.g. `{example}`",
-                    constraint.name
-                ),
+                ConstraintsDiagnostic::EvaporationReferenceAmbiguous {
+                    constraint_name: constraint.name.clone(),
+                    term,
+                    stage_id,
+                    num_blocks: k,
+                    example,
+                },
             );
         }
         _ => {}
@@ -422,14 +779,13 @@ fn validate_storage_ref(
                 let rendered = variable_call(variable);
                 add_constraint_error(
                     ctx,
-                    &rules::SEMANTIC_GENERIC_PER_BLOCK_REFERENCE_UNRESOLVABLE,
                     constraint,
-                    format!(
-                        "Constraint \"{}\": per-block storage reference `{rendered}` at \
-                         stage {stage_id} resolves to an interior boundary, which requires \
-                         chronological block mode (stage {stage_id} is parallel with {k} blocks)",
-                        constraint.name
-                    ),
+                    ConstraintsDiagnostic::StorageReferenceInterior {
+                        constraint_name: constraint.name.clone(),
+                        term: rendered,
+                        stage_id,
+                        num_blocks: k,
+                    },
                 );
             }
         }
@@ -506,27 +862,19 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
             .get(&constraint.id)
             .map_or(&[][..], Vec::as_slice);
         for term in terms.iter().filter(|t| !is_stage_amount(&t.variable)) {
-            let introduced_by: Vec<&str> = sources
+            let introduced_by: Vec<String> = sources
                 .iter()
                 .filter(|source| source.variables.contains(&term.variable))
-                .map(|source| source.name.as_str())
+                .map(|source| source.name.clone())
                 .collect();
-            let origin = if introduced_by.is_empty() {
-                String::new()
-            } else {
-                format!(" (from @{})", introduced_by.join(", @"))
-            };
             add_constraint_error(
                 ctx,
-                &rules::SEMANTIC_GENERIC_STAGE_VOLUME_NON_AMOUNT_TERM,
                 constraint,
-                format!(
-                    "Constraint \"{}\": `{}`{origin} cannot appear beside a stage-volume term; \
-                     such a constraint takes only stage volumes, hydro_storage, and \
-                     hydro_storage_* or hydro_useful_volume_* without a block argument",
-                    constraint.name,
-                    variable_call(&term.variable),
-                ),
+                ConstraintsDiagnostic::StageVolumeNonAmountTerm {
+                    constraint_name: constraint.name.clone(),
+                    term: variable_call(&term.variable),
+                    introduced_by,
+                },
             );
         }
         let reached =
@@ -538,14 +886,11 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
         {
             add_constraint_error(
                 ctx,
-                &rules::SEMANTIC_GENERIC_STAGE_VOLUME_PER_BLOCK_PARAMETER,
                 constraint,
-                format!(
-                    "Constraint \"{}\": parameter `@{}` is per_stage_block; a constraint \
-                     with a stage-volume term takes no coefficient or bound that varies \
-                     by block",
-                    constraint.name, parameter.name,
-                ),
+                ConstraintsDiagnostic::StageVolumePerBlockParameter {
+                    constraint_name: constraint.name.clone(),
+                    parameter_name: parameter.name.clone(),
+                },
             );
         }
         for read in
@@ -553,14 +898,11 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
         {
             add_constraint_error(
                 ctx,
-                &rules::SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_DATA_READ,
                 constraint,
-                format!(
-                    "Constraint \"{}\": `{read}` cannot appear beside a stage-volume term; \
-                     such a constraint reads no hydro_availability and no bus_load_value \
-                     without a block argument",
-                    constraint.name,
-                ),
+                ConstraintsDiagnostic::StageVolumeBlockDataRead {
+                    constraint_name: constraint.name.clone(),
+                    read,
+                },
             );
         }
     }
@@ -569,18 +911,17 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
         else {
             continue;
         };
-        ctx.emit(
-            &rules::SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_BOUND_ROW,
+        ctx.record(
             "constraints/generic_constraint_bounds.parquet",
             Some(format!(
                 "constraint_id={}, stage_id={}",
                 row.constraint_id, row.stage_id
             )),
-            format!(
-                "Constraint \"{name}\": the bounds row at stage_id={} has block_id={block}; a \
-                 constraint with a stage-volume term takes one row per stage with a null block_id",
-                row.stage_id,
-            ),
+            ConstraintsDiagnostic::StageVolumeBlockBoundRow {
+                constraint_name: (*name).to_owned(),
+                stage_id: row.stage_id,
+                block_id: block,
+            },
         );
     }
 }
@@ -729,7 +1070,7 @@ mod tests {
         ctx.errors()
             .iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation
+                e.kind() == ErrorKind::BusinessRuleViolation
                     && e.file
                         .to_string_lossy()
                         .contains("constraints/generic_constraints.json")
@@ -776,7 +1117,7 @@ mod tests {
     ) -> String {
         let errors = interior_errors(&make_data_storage_ref(block_mode, 3, variable));
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains(accessor),
             "message should name `{accessor}`, got: {msg}"
@@ -872,7 +1213,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, initial(Some(1)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("storage_constraint") && msg.contains("interior boundary"),
             "message should name the constraint and the interior requirement, got: {msg}"
@@ -960,7 +1301,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, initial(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("block 5 which does not exist") && msg.contains("K = 3"),
             "message should be the out-of-range message, got: {msg}"
@@ -972,7 +1313,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, final_(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("block 5 which does not exist") && msg.contains("K = 3"),
             "message should be the out-of-range message, got: {msg}"
@@ -984,7 +1325,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Chronological, 3, initial(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        assert!(errors[0].message.contains("block 5 which does not exist"));
+        assert!(errors[0].message().contains("block 5 which does not exist"));
     }
 
     #[test]
@@ -992,7 +1333,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Chronological, 3, final_(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        assert!(errors[0].message.contains("block 5 which does not exist"));
+        assert!(errors[0].message().contains("block 5 which does not exist"));
     }
 
     #[test]
@@ -1030,7 +1371,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, evaporation(Some(2)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("hydro_evaporation(1, 2)")
                 && msg.contains("parallel with 3 blocks")
@@ -1087,9 +1428,10 @@ mod tests {
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
         assert!(
-            errors[0].message.contains("ambiguous") && errors[0].message.contains("name a block"),
+            errors[0].message().contains("ambiguous")
+                && errors[0].message().contains("name a block"),
             "message should ask for an explicit block, got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -1098,7 +1440,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, evaporation(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("hydro_evaporation(1, 5)") && msg.contains("block 5 which does not exist"),
             "message should be the evaporation out-of-range message, got: {msg}"
@@ -1110,7 +1452,7 @@ mod tests {
         data.hydros = vec![make_hydro(7, None)];
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        errors[0].message.clone()
+        errors[0].message().clone()
     }
 
     fn evaporation_of_hydro_7(block_id: Option<usize>) -> VariableRef {
@@ -1248,7 +1590,7 @@ mod tests {
             (1, [2, 1], vec![out_of_range(1, 4, 1)]),
         ] {
             let errors = interior_errors(&generation_of_block_data(block, block_counts, &[3, 4]));
-            let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+            let messages: Vec<String> = errors.iter().map(ValidationEntry::message).collect();
             assert_eq!(messages, expected, "block {block}, counts {block_counts:?}");
             for error in &errors {
                 assert_eq!(error.entity.as_deref(), Some("constraint[id=701]"));
@@ -1298,7 +1640,7 @@ mod tests {
             for &variable in &terms {
                 let call = variable_call(&variable);
                 let errors = interior_errors(&make_data_storage_ref(block_mode, 3, variable));
-                let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+                let messages: Vec<String> = errors.iter().map(ValidationEntry::message).collect();
                 assert_eq!(
                     messages,
                     [format!(
@@ -1441,8 +1783,8 @@ mod tests {
             .warnings()
             .iter()
             .map(|e| {
-                assert_eq!(e.kind, ErrorKind::SemanticAmbiguity);
-                e.message.clone()
+                assert_eq!(e.kind(), ErrorKind::SemanticAmbiguity);
+                e.message().clone()
             })
             .collect();
         assert_eq!(messages.len(), 1, "expected one warning, got: {messages:?}");
@@ -1489,7 +1831,7 @@ mod tests {
 
         let warnings = ctx.warnings();
         assert_eq!(warnings.len(), 1, "expected one warning, got: {warnings:?}");
-        assert_eq!(warnings[0].kind, ErrorKind::SemanticAmbiguity);
+        assert_eq!(warnings[0].kind(), ErrorKind::SemanticAmbiguity);
     }
 
     #[test]
@@ -1550,13 +1892,17 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         check_productivity_tag_pairing(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Constraint "energy_constraint": pairs max_stored_energy(7) with accumulated_productivity(7) for Hydro (id=7); the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy is integrated_accumulated_productivity."#,
+        );
 
         let messages: Vec<String> = ctx
             .warnings()
             .iter()
             .map(|e| {
-                assert_eq!(e.kind, ErrorKind::SemanticAmbiguity);
-                e.message.clone()
+                assert_eq!(e.kind(), ErrorKind::SemanticAmbiguity);
+                e.message().clone()
             })
             .collect();
         assert_eq!(messages.len(), 1, "expected one warning, got: {messages:?}");
@@ -1652,7 +1998,7 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         check_productivity_tag_pairing(&data, &mut ctx);
-        ctx.warnings().iter().map(|e| e.message.clone()).collect()
+        ctx.warnings().iter().map(|e| e.message().clone()).collect()
     }
 
     #[test]
@@ -1696,6 +2042,10 @@ mod tests {
         let warnings = warnings_for_pair(
             ComputedParameter::IntegratedEquivalentProductivityMwhPerHm3 { hydro_id },
             ComputedParameter::MaxStoredEnergyMwh { hydro_id },
+        );
+        assert!(
+            warnings.iter().any(|e| e == r#"Constraint "energy_constraint": pairs max_stored_energy_mwh(7) with integrated_equivalent_productivity_mwh_per_hm3(7) for Hydro (id=7); the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy_mwh is integrated_accumulated_productivity_mwh_per_hm3."#),
+            "{warnings:?}"
         );
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
@@ -1769,7 +2119,7 @@ mod tests {
             (-1.0, final_(Some(0))),
         ]);
         let entries = volume_refusal_entries(&data);
-        let messages: Vec<&str> = entries.iter().map(|e| e.message.as_str()).collect();
+        let messages: Vec<String> = entries.iter().map(ValidationEntry::message).collect();
         assert_eq!(
             messages,
             [
@@ -1778,7 +2128,7 @@ mod tests {
             ]
         );
         for entry in &entries {
-            assert_eq!(entry.kind, ErrorKind::BusinessRuleViolation);
+            assert_eq!(entry.kind(), ErrorKind::BusinessRuleViolation);
             assert_eq!(
                 entry.file.to_string_lossy(),
                 "constraints/generic_constraints.json"
@@ -1805,7 +2155,7 @@ mod tests {
         let messages = |data: &ParsedData| -> Vec<String> {
             volume_refusal_entries(data)
                 .into_iter()
-                .map(|e| e.message)
+                .map(|e| e.message())
                 .collect()
         };
         let named = |from: &str| {
@@ -1877,7 +2227,7 @@ mod tests {
             let data = volume_constraint_data(vec![(1.0, outflow_volume()), (1.0, variable)]);
             let messages: Vec<String> = volume_refusal_entries(&data)
                 .into_iter()
-                .map(|e| e.message)
+                .map(|e| e.message())
                 .collect();
             assert_eq!(messages, [volume_refusal(&call)], "{call}");
         }
@@ -1984,9 +2334,9 @@ mod tests {
             None,
         );
         let entries = volume_refusal_entries(&data);
-        let messages: Vec<&str> = entries.iter().map(|e| e.message.as_str()).collect();
+        let messages: Vec<String> = entries.iter().map(ValidationEntry::message).collect();
         assert_eq!(messages, [per_block_refusal("k")]);
-        assert_eq!(entries[0].kind, ErrorKind::BusinessRuleViolation);
+        assert_eq!(entries[0].kind(), ErrorKind::BusinessRuleViolation);
         assert_eq!(
             entries[0].file.to_string_lossy(),
             "constraints/generic_constraints.json"
@@ -2019,7 +2369,7 @@ mod tests {
             );
             let messages: Vec<String> = volume_refusal_entries(&data)
                 .into_iter()
-                .map(|entry| entry.message)
+                .map(|entry| entry.message())
                 .collect();
             assert_eq!(messages, [per_block_refusal("k")], "{case}");
         }
@@ -2070,10 +2420,10 @@ mod tests {
         ]);
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
-        let messages: Vec<&str> = ctx
+        let messages: Vec<String> = ctx
             .errors()
             .into_iter()
-            .map(|e| e.message.as_str())
+            .map(ValidationEntry::message)
             .filter(|m| m.contains(VOLUME_REFUSAL_TAIL))
             .collect();
         assert_eq!(
@@ -2117,13 +2467,13 @@ mod tests {
             bounds_row(0, Some(2), Some(1.0), None),
         ];
         let entries = volume_refusal_entries(&data);
-        let messages: Vec<&str> = entries.iter().map(|e| e.message.as_str()).collect();
+        let messages: Vec<String> = entries.iter().map(ValidationEntry::message).collect();
         assert_eq!(
             messages,
             [block_bound_refusal(0, 1), block_bound_refusal(0, 2)]
         );
         for entry in &entries {
-            assert_eq!(entry.kind, ErrorKind::BusinessRuleViolation);
+            assert_eq!(entry.kind(), ErrorKind::BusinessRuleViolation);
             assert_eq!(
                 entry.file.to_string_lossy(),
                 "constraints/generic_constraint_bounds.parquet"
@@ -2170,7 +2520,7 @@ mod tests {
         data.generic_scenario = scenario;
         volume_refusal_entries(&data)
             .into_iter()
-            .map(|entry| entry.message)
+            .map(|entry| entry.message())
             .collect()
     }
 
@@ -2298,7 +2648,7 @@ mod tests {
 
     fn schema_fault(json: &str) -> (String, String) {
         match load_generic(json).err() {
-            Some(LoadError::SchemaError { field, message, .. }) => (field, message),
+            Some(LoadError::SchemaError { field, reason, .. }) => (field, reason.to_string()),
             other => panic!("expected a SchemaError, got: {other:?}"),
         }
     }
@@ -2447,5 +2797,135 @@ mod tests {
                 .map(|json| schema_fault(&json)),
             CONDITION_FIELDS.map(|field| (field.to_owned(), capacity.to_owned()))
         );
+    }
+
+    #[test]
+    fn constraints_display_matches_the_pre_migration_text() {
+        use super::ConstraintsDiagnostic as D;
+        use novomodelo_core::EntityLabel;
+
+        let name = || "storage_cap".to_owned();
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                D::BlockReferenceOutOfRange {
+                    constraint_name: name(),
+                    term: "hydro_turbined(3, 5)".to_owned(),
+                    block: 5,
+                    stage_id: 2,
+                    num_blocks: 3,
+                },
+                "semantic.5a.20",
+                "Constraint \"storage_cap\": expression term `hydro_turbined(3, 5)` references block 5 which does not exist at stage 2 (K = 3)",
+            ),
+            (
+                D::EvaporationBlockPastStageLevel {
+                    constraint_name: name(),
+                    term: "hydro_evaporation(3, 2)".to_owned(),
+                    stage_id: 2,
+                    block: 2,
+                    num_blocks: 3,
+                },
+                "semantic.5a.20",
+                "Constraint \"storage_cap\": per-block evaporation reference `hydro_evaporation(3, 2)` at stage 2 names block 2, past the stage-level evaporation, which requires chronological block mode (stage 2 is parallel with 3 blocks); use block 0 or no block",
+            ),
+            (
+                D::EvaporationReferenceAmbiguous {
+                    constraint_name: name(),
+                    term: "hydro_evaporation(3)".to_owned(),
+                    stage_id: 2,
+                    num_blocks: 3,
+                    example: "hydro_evaporation(3, 0)".to_owned(),
+                },
+                "semantic.5a.20",
+                "Constraint \"storage_cap\": stage-level `hydro_evaporation(3)` at chronological stage 2 is ambiguous — evaporation is per-block there (K = 3); name a block, e.g. `hydro_evaporation(3, 0)`",
+            ),
+            (
+                D::StorageReferenceInterior {
+                    constraint_name: name(),
+                    term: "hydro_storage_initial(3, 1)".to_owned(),
+                    stage_id: 2,
+                    num_blocks: 3,
+                },
+                "semantic.5a.20",
+                "Constraint \"storage_cap\": per-block storage reference `hydro_storage_initial(3, 1)` at stage 2 resolves to an interior boundary, which requires chronological block mode (stage 2 is parallel with 3 blocks)",
+            ),
+            (
+                D::CeilingProductivityMismatch {
+                    constraint_name: name(),
+                    ceiling_tag: "max_stored_energy".to_owned(),
+                    productivity_tag: "equivalent_productivity".to_owned(),
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(3)),
+                    matching_tag: "integrated_accumulated_productivity".to_owned(),
+                },
+                "semantic.5a.51",
+                "Constraint \"storage_cap\": pairs max_stored_energy(3) with equivalent_productivity(3) for Hydro \"FURNAS\" (id=3); the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy is integrated_accumulated_productivity.",
+            ),
+            (
+                D::MixedEnergyUnits {
+                    constraint_name: name(),
+                    mwh_tags: vec!["max_stored_energy_mwh".to_owned()],
+                    raw_tags: vec![
+                        "accumulated_productivity".to_owned(),
+                        "equivalent_productivity".to_owned(),
+                    ],
+                },
+                "semantic.5a.51",
+                "Constraint \"storage_cap\": mixes MWh tags (max_stored_energy_mwh) with raw productivity tags (accumulated_productivity, equivalent_productivity); the two units differ by a factor of 10^6/3600. Use one family throughout.",
+            ),
+            (
+                D::StageVolumeNonAmountTerm {
+                    constraint_name: name(),
+                    term: "hydro_turbined(3, 0)".to_owned(),
+                    introduced_by: vec![],
+                },
+                "semantic.5a.56",
+                "Constraint \"storage_cap\": `hydro_turbined(3, 0)` cannot appear beside a stage-volume term; such a constraint takes only stage volumes, hydro_storage, and hydro_storage_* or hydro_useful_volume_* without a block argument",
+            ),
+            (
+                D::StageVolumeNonAmountTerm {
+                    constraint_name: name(),
+                    term: "hydro_turbined(3, 0)".to_owned(),
+                    introduced_by: vec!["outflow".to_owned(), "spill".to_owned()],
+                },
+                "semantic.5a.56",
+                "Constraint \"storage_cap\": `hydro_turbined(3, 0)` (from @outflow, @spill) cannot appear beside a stage-volume term; such a constraint takes only stage volumes, hydro_storage, and hydro_storage_* or hydro_useful_volume_* without a block argument",
+            ),
+            (
+                D::StageVolumePerBlockParameter {
+                    constraint_name: name(),
+                    parameter_name: "cap".to_owned(),
+                },
+                "semantic.5a.57",
+                "Constraint \"storage_cap\": parameter `@cap` is per_stage_block; a constraint with a stage-volume term takes no coefficient or bound that varies by block",
+            ),
+            (
+                D::StageVolumeBlockDataRead {
+                    constraint_name: name(),
+                    read: "hydro_availability(3)".to_owned(),
+                },
+                "semantic.5a.72",
+                "Constraint \"storage_cap\": `hydro_availability(3)` cannot appear beside a stage-volume term; such a constraint reads no hydro_availability and no bus_load_value without a block argument",
+            ),
+            (
+                D::StageVolumeBlockBoundRow {
+                    constraint_name: name(),
+                    stage_id: 2,
+                    block_id: 1,
+                },
+                "semantic.5a.58",
+                "Constraint \"storage_cap\": the bounds row at stage_id=2 has block_id=1; a constraint with a stage-volume term takes one row per stage with a null block_id",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

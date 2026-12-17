@@ -213,6 +213,7 @@ pub fn export_schemas(output_dir: &Path) -> Result<usize, SchemaExportError> {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use crate::penalty_range::PenaltyRange;
 
     #[test]
     fn test_generate_schemas_returns_expected_count() {
@@ -844,6 +845,49 @@ mod tests {
                 "penalties.schema.json {reference}/properties has no {key}"
             );
         }
+    }
+
+    #[test]
+    fn penalty_cost_descriptions_state_the_range_the_loader_enforces() {
+        let schemas = generate_schemas().unwrap();
+        let mut offences = Vec::new();
+        let mut visited = 0;
+        for (file, def) in [
+            ("penalties.schema.json", "RawBusPenalties"),
+            ("penalties.schema.json", "RawLinePenalties"),
+            ("penalties.schema.json", "RawHydroPenalties"),
+            ("penalties.schema.json", "RawNcsPenalties"),
+            ("hydros.schema.json", "RawHydroPenaltyOverrides"),
+            ("lines.schema.json", "RawLine"),
+            ("non_controllable_sources.schema.json", "RawNcs"),
+        ] {
+            let pointer = format!("/$defs/{def}/properties");
+            let properties = schema_named(&schemas, file)
+                .pointer(&pointer)
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("{file} has no {pointer}"));
+            for (name, property) in properties
+                .iter()
+                .filter(|(name, _)| name.ends_with("_cost"))
+            {
+                visited += 1;
+                let (expected, other) = match PenaltyRange::of(name) {
+                    PenaltyRange::NonNegative => ("Must be >= 0.", "Must be > 0."),
+                    PenaltyRange::Positive => ("Must be > 0.", "Must be >= 0."),
+                };
+                let description = property.get("description").and_then(Value::as_str);
+                if !description.is_some_and(|text| text.contains(expected) && !text.contains(other))
+                {
+                    offences.push(format!("{file} {def}.{name}: expected {expected}"));
+                }
+            }
+        }
+        assert!(
+            offences.is_empty(),
+            "penalty cost descriptions do not state the enforced range:\n{}",
+            offences.join("\n")
+        );
+        assert_eq!(visited, 35);
     }
 
     #[test]

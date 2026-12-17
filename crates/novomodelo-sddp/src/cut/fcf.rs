@@ -41,6 +41,7 @@ use crate::PolicyLoadProof;
 use crate::SddpError;
 use crate::SddpError::Validation;
 use crate::setup::NodeId;
+use crate::validation_reason::{FcfReason, ValidationReason};
 
 use novomodelo_io::StageCutsReadResult;
 
@@ -391,7 +392,15 @@ impl FutureCostFunction {
                     &sr.cuts,
                 )
                 .map_err(|err| match err {
-                    Validation(detail) => Validation(format!("pool {}: {detail}", sr.stage_id)),
+                    Validation(ValidationReason::CutPool(reason)) => {
+                        Validation(ValidationReason::Fcf(FcfReason::PoolRecordsRefused {
+                            pool: sr.stage_id,
+                            reason,
+                        }))
+                    }
+                    Validation(ValidationReason::Internal(detail)) => Validation(
+                        ValidationReason::Internal(format!("pool {}: {detail}", sr.stage_id)),
+                    ),
                     other => other,
                 })
             })
@@ -562,20 +571,26 @@ fn pool_visit_stride(visit_bound: u64) -> u32 {
 }
 
 fn validate_consistent_state_dimension(
-    context: &str,
+    context: &'static str,
     stage_results: &[StageCutsReadResult],
 ) -> Result<usize, SddpError> {
     if stage_results.is_empty() {
-        return Err(Validation(format!("{context}: stage_results is empty")));
+        return Err(SddpError::from(ValidationReason::Fcf(
+            FcfReason::NoPoolCuts { context },
+        )));
     }
 
     let state_dimension = stage_results[0].state_dimension as usize;
     for sr in &stage_results[1..] {
         if sr.state_dimension as usize != state_dimension {
-            return Err(Validation(format!(
-                "{context}: inconsistent state_dimension: stage {} has {}, \
-                 expected {} (from stage {})",
-                sr.stage_id, sr.state_dimension, state_dimension, stage_results[0].stage_id
+            return Err(SddpError::from(ValidationReason::Fcf(
+                FcfReason::InconsistentStateDimension {
+                    context,
+                    stage: sr.stage_id,
+                    found: sr.state_dimension,
+                    expected: state_dimension,
+                    first_stage: stage_results[0].stage_id,
+                },
             )));
         }
     }

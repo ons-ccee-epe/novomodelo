@@ -1,0 +1,5 @@
+erro: o argumento '--color <COLOR>' não pode ser usado mais de uma vez
+
+Uso: novomodelo [OPTIONS] <COMMAND>
+
+Para mais informações, tente '--help'.

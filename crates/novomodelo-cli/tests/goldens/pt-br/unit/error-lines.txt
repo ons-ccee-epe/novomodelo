@@ -1,0 +1,52 @@
+# case: validation
+erro: hydro cascade contains a cycle
+  -> execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo
+
+# case: validation-already-rendered
+
+
+# case: io
+erro: erro de E/S em system/hydros.json: not found
+  -> verifique se o caminho existe e se há permissão de leitura e escrita
+
+# case: solver
+erro: LP infeasible at stage 12
+  -> verifique os limites das restrições (usinas hidrelétricas podem ter armazenamento mínimo e máximo conflitantes)
+  -> execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo
+
+# case: internal
+erro: channel closed unexpectedly
+  -> isto pode indicar um problema de software ou do ambiente
+  -> relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues
+
+# case: peer-failure-1
+erro: o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
+  -> execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo
+
+# case: peer-failure-2
+erro: erro de E/S em processo (rank) 0: o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
+  -> verifique se o caminho existe e se há permissão de leitura e escrita
+
+# case: peer-failure-3
+erro: o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
+  -> verifique os limites das restrições (usinas hidrelétricas podem ter armazenamento mínimo e máximo conflitantes)
+  -> execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo
+
+# case: peer-failure-4
+erro: o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
+  -> isto pode indicar um problema de software ou do ambiente
+  -> relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues
+
+# case: backend-error
+erro: erro do backend de comunicação: backend 'foobar' desconhecido (backends conhecidos: local)
+  -> isto pode indicar um problema de software ou do ambiente
+  -> relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues
+
+# case: sddp-infeasible
+erro: PL inviável no estágio 5, iteração 3, cenário 47
+  -> verifique os limites das restrições (usinas hidrelétricas podem ter armazenamento mínimo e máximo conflitantes)
+  -> execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo
+
+# case: checkpoint-write
+erro: erro de E/S em gravação do checkpoint na iteração 2: out/policy.staging: no space left on device
+  -> verifique se o caminho existe e se há permissão de leitura e escrita

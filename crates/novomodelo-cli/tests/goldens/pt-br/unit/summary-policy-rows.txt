@@ -1,0 +1,21 @@
+# case: lazy
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+
+# case: non-lazy
+  Linhas da política:  480 ativas / 1200 geradas
+
+# case: boundary-loaded
+  Linhas da política:  10009 ativas / 10009 geradas (9 nesta execução + 10000 carregadas da fronteira)
+
+# case: lazy-and-boundary-loaded
+  Linhas da política:  10009 ativas / 10009 geradas (9 nesta execução + 10000 carregadas da fronteira)  (média 250.2 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+
+# case: lazy-single-solve
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 7.0, máx 7  (em 1 resolução)
+
+# case: lazy-zero-stages
+  Linhas da política:  480 ativas / 1200 geradas
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)

@@ -461,9 +461,10 @@ mod tests {
     use novomodelo_sddp::ForwardPassExportError;
     use novomodelo_sddp::SddpError;
     use novomodelo_sddp::SimulationError;
+    use novomodelo_sddp::ValidationReason;
     use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
     use novomodelo_solver::SolverError;
-    use novomodelo_stochastic::StochasticError;
+    use novomodelo_stochastic::{InsufficientDataReason, StochasticError};
     use pyo3::prelude::*;
 
     /// Assert the bound `PyErr` value is an instance of the supplied leaf class
@@ -670,19 +671,19 @@ mod tests {
     fn convert_error_sddp_follows_the_error_class() {
         let cases = [
             (
-                SddpError::Stochastic(StochasticError::InsufficientData {
-                    context: "no valid historical windows found".to_string(),
-                }),
+                SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                    "no valid historical windows found".to_owned(),
+                ))),
                 "stochastic preprocessing error",
                 &VALIDATION_ERROR,
             ),
             (
-                SddpError::Validation("x".to_string()),
+                SddpError::Validation(ValidationReason::Internal("x".to_owned())),
                 "setup validation error",
                 &VALIDATION_ERROR,
             ),
             (
-                SddpError::Validation("x".to_string()),
+                SddpError::Validation(ValidationReason::Internal("x".to_owned())),
                 "training error",
                 &VALIDATION_ERROR,
             ),
@@ -695,10 +696,10 @@ mod tests {
                 &CASE_IO_ERROR,
             ),
             (
-                SddpError::Io(LoadError::ParseError {
-                    path: "case/config.json".into(),
-                    message: "unexpected token".to_string(),
-                }),
+                SddpError::Io(LoadError::json(
+                    "case/config.json",
+                    &serde_json::from_str::<serde_json::Value>("{").unwrap_err(),
+                )),
                 "hydro model preprocessing error",
                 &VALIDATION_ERROR,
             ),
@@ -835,7 +836,8 @@ mod tests {
             );
 
             for (kind, label) in kinds {
-                let source = SddpError::Validation("malformed cuts".to_string());
+                let source =
+                    SddpError::Validation(ValidationReason::Internal("malformed cuts".to_owned()));
                 let expected = format!("{label}: {source}");
                 check(
                     &FullFcfLoadError::FcfConstruction { kind, source },

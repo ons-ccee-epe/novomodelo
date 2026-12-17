@@ -5,7 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use novomodelo_core::{EntityId, StageId};
-use novomodelo_io::{HydroEnergyProductivityRow, LoadError};
+use novomodelo_io::schema_reason::production::ProductionReason;
+use novomodelo_io::{HydroEnergyProductivityRow, LoadError, SchemaReason};
 use novomodelo_stochastic::fnv1a_fold;
 
 /// Per-`(hydro, stage)` override table loaded from
@@ -146,16 +147,13 @@ pub fn build_hydro_energy_productivity_override(
     for row in rows {
         let key = (row.hydro_id, row.stage_id);
         if !seen.insert(key) {
-            let stage_label = row
-                .stage_id
-                .map_or_else(|| "NULL".to_string(), |s| s.to_string());
             return Err(LoadError::SchemaError {
                 path: std::path::PathBuf::from("<hydro_energy_productivity>"),
                 field: "hydro_energy_productivity.duplicate_entry".to_string(),
-                message: format!(
-                    "duplicate (hydro_id={}, stage_id={}) key",
-                    row.hydro_id.0, stage_label
-                ),
+                reason: SchemaReason::Production(ProductionReason::DuplicateProductivityKey {
+                    hydro_id: row.hydro_id.0,
+                    stage_id: row.stage_id,
+                }),
             });
         }
 

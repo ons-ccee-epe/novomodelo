@@ -195,7 +195,7 @@ mod test_mpi_wire_format_version {
         match result {
             Err(SddpError::Validation(ref msg)) => {
                 assert!(
-                    msg.contains("unsupported wire version 1"),
+                    msg.to_string().contains("unsupported wire version 1"),
                     "error must contain 'unsupported wire version 1'; got: {msg}"
                 );
             }
@@ -238,7 +238,7 @@ mod test_mpi_wire_format_version {
         match result {
             Err(SddpError::Validation(ref msg)) => {
                 assert!(
-                    msg.contains("99"),
+                    msg.to_string().contains("99"),
                     "error must reference the corrupted version 99; got: {msg}"
                 );
             }

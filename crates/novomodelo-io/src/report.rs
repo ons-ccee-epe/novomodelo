@@ -7,19 +7,26 @@
 //! # Examples
 //!
 //! ```
-//! use novomodelo_io::validation::{ValidationContext, rules::RULES};
-//! use novomodelo_io::{generate_report};
-//!
-//! let [missing_file, stub_term] = ["structural.2", "referential.11"]
-//!     .map(|id| RULES.iter().find(|rule| rule.id == id).expect("rule is listed"));
+//! use novomodelo_io::validation::ValidationContext;
+//! use novomodelo_io::validation::diagnostic::{ReferentialDiagnostic, StructuralDiagnostic};
+//! use novomodelo_io::generate_report;
 //!
 //! let mut ctx = ValidationContext::new();
-//! ctx.emit(missing_file, "system/hydros.json", None::<&str>, "file missing");
-//! ctx.emit(
-//!     stub_term,
+//! ctx.record(
+//!     "system/hydros.json",
+//!     None::<&str>,
+//!     StructuralDiagnostic::RequiredFileMissing {
+//!         file: "system/hydros.json",
+//!     },
+//! );
+//! ctx.record(
 //!     "constraints/generic_constraints.json",
 //!     Some("GenericConstraint 1 term[0]"),
-//!     "GenericConstraint 1 term[0] references Contract 3 which is a stub entity with no LP effect",
+//!     ReferentialDiagnostic::UndeclaredStubContract {
+//!         constraint_id: 1,
+//!         term_index: 0,
+//!         contract_id: 3,
+//!     },
 //! );
 //!
 //! let report = generate_report(&ctx);
@@ -30,10 +37,13 @@
 //! assert!(json.contains("error_count"));
 //! ```
 
+use std::fmt::Display;
+
 use serde::Serialize;
 
 use crate::LoadError;
-use crate::validation::ValidationContext;
+use crate::validation::diagnostic::Diagnostic;
+use crate::validation::{EntityLocator, ValidationContext, located_message, names_cited_entity};
 
 // ── ReportEntry ───────────────────────────────────────────────────────────────
 
@@ -48,6 +58,48 @@ pub struct ReportEntry {
     pub entity: Option<String>,
     /// Human-readable description of the problem.
     pub message: String,
+    /// The typed locator behind `entity`; `None` when the finding was recorded without one.
+    #[serde(skip)]
+    pub locator: Option<EntityLocator>,
+    /// The typed finding behind `message`; `None` for warnings not built from validation.
+    #[serde(skip)]
+    pub diagnostic: Option<Diagnostic>,
+}
+
+impl ReportEntry {
+    /// The entry as one line, `file (entity): message`; `(entity)` is left out when the entity is
+    /// a plant or a bus that the message already cites.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use novomodelo_io::ReportEntry;
+    ///
+    /// let entry = ReportEntry {
+    ///     kind: "ModelQuality".to_string(),
+    ///     file: "system/hydros.json".to_string(),
+    ///     entity: Some(r#"Hydro "FURNAS" (id=6)"#.to_string()),
+    ///     message: r#"Hydro "FURNAS" (id=6): max_storage_hm3 is 0"#.to_string(),
+    ///     locator: None,
+    ///     diagnostic: None,
+    /// };
+    /// assert_eq!(
+    ///     entry.line(),
+    ///     r#"system/hydros.json: Hydro "FURNAS" (id=6): max_storage_hm3 is 0"#
+    /// );
+    /// ```
+    #[must_use]
+    pub fn line(&self) -> String {
+        self.line_at(self.entity.as_deref(), &self.message)
+    }
+
+    /// The entry's line with `entity` and `text` in place of its own; `(entity)` is left out when
+    /// the entry's own entity and English message say so, whatever the language of the given ones.
+    #[must_use]
+    pub fn line_at(&self, entity: Option<&str>, text: impl Display) -> String {
+        let entity = entity.filter(|_| !names_cited_entity(self.entity.as_deref(), &self.message));
+        located_message(&self.file, entity, &text.to_string())
+    }
 }
 
 // ── ValidationReport ─────────────────────────────────────────────────────────
@@ -93,8 +145,7 @@ impl ValidationReport {
     /// assert!(json.contains("warnings"));
     /// ```
     pub fn to_json(&self) -> Result<String, LoadError> {
-        serde_json::to_string_pretty(self)
-            .map_err(|e| LoadError::parse("<report>", format!("JSON serialization failed: {e}")))
+        serde_json::to_string_pretty(self).map_err(|e| LoadError::report_serialization(&e))
     }
 }
 
@@ -108,20 +159,37 @@ impl ValidationReport {
 /// # Examples
 ///
 /// ```
-/// use novomodelo_io::validation::{ValidationContext, rules::RULES};
-/// use novomodelo_io::generate_report;
-///
-/// let [missing_file, unparsable, stub_term] = ["structural.2", "schema.2", "referential.11"]
-///     .map(|id| RULES.iter().find(|rule| rule.id == id).expect("rule is listed"));
+/// use novomodelo_io::validation::ValidationContext;
+/// use novomodelo_io::validation::diagnostic::{
+///     ReferentialDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
+/// };
+/// use novomodelo_io::{JsonSyntaxError, ParseDetail, generate_report};
 ///
 /// let mut ctx = ValidationContext::new();
-/// ctx.emit(missing_file, "system/hydros.json", None::<&str>, "missing");
-/// ctx.emit(unparsable, "stages.json", None::<&str>, "malformed");
-/// ctx.emit(
-///     stub_term,
+/// ctx.record(
+///     "system/hydros.json",
+///     None::<&str>,
+///     StructuralDiagnostic::RequiredFileMissing {
+///         file: "system/hydros.json",
+///     },
+/// );
+/// ctx.record(
+///     "stages.json",
+///     None::<&str>,
+///     SchemaDiagnostic::FileUnparsable {
+///         detail: ParseDetail::Json(JsonSyntaxError::from_serde_json(
+///             &serde::de::Error::custom("unexpected token"),
+///         )),
+///     },
+/// );
+/// ctx.record(
 ///     "constraints/generic_constraints.json",
 ///     Some("GenericConstraint 1 term[0]"),
-///     "GenericConstraint 1 term[0] references Contract 3 which is a stub entity with no LP effect",
+///     ReferentialDiagnostic::UndeclaredStubContract {
+///         constraint_id: 1,
+///         term_index: 0,
+///         contract_id: 3,
+///     },
 /// );
 ///
 /// let report = generate_report(&ctx);
@@ -134,10 +202,12 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
         .errors()
         .into_iter()
         .map(|entry| ReportEntry {
-            kind: format!("{:?}", entry.kind),
+            kind: format!("{:?}", entry.kind()),
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
-            message: entry.message.clone(),
+            message: entry.message(),
+            locator: entry.locator().cloned(),
+            diagnostic: Some(entry.diagnostic().clone()),
         })
         .collect();
 
@@ -145,10 +215,12 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
         .warnings()
         .into_iter()
         .map(|entry| ReportEntry {
-            kind: format!("{:?}", entry.kind),
+            kind: format!("{:?}", entry.kind()),
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
-            message: entry.message.clone(),
+            message: entry.message(),
+            locator: entry.locator().cloned(),
+            diagnostic: Some(entry.diagnostic().clone()),
         })
         .collect();
 
@@ -169,27 +241,38 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::validation::{ValidationContext, rules};
+    use crate::validation::ValidationContext;
+    use crate::validation::diagnostic::{
+        ReferentialDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
+    };
+    use crate::{JsonSyntaxError, ParseDetail};
 
     fn make_context_with_errors_and_warnings() -> ValidationContext {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "required file is missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
-        ctx.emit(
-            &rules::SCHEMA_FILE_UNPARSABLE,
+        ctx.record(
             "stages.json",
             Some("stage_001"),
-            "malformed JSON at line 42",
+            SchemaDiagnostic::FileUnparsable {
+                detail: ParseDetail::Json(JsonSyntaxError::from_serde_json(
+                    &serde::de::Error::custom("unexpected token at line 42"),
+                )),
+            },
         );
-        ctx.emit(
-            &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
+        ctx.record(
             "system/thermals.json",
             Some("T1"),
-            "max_generation=0 for all stages",
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
         );
         ctx
     }
@@ -203,6 +286,36 @@ mod tests {
         assert_eq!(report.warning_count, 1);
         assert_eq!(report.errors.len(), 2);
         assert_eq!(report.warnings.len(), 1);
+    }
+
+    #[test]
+    fn report_entries_carry_the_locator() {
+        let locator = EntityLocator::Season { id: 2 };
+        let mut ctx = ValidationContext::new();
+        ctx.record_at(
+            "system/seasons.json",
+            locator.clone(),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+        ctx.record(
+            "system/thermals.json",
+            Some("T1"),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+
+        let report = generate_report(&ctx);
+        assert_eq!(report.warnings.len(), 2);
+        assert_eq!(report.warnings[0].locator, Some(locator));
+        assert_eq!(report.warnings[1].locator, None);
+        assert!(!report.to_json().unwrap().contains("locator"));
     }
 
     #[test]
@@ -231,11 +344,12 @@ mod tests {
     #[test]
     fn test_report_entry_fields() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             Some("hydro_042"),
-            "required file is missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
         let report = generate_report(&ctx);
 
@@ -245,22 +359,48 @@ mod tests {
         assert_eq!(entry.kind, "FileNotFound");
         assert!(entry.file.contains("system/hydros.json"));
         assert_eq!(entry.entity.as_deref(), Some("hydro_042"));
-        assert_eq!(entry.message, "required file is missing");
+        assert_eq!(
+            entry.message,
+            "required file 'system/hydros.json' not found in case directory"
+        );
     }
 
     #[test]
     fn test_generate_report_does_not_consume_context() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
 
         let report = generate_report(&ctx);
         assert_eq!(report.error_count, 1);
 
         assert!(ctx.into_result().is_err());
+    }
+
+    #[test]
+    fn report_json_omits_the_typed_diagnostic() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/thermals.json",
+            Some("T1"),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+        let report = generate_report(&ctx);
+        assert!(report.warnings[0].diagnostic.is_some());
+
+        let json: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+        let entry = json["warnings"][0].as_object().unwrap();
+        let mut keys: Vec<&str> = entry.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["entity", "file", "kind", "message"]);
     }
 }

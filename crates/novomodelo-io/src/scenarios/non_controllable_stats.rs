@@ -18,6 +18,9 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::scenarios::ScenariosReason;
 
 static NCS_STATS_COLUMNS: ParquetColumns = ParquetColumns {
     known: &["ncs_id", "stage_id", "mean", "std"],
@@ -78,7 +81,9 @@ pub fn parse_ncs_stats(path: &Path) -> Result<Vec<NcsModel>, LoadError> {
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("non_controllable_stats[{row_idx}].mean"),
-                    message: format!("value must be finite and in [0, 1], got {mean}"),
+                    reason: SchemaReason::Scenarios(ScenariosReason::MeanOutOfUnitRange {
+                        value: mean,
+                    }),
                 });
             }
 
@@ -86,7 +91,9 @@ pub fn parse_ncs_stats(path: &Path) -> Result<Vec<NcsModel>, LoadError> {
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("non_controllable_stats[{row_idx}].std"),
-                    message: format!("value must be non-negative and finite, got {std}"),
+                    reason: SchemaReason::Common(Box::new(
+                        CommonReason::ValueNotNonNegativeFinite { value: std },
+                    )),
                 });
             }
 
@@ -170,18 +177,30 @@ mod tests {
         let err = parse_ncs_stats(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("mean"),
                     "field should contain 'mean', got: {field}"
                 );
-                assert!(
-                    message.contains("[0, 1]"),
-                    "message should mention [0, 1] range, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value must be finite and in [0, 1], got 1.5"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_negative_std_message() {
+        let batch = make_stats_batch("ncs_id", "mean", "std", &[1], &[0], &[0.5], &[-0.5]);
+        let tmp = write_parquet(&batch);
+        let err = parse_ncs_stats(tmp.path()).unwrap_err();
+
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "value must be non-negative and finite, got -0.5"
+        );
     }
 
     // ── missing required column -> SchemaError ──────────────────────────────

@@ -1,0 +1,7 @@
+erro: argumento '--comm-backend' inesperado
+
+  dica: use 'run --comm-backend'
+
+Uso: novomodelo [OPTIONS] <COMMAND>
+
+Para mais informações, tente '--help'.
