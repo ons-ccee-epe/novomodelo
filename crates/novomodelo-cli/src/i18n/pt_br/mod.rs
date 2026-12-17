@@ -1,6 +1,14 @@
 //! Brazilian Portuguese terminal text; terminology follows
 //! `novomodelo-docs/.claude/rules/glossario-traducao-ptbr.md`, section `Mensagens do terminal`.
 
+#![cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "inactive locale; compiled so a missing item fails the build"
+    )
+)]
+
 mod command;
 mod error;
 mod help;
@@ -15,22 +23,8 @@ use novomodelo_core::EntityLabel;
 use novomodelo_core::entity_label::EntityKind;
 
 /// The Brazilian Portuguese locale.
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "inactive locale; compiled so a missing item fails the build"
-    )
-)]
 pub struct PtBr;
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 pub(super) fn plural<N: Copy + PartialEq + From<u8>, T>(n: N, one: T, many: T) -> T {
     if n == N::from(1) { one } else { many }
 }
@@ -63,13 +57,6 @@ pub(crate) const ENTITY_TYPES: &[(&str, &str, &str)] = &[
     ("node", "nó", "o nó"),
 ];
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 pub(super) fn entity_type_label(label: &str) -> &str {
     ENTITY_TYPES
         .iter()
@@ -77,13 +64,6 @@ pub(super) fn entity_type_label(label: &str) -> &str {
         .map_or(label, |(_, term, _)| term)
 }
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 fn entity_type_reference(label: &str) -> &str {
     ENTITY_TYPES
         .iter()
@@ -91,13 +71,6 @@ fn entity_type_reference(label: &str) -> &str {
         .map_or(label, |(_, _, term)| term)
 }
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 pub(super) fn join_ids(ids: impl IntoIterator<Item = impl Display>) -> String {
     ids.into_iter()
         .map(|id| id.to_string())
@@ -105,13 +78,6 @@ pub(super) fn join_ids(ids: impl IntoIterator<Item = impl Display>) -> String {
         .join(", ")
 }
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 pub(super) fn cite(label: &EntityLabel) -> String {
     let term = match label.kind() {
         EntityKind::Hydro => "UHE",
@@ -121,24 +87,10 @@ pub(super) fn cite(label: &EntityLabel) -> String {
     label.display_with(term).to_string()
 }
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 pub(super) fn cite_all(labels: &[EntityLabel]) -> String {
     labels.iter().map(cite).collect::<Vec<_>>().join(", ")
 }
 
-#[cfg_attr(
-    not(feature = "pt-br"),
-    allow(
-        dead_code,
-        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
-    )
-)]
 fn rendered_entity(rendered: &str) -> String {
     rendered.split_once(' ').map_or_else(
         || rendered.to_owned(),

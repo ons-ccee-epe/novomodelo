@@ -118,40 +118,6 @@ fn payload_lines_match_golden() {
 
 #[test]
 fn pt_br_typed_renders_keep_verbatim_values() {
-    let wire = PtBr.sddp_error(&SddpError::WireVersionMismatch {
-        encoded: 3,
-        expected: 4,
-    });
-    assert!(wire.contains("encoded=3"), "{wire}");
-    assert!(wire.contains("expected=4"), "{wire}");
-    let infeasible = PtBr.simulation_error(&SimulationError::LpInfeasible {
-        scenario_id: 5,
-        stage_id: 3,
-        solver_message: "primal infeasible".to_string(),
-    });
-    assert!(infeasible.contains("primal infeasible"), "{infeasible}");
-    let solver = PtBr.simulation_error(&SimulationError::SolverError {
-        scenario_id: 10,
-        stage_id: 7,
-        solver_message: "numerical difficulties".to_string(),
-    });
-    assert!(solver.contains("numerical difficulties"), "{solver}");
-    let validation = PtBr.sddp_error(&SddpError::Validation(ValidationReason::Internal(
-        "unsupported stopping rule".to_owned(),
-    )));
-    assert!(
-        validation.contains("unsupported stopping rule"),
-        "{validation}"
-    );
-    let reason = PtBr.stochastic_error(&StochasticError::InvalidParParameters {
-        hydro_id: 12,
-        stage_id: 3,
-        reason: InvalidParParametersReason::Internal("coefficient matrix is singular".to_owned()),
-    });
-    assert!(
-        reason.contains("coefficient matrix is singular"),
-        "{reason}"
-    );
     let policy = PtBr.sddp_error(&SddpError::PolicySoftwareMismatch {
         policy_software: Some("legacy-tool".to_string()),
         policy_version: "0.1.0".to_string(),

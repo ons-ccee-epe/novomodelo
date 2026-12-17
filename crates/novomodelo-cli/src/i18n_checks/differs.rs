@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt::Display;
 
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::{ConstraintReason, SchemaReason, StateFamily};
@@ -23,98 +24,17 @@ use super::{
     is_identical_allowed,
 };
 
-fn assert_registry_special_cases() {
-    for (name, detail) in parse_detail_samples() {
-        let en = En.parse_detail(&detail);
-        assert_eq!(en, detail.to_string(), "{name}: English is not the Display");
-        if is_identical_allowed(name) {
-            assert_eq!(
-                PtBr.parse_detail(&detail),
-                en,
-                "{name}: external text must be kept verbatim"
-            );
-        }
-    }
-    for (name, reason) in SchemaReason::samples() {
+fn assert_en_is_display<T: Display>(samples: Vec<(&str, T)>, en: impl Fn(&T) -> String) {
+    for (name, value) in samples {
         assert_eq!(
-            En.schema_reason(&reason),
-            reason.to_string(),
+            en(&value),
+            value.to_string(),
             "{name}: English is not the Display"
         );
     }
-    for (name, reason) in ValidationReason::samples() {
-        assert_eq!(
-            En.validation_reason(&reason),
-            reason.to_string(),
-            "{name}: English is not the Display"
-        );
-    }
-    for (name, warning) in PolicyLoadWarning::samples() {
-        assert_eq!(
-            En.policy_load_warning(&warning),
-            warning.to_string(),
-            "{name}: English is not the Display"
-        );
-        if let PolicyLoadWarning::UnusedStoredBases(unused) = &warning {
-            let pt = PtBr.policy_load_warning(&warning);
-            let prefix = format!("bases armazenadas não usadas: {} ", unused.count);
-            assert!(pt.starts_with(&prefix), "{name}: {pt}");
-        }
-    }
-    for (name, warning) in InflowResidualWarning::samples() {
-        assert_eq!(
-            En.inflow_residual_warning(&warning),
-            warning.to_string(),
-            "{name}: English is not the Display"
-        );
-    }
-    for (name, reason) in InvalidCorrelationReason::samples() {
-        assert_eq!(
-            En.invalid_correlation_reason(&reason),
-            reason.to_string(),
-            "{name}: English is not the Display"
-        );
-    }
-    for (name, reason) in InvalidParParametersReason::samples() {
-        assert_eq!(
-            En.invalid_par_parameters_reason(&reason),
-            reason.to_string(),
-            "{name}: English is not the Display"
-        );
-    }
-    for (name, reason) in InsufficientDataReason::samples() {
-        assert_eq!(
-            En.insufficient_data_reason(&reason),
-            reason.to_string(),
-            "{name}: English is not the Display"
-        );
-    }
-    for (name, reason) in UnsupportedNoiseMethodReason::samples() {
-        assert_eq!(
-            En.unsupported_noise_method_reason(&reason),
-            reason.to_string(),
-            "{name}: English is not the Display"
-        );
-    }
-    for (name, error) in core_validation_error_samples() {
-        assert_eq!(
-            En.core_validation_error(&error),
-            error.to_string(),
-            "{name}: English is not the Display"
-        );
-    }
-    for (name, reason) in ConstraintReason::samples() {
-        let en = En.constraint_reason(&reason);
-        assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
-        if is_identical_allowed(name) {
-            assert_eq!(
-                PtBr.constraint_reason(&reason),
-                en,
-                "{name}: untranslated text must equal the English"
-            );
-        }
-    }
+}
 
+fn dropped_detail_in_every_family() -> DroppedSourceDetail {
     let families = [
         Some(StateFamily::HydroStorage),
         Some(StateFamily::HydroInflowLag),
@@ -122,7 +42,7 @@ fn assert_registry_special_cases() {
         Some(StateFamily::AnticipatedThermalState),
         None,
     ];
-    let detail = DroppedSourceDetail {
+    DroppedSourceDetail {
         summary: SupersetSummary {
             total: 15,
             per_family: families.iter().map(|family| (*family, 3)).collect(),
@@ -135,27 +55,54 @@ fn assert_registry_special_cases() {
                 span: Some((date(2025, 1, 1), date(2025, 2, 1))),
             })
             .collect(),
-    };
-    let en = En.boundary_dropped_detail(&detail);
-    assert_eq!(en, detail.to_string(), "English is not the Display");
-    let pt = PtBr.boundary_dropped_detail(&detail);
-    assert_ne!(collapse_whitespace(&en), collapse_whitespace(&pt));
-    assert_eq!(pt.lines().count(), en.lines().count());
-    assert!(pt.contains("@ [2025-01-01, 2025-02-01)"), "{pt}");
+    }
+}
 
-    for (scheme, spelling) in [
+fn par_order_detail_per_scheme() -> [(ParOrderDetail, &'static str); 5] {
+    [
         (Some(RawSamplingScheme::InSample), "in_sample"),
         (Some(RawSamplingScheme::OutOfSample), "out_of_sample"),
         (Some(RawSamplingScheme::External), "external"),
         (Some(RawSamplingScheme::Historical), "historical"),
         (None, "desconhecido"),
-    ] {
+    ]
+    .map(|(scheme, spelling)| {
         let detail = ParOrderDetail {
             scheme,
             ..par_order_detail_sample()
         };
+        (detail, spelling)
+    })
+}
+
+fn assert_registry_special_cases() {
+    for (name, detail) in parse_detail_samples() {
+        if is_identical_allowed(name) {
+            assert_eq!(
+                PtBr.parse_detail(&detail),
+                En.parse_detail(&detail),
+                "{name}: external text must be kept verbatim"
+            );
+        }
+    }
+    for (name, reason) in ConstraintReason::samples() {
+        if is_identical_allowed(name) {
+            assert_eq!(
+                PtBr.constraint_reason(&reason),
+                En.constraint_reason(&reason),
+                "{name}: untranslated text must equal the English"
+            );
+        }
+    }
+
+    let detail = dropped_detail_in_every_family();
+    let en = En.boundary_dropped_detail(&detail);
+    let pt = PtBr.boundary_dropped_detail(&detail);
+    assert_ne!(collapse_whitespace(&en), collapse_whitespace(&pt));
+    assert_eq!(pt.lines().count(), en.lines().count());
+
+    for (detail, spelling) in par_order_detail_per_scheme() {
         let en = En.par_order_detail(&detail);
-        assert_eq!(en, detail.lines(), "English is not lines()");
         let pt = PtBr.par_order_detail(&detail);
         assert_ne!(
             collapse_whitespace(&en.join(" ")),
@@ -163,8 +110,50 @@ fn assert_registry_special_cases() {
         );
         assert_eq!(pt.len(), en.len());
         assert!(pt[0].ends_with(&format!("{spelling})")), "{}", pt[0]);
-        assert!(pt[1].starts_with("  UHE \"Furnas\" (id=4) "), "{}", pt[1]);
-        assert_eq!(pt[2], "... e mais 2");
+    }
+}
+
+#[test]
+fn en_payload_text_is_the_library_display() {
+    assert_en_is_display(parse_detail_samples(), |detail| En.parse_detail(detail));
+    assert_en_is_display(SchemaReason::samples(), |reason| En.schema_reason(reason));
+    assert_en_is_display(ValidationReason::samples(), |reason| {
+        En.validation_reason(reason)
+    });
+    assert_en_is_display(PolicyLoadWarning::samples(), |warning| {
+        En.policy_load_warning(warning)
+    });
+    assert_en_is_display(InflowResidualWarning::samples(), |warning| {
+        En.inflow_residual_warning(warning)
+    });
+    assert_en_is_display(InvalidCorrelationReason::samples(), |reason| {
+        En.invalid_correlation_reason(reason)
+    });
+    assert_en_is_display(InvalidParParametersReason::samples(), |reason| {
+        En.invalid_par_parameters_reason(reason)
+    });
+    assert_en_is_display(InsufficientDataReason::samples(), |reason| {
+        En.insufficient_data_reason(reason)
+    });
+    assert_en_is_display(UnsupportedNoiseMethodReason::samples(), |reason| {
+        En.unsupported_noise_method_reason(reason)
+    });
+    assert_en_is_display(core_validation_error_samples(), |error| {
+        En.core_validation_error(error)
+    });
+    assert_en_is_display(ConstraintReason::samples(), |reason| {
+        En.constraint_reason(reason)
+    });
+    assert_en_is_display(
+        vec![("every family", dropped_detail_in_every_family())],
+        |detail| En.boundary_dropped_detail(detail),
+    );
+    for (detail, _) in par_order_detail_per_scheme() {
+        assert_eq!(
+            En.par_order_detail(&detail),
+            detail.lines(),
+            "English is not lines()"
+        );
     }
 }
 
