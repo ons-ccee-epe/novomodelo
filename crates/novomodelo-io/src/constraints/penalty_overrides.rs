@@ -66,11 +66,8 @@
 //! Per-row constraints enforced by these parsers:
 //!
 //! - Required key columns (`*_id`, `stage_id`) must be present with Int32 type.
-//! - Any provided (non-null) optional Float64 value must be finite — NaN and ±Inf are rejected.
-//! - Any provided (non-null) optional Float64 value must be > 0.0 — penalties must be positive —
-//!   except `penalty_overrides_hydro.turbined_cost`, `penalty_overrides_hydro.diversion_cost` and
-//!   `penalty_overrides_ncs.curtailment_cost`, which must be >= 0.0, matching their
-//!   `penalties.json` defaults.
+//! - Any provided (non-null) penalty value must be finite and lie in the range its
+//!   `penalties.json` field states; a refusal names the entity and the stage.
 //!
 //! Deferred validations (not performed here):
 //!
@@ -80,11 +77,12 @@
 //! - Semantic cross-validation (e.g., penalty ordering constraints) — deferred.
 
 use arrow::array::{Array, Float64Array};
-use novomodelo_core::EntityId;
+use novomodelo_core::{EntityId, entity_label::EntityKind};
 use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::penalty_range::{OwnerKind, PenaltyOwner, check_stage_row};
 
 fn optional_value(col: Option<&Float64Array>, row: usize) -> Option<f64> {
     col.filter(|c| !c.is_null(row)).map(|c| c.value(row))
@@ -266,53 +264,98 @@ pub struct NcsPenaltyOverrideRow {
 
 // ── Validation helpers ────────────────────────────────────────────────────────
 
-fn validate_optional_non_negative(
-    value: Option<f64>,
-    file_label: &str,
-    row_idx: usize,
-    column: &str,
-    path: &Path,
-) -> Result<(), LoadError> {
-    validate_optional_bounded(value, file_label, row_idx, column, path, true)
+impl HydroPenaltyOverrideRow {
+    fn costs(&self) -> [(&'static str, Option<f64>); 17] {
+        let Self {
+            hydro_id: _,
+            stage_id: _,
+            spillage_cost,
+            turbined_cost,
+            diversion_cost,
+            storage_violation_below_cost,
+            filling_target_violation_cost,
+            turbined_violation_below_cost,
+            outflow_violation_below_cost,
+            outflow_violation_above_cost,
+            generation_violation_below_cost,
+            fpha_violation_cost,
+            evaporation_violation_cost,
+            water_withdrawal_violation_cost,
+            water_withdrawal_violation_pos_cost,
+            water_withdrawal_violation_neg_cost,
+            evaporation_violation_pos_cost,
+            evaporation_violation_neg_cost,
+            inflow_nonnegativity_cost,
+        } = self;
+        [
+            ("spillage_cost", *spillage_cost),
+            ("turbined_cost", *turbined_cost),
+            ("diversion_cost", *diversion_cost),
+            (
+                "storage_violation_below_cost",
+                *storage_violation_below_cost,
+            ),
+            (
+                "filling_target_violation_cost",
+                *filling_target_violation_cost,
+            ),
+            (
+                "turbined_violation_below_cost",
+                *turbined_violation_below_cost,
+            ),
+            (
+                "outflow_violation_below_cost",
+                *outflow_violation_below_cost,
+            ),
+            (
+                "outflow_violation_above_cost",
+                *outflow_violation_above_cost,
+            ),
+            (
+                "generation_violation_below_cost",
+                *generation_violation_below_cost,
+            ),
+            ("fpha_violation_cost", *fpha_violation_cost),
+            ("evaporation_violation_cost", *evaporation_violation_cost),
+            (
+                "water_withdrawal_violation_cost",
+                *water_withdrawal_violation_cost,
+            ),
+            (
+                "water_withdrawal_violation_pos_cost",
+                *water_withdrawal_violation_pos_cost,
+            ),
+            (
+                "water_withdrawal_violation_neg_cost",
+                *water_withdrawal_violation_neg_cost,
+            ),
+            (
+                "evaporation_violation_pos_cost",
+                *evaporation_violation_pos_cost,
+            ),
+            (
+                "evaporation_violation_neg_cost",
+                *evaporation_violation_neg_cost,
+            ),
+            ("inflow_nonnegativity_cost", *inflow_nonnegativity_cost),
+        ]
+    }
 }
 
-fn validate_optional_positive(
-    value: Option<f64>,
+fn check_row_costs(
+    costs: &[(&str, Option<f64>)],
+    check: impl Fn(&str, f64) -> Result<(), String>,
     file_label: &str,
     row_idx: usize,
-    column: &str,
     path: &Path,
 ) -> Result<(), LoadError> {
-    validate_optional_bounded(value, file_label, row_idx, column, path, false)
-}
-
-fn validate_optional_bounded(
-    value: Option<f64>,
-    file_label: &str,
-    row_idx: usize,
-    column: &str,
-    path: &Path,
-    allow_zero: bool,
-) -> Result<(), LoadError> {
-    if let Some(v) = value {
-        if !v.is_finite() {
-            return Err(LoadError::SchemaError {
+    for &(column, value) in costs {
+        if let Some(value) = value {
+            check(column, value).map_err(|message| LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{file_label}[{row_idx}].{column}"),
-                message: format!("value must be finite, got {v}"),
-            });
-        }
-        let (rejected, bound) = if allow_zero {
-            (v < 0.0, ">=")
-        } else {
-            (v <= 0.0, ">")
-        };
-        if rejected {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: format!("{file_label}[{row_idx}].{column}"),
-                message: format!("value must be {bound} 0.0, got {v}"),
-            });
+                message,
+            })?;
         }
     }
     Ok(())
@@ -339,8 +382,7 @@ static PENALTY_OVERRIDES_BUS_COLUMNS: ParquetColumns = ParquetColumns {
 /// | Malformed Parquet (corrupt header, etc.)             | [`LoadError::ParseError`]  |
 /// | Required column missing or wrong type                | [`LoadError::SchemaError`] |
 /// | Unknown or retired column                            | [`LoadError::SchemaError`] |
-/// | Non-finite value in any present penalty column       | [`LoadError::SchemaError`] |
-/// | Value <= 0.0 in any present penalty column           | [`LoadError::SchemaError`] |
+/// | A present penalty value outside its range, or non-finite | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -375,11 +417,11 @@ pub fn parse_penalty_overrides_bus(path: &Path) -> Result<Vec<BusPenaltyOverride
 
             let excess_cost = optional_value(excess_cost_col, i);
 
-            validate_optional_positive(
-                excess_cost,
+            check_row_costs(
+                &[("excess_cost", excess_cost)],
+                |key, value| check_stage_row(EntityKind::Bus, bus_id, stage_id, key, value),
                 "penalty_overrides_bus",
                 row_idx,
-                "excess_cost",
                 path,
             )?;
 
@@ -420,8 +462,7 @@ static PENALTY_OVERRIDES_LINE_COLUMNS: ParquetColumns = ParquetColumns {
 /// | Malformed Parquet (corrupt header, etc.)             | [`LoadError::ParseError`]  |
 /// | Required column missing or wrong type                | [`LoadError::SchemaError`] |
 /// | Unknown or retired column                            | [`LoadError::SchemaError`] |
-/// | Non-finite value in any present penalty column       | [`LoadError::SchemaError`] |
-/// | Value <= 0.0 in any present penalty column           | [`LoadError::SchemaError`] |
+/// | A present penalty value outside its range, or non-finite | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -456,11 +497,12 @@ pub fn parse_penalty_overrides_line(path: &Path) -> Result<Vec<LinePenaltyOverri
 
             let exchange_cost = optional_value(exchange_cost_col, i);
 
-            validate_optional_positive(
-                exchange_cost,
+            let owner = PenaltyOwner::stage_row(OwnerKind::Line, line_id, stage_id);
+            check_row_costs(
+                &[("exchange_cost", exchange_cost)],
+                |key, value| owner.check(key, value),
                 "penalty_overrides_line",
                 row_idx,
-                "exchange_cost",
                 path,
             )?;
 
@@ -522,8 +564,7 @@ static PENALTY_OVERRIDES_HYDRO_COLUMNS: ParquetColumns = ParquetColumns {
 /// | Malformed Parquet (corrupt header, etc.)             | [`LoadError::ParseError`]  |
 /// | Required column missing or wrong type                | [`LoadError::SchemaError`] |
 /// | Unknown or retired column                            | [`LoadError::SchemaError`] |
-/// | Non-finite value in any present penalty column       | [`LoadError::SchemaError`] |
-/// | Value <= 0.0, or < 0.0 in turbined or diversion cost | [`LoadError::SchemaError`] |
+/// | A present penalty value outside its range, or non-finite | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -535,9 +576,6 @@ static PENALTY_OVERRIDES_HYDRO_COLUMNS: ParquetColumns = ParquetColumns {
 ///     .expect("valid hydro penalty overrides file");
 /// println!("loaded {} hydro penalty override rows", rows.len());
 /// ```
-// Rationale: a single sequential pass validates every column for every row before returning;
-// splitting would require multiple passes over the batch.
-#[allow(clippy::too_many_lines)]
 pub fn parse_penalty_overrides_hydro(
     path: &Path,
 ) -> Result<Vec<HydroPenaltyOverrideRow>, LoadError> {
@@ -615,127 +653,7 @@ pub fn parse_penalty_overrides_hydro(
                 optional_value(evaporation_violation_neg_cost_col, i);
             let inflow_nonnegativity_cost = optional_value(inflow_nonnegativity_cost_col, i);
 
-            validate_optional_positive(
-                spillage_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "spillage_cost",
-                path,
-            )?;
-            validate_optional_non_negative(
-                turbined_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "turbined_cost",
-                path,
-            )?;
-            validate_optional_non_negative(
-                diversion_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "diversion_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                storage_violation_below_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "storage_violation_below_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                filling_target_violation_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "filling_target_violation_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                turbined_violation_below_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "turbined_violation_below_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                outflow_violation_below_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "outflow_violation_below_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                outflow_violation_above_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "outflow_violation_above_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                generation_violation_below_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "generation_violation_below_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                fpha_violation_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "fpha_violation_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                evaporation_violation_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "evaporation_violation_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                water_withdrawal_violation_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "water_withdrawal_violation_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                water_withdrawal_violation_pos_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "water_withdrawal_violation_pos_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                water_withdrawal_violation_neg_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "water_withdrawal_violation_neg_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                evaporation_violation_pos_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "evaporation_violation_pos_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                evaporation_violation_neg_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "evaporation_violation_neg_cost",
-                path,
-            )?;
-            validate_optional_positive(
-                inflow_nonnegativity_cost,
-                "penalty_overrides_hydro",
-                row_idx,
-                "inflow_nonnegativity_cost",
-                path,
-            )?;
-
-            rows.push(HydroPenaltyOverrideRow {
+            let row = HydroPenaltyOverrideRow {
                 hydro_id,
                 stage_id,
                 spillage_cost,
@@ -755,7 +673,15 @@ pub fn parse_penalty_overrides_hydro(
                 evaporation_violation_pos_cost,
                 evaporation_violation_neg_cost,
                 inflow_nonnegativity_cost,
-            });
+            };
+            check_row_costs(
+                &row.costs(),
+                |key, value| check_stage_row(EntityKind::Hydro, hydro_id, stage_id, key, value),
+                "penalty_overrides_hydro",
+                row_idx,
+                path,
+            )?;
+            rows.push(row);
         }
     }
 
@@ -788,8 +714,7 @@ static PENALTY_OVERRIDES_NCS_COLUMNS: ParquetColumns = ParquetColumns {
 /// | Malformed Parquet (corrupt header, etc.)             | [`LoadError::ParseError`]  |
 /// | Required column missing or wrong type                | [`LoadError::SchemaError`] |
 /// | Unknown or retired column                            | [`LoadError::SchemaError`] |
-/// | Non-finite value in any present penalty column       | [`LoadError::SchemaError`] |
-/// | Value < 0.0 in `curtailment_cost`                     | [`LoadError::SchemaError`] |
+/// | A present penalty value outside its range, or non-finite | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -824,11 +749,12 @@ pub fn parse_penalty_overrides_ncs(path: &Path) -> Result<Vec<NcsPenaltyOverride
 
             let curtailment_cost = optional_value(curtailment_cost_col, i);
 
-            validate_optional_non_negative(
-                curtailment_cost,
+            let owner = PenaltyOwner::stage_row(OwnerKind::Ncs, source_id, stage_id);
+            check_row_costs(
+                &[("curtailment_cost", curtailment_cost)],
+                |key, value| owner.check(key, value),
                 "penalty_overrides_ncs",
                 row_idx,
-                "curtailment_cost",
                 path,
             )?;
 
@@ -947,50 +873,6 @@ mod tests {
         }
     }
 
-    /// Negative penalty value -> SchemaError with "must be > 0.0".
-    #[test]
-    fn test_bus_negative_excess_cost() {
-        let batch = make_bus_batch(&[1], &[0], vec![Some(-5.0)]);
-        let tmp = write_parquet(&batch);
-        let err = parse_penalty_overrides_bus(tmp.path()).unwrap_err();
-
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("excess_cost"),
-                    "field should contain 'excess_cost', got: {field}"
-                );
-                assert!(
-                    message.contains("must be > 0.0"),
-                    "message should contain 'must be > 0.0', got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
-
-    /// NaN penalty value -> SchemaError mentioning "finite".
-    #[test]
-    fn test_bus_nan_excess_cost() {
-        let batch = make_bus_batch(&[1], &[0], vec![Some(f64::NAN)]);
-        let tmp = write_parquet(&batch);
-        let err = parse_penalty_overrides_bus(tmp.path()).unwrap_err();
-
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("excess_cost"),
-                    "field should contain 'excess_cost', got: {field}"
-                );
-                assert!(
-                    message.contains("finite"),
-                    "message should contain 'finite', got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
-
     /// Empty file (0 rows) -> Ok(Vec::new()).
     #[test]
     fn test_bus_empty_parquet() {
@@ -1073,28 +955,6 @@ mod tests {
                 assert!(
                     field.contains("line_id"),
                     "field should contain 'line_id', got: {field}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
-
-    /// Negative penalty in exchange_cost -> SchemaError with "must be > 0.0".
-    #[test]
-    fn test_line_negative_exchange_cost() {
-        let batch = make_line_batch(&[1], &[0], vec![Some(-5.0)]);
-        let tmp = write_parquet(&batch);
-        let err = parse_penalty_overrides_line(tmp.path()).unwrap_err();
-
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("exchange_cost"),
-                    "field should contain 'exchange_cost', got: {field}"
-                );
-                assert!(
-                    message.contains("must be > 0.0"),
-                    "message should contain 'must be > 0.0', got: {message}"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -1256,7 +1116,6 @@ mod tests {
         assert!(r.water_withdrawal_violation_cost.is_none());
     }
 
-    /// Only 2 of 11 optional columns present in the Parquet schema.
     #[test]
     fn test_hydro_only_2_columns_in_schema() {
         let schema = Arc::new(Schema::new(vec![
@@ -1279,7 +1138,6 @@ mod tests {
         let rows = parse_penalty_overrides_hydro(tmp.path()).unwrap();
 
         assert_eq!(rows.len(), 2);
-        // The other 9 columns absent from schema -> all None.
         assert!(rows[0].turbined_cost.is_none());
         assert!(rows[0].diversion_cost.is_none());
         assert!(rows[0].filling_target_violation_cost.is_none());
@@ -1326,7 +1184,7 @@ mod tests {
         }
     }
 
-    /// Negative penalty in hydro spillage_cost -> SchemaError with "must be > 0.0".
+    /// Negative penalty in hydro spillage_cost -> SchemaError with "must be >= 0.0".
     #[test]
     fn test_hydro_negative_spillage_cost() {
         let schema = Arc::new(Schema::new(vec![
@@ -1353,8 +1211,8 @@ mod tests {
                     "field should contain 'spillage_cost', got: {field}"
                 );
                 assert!(
-                    message.contains("must be > 0.0"),
-                    "message should contain 'must be > 0.0', got: {message}"
+                    message.contains("must be >= 0.0"),
+                    "message should contain 'must be >= 0.0', got: {message}"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -1423,8 +1281,6 @@ mod tests {
         assert!(rows.is_empty());
     }
 
-    /// A Parquet file containing the 5 directional override columns parses each
-    /// into its matching struct field.
     #[test]
     fn test_hydro_directional_columns_parsed() {
         let schema = Arc::new(Schema::new(vec![
@@ -1484,12 +1340,10 @@ mod tests {
             (r.inflow_nonnegativity_cost.unwrap() - 200.0).abs() < f64::EPSILON,
             "inflow_nonnegativity_cost must be 200.0"
         );
-        // Columns absent from file schema -> None.
         assert!(r.spillage_cost.is_none());
         assert!(r.water_withdrawal_violation_cost.is_none());
     }
 
-    /// Negative value in a directional column -> SchemaError mentioning the column name.
     #[test]
     fn test_hydro_directional_column_negative_rejected() {
         let schema = Arc::new(Schema::new(vec![
@@ -1704,37 +1558,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_ncs_negative_curtailment_cost() {
-        let batch = make_ncs_batch(&[1], &[0], vec![Some(-1.0)]);
-        let tmp = write_parquet(&batch);
-        let err = parse_penalty_overrides_ncs(tmp.path()).unwrap_err();
-
-        match &err {
-            LoadError::SchemaError { field, message, .. } => {
-                assert!(
-                    field.contains("curtailment_cost"),
-                    "field should contain 'curtailment_cost', got: {field}"
-                );
-                assert!(
-                    message.contains("must be >= 0.0"),
-                    "message should contain 'must be >= 0.0', got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_ncs_zero_curtailment_cost_accepted() {
-        let batch = make_ncs_batch(&[1], &[0], vec![Some(0.0)]);
-        let tmp = write_parquet(&batch);
-        let rows = parse_penalty_overrides_ncs(tmp.path()).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].curtailment_cost, Some(0.0));
-    }
-
-    fn make_single_hydro_column_batch(column: &str, value: f64) -> RecordBatch {
+    fn make_hydro_column_batch(
+        hydro_id: i32,
+        stage_id: i32,
+        column: &str,
+        value: f64,
+    ) -> RecordBatch {
         let schema = Arc::new(Schema::new(vec![
             Field::new("hydro_id", DataType::Int32, false),
             Field::new("stage_id", DataType::Int32, false),
@@ -1743,12 +1572,16 @@ mod tests {
         RecordBatch::try_new(
             schema,
             vec![
-                Arc::new(Int32Array::from(vec![1_i32])),
-                Arc::new(Int32Array::from(vec![0_i32])),
+                Arc::new(Int32Array::from(vec![hydro_id])),
+                Arc::new(Int32Array::from(vec![stage_id])),
                 Arc::new(Float64Array::from(vec![Some(value)])),
             ],
         )
         .unwrap()
+    }
+
+    fn make_single_hydro_column_batch(column: &str, value: f64) -> RecordBatch {
+        make_hydro_column_batch(1, 0, column, value)
     }
 
     #[test]
@@ -1792,16 +1625,106 @@ mod tests {
     }
 
     #[test]
-    fn test_hydro_zero_spillage_cost_rejected() {
+    fn test_hydro_zero_spillage_cost_accepted() {
         let tmp = write_parquet(&make_single_hydro_column_batch("spillage_cost", 0.0));
-        let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
-        match &err {
+        let rows = parse_penalty_overrides_hydro(tmp.path()).unwrap();
+        assert_eq!(rows[0].spillage_cost, Some(0.0));
+    }
+
+    #[test]
+    fn test_override_refusal_names_entity_and_stage() {
+        let tmp = write_parquet(&make_hydro_column_batch(5, 4, "fpha_violation_cost", 0.0));
+        match parse_penalty_overrides_hydro(tmp.path()).unwrap_err() {
             LoadError::SchemaError { field, message, .. } => {
-                assert!(field.contains("spillage_cost"), "got field: {field}");
-                assert!(message.contains("must be > 0.0"), "got: {message}");
+                assert_eq!(field, "penalty_overrides_hydro[0].fpha_violation_cost");
+                assert_eq!(
+                    message,
+                    "Hydro (id=5), stage 4: penalty value must be > 0.0, got 0"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
+
+        let tmp = write_parquet(&make_bus_batch(&[2], &[4], vec![Some(f64::NAN)]));
+        match parse_penalty_overrides_bus(tmp.path()).unwrap_err() {
+            LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(field, "penalty_overrides_bus[0].excess_cost");
+                assert_eq!(
+                    message,
+                    "Bus (id=2), stage 4: penalty value must be finite, got NaN"
+                );
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    type ParsedCosts = Result<Vec<(&'static str, Option<f64>)>, LoadError>;
+
+    fn parse_single_cost_cell(column: &str, value: f64) -> (&'static str, ParsedCosts) {
+        match column {
+            "excess_cost" => {
+                let tmp = write_parquet(&make_bus_batch(&[1], &[0], vec![Some(value)]));
+                let parsed = parse_penalty_overrides_bus(tmp.path())
+                    .map(|rows| vec![("excess_cost", rows[0].excess_cost)]);
+                ("penalty_overrides_bus", parsed)
+            }
+            "exchange_cost" => {
+                let tmp = write_parquet(&make_line_batch(&[1], &[0], vec![Some(value)]));
+                let parsed = parse_penalty_overrides_line(tmp.path())
+                    .map(|rows| vec![("exchange_cost", rows[0].exchange_cost)]);
+                ("penalty_overrides_line", parsed)
+            }
+            "curtailment_cost" => {
+                let tmp = write_parquet(&make_ncs_batch(&[1], &[0], vec![Some(value)]));
+                let parsed = parse_penalty_overrides_ncs(tmp.path())
+                    .map(|rows| vec![("curtailment_cost", rows[0].curtailment_cost)]);
+                ("penalty_overrides_ncs", parsed)
+            }
+            _ => {
+                let tmp = write_parquet(&make_single_hydro_column_batch(column, value));
+                let parsed =
+                    parse_penalty_overrides_hydro(tmp.path()).map(|rows| rows[0].costs().to_vec());
+                ("penalty_overrides_hydro", parsed)
+            }
+        }
+    }
+
+    #[test]
+    fn test_override_every_column_follows_its_range() {
+        const VALUES: [f64; 3] = [-0.01, 0.0, 1e-6];
+        let mut hydro_cells = 0;
+        for (column, zero_ok) in crate::test_support::PENALTY_RANGE_ORACLE {
+            for value in VALUES {
+                let accepted = value > 0.0 || (zero_ok && value >= 0.0);
+                let (file_label, parsed) = parse_single_cost_cell(column, value);
+                hydro_cells += usize::from(file_label == "penalty_overrides_hydro");
+                match parsed {
+                    Ok(costs) if accepted => {
+                        for (key, cell) in costs {
+                            assert_eq!(
+                                cell,
+                                (key == column).then_some(value),
+                                "{column} at {value}: cost {key}"
+                            );
+                        }
+                    }
+                    Err(LoadError::SchemaError { field, message, .. }) if !accepted => {
+                        assert_eq!(field, format!("{file_label}[0].{column}"));
+                        let bound = if zero_ok {
+                            "must be >= 0.0"
+                        } else {
+                            "must be > 0.0"
+                        };
+                        assert!(
+                            message.contains(bound),
+                            "{column} at {value}: got {message}"
+                        );
+                    }
+                    other => panic!("{column} at {value}: unexpected {other:?}"),
+                }
+            }
+        }
+        assert_eq!(hydro_cells, 17 * VALUES.len());
     }
 
     /// NaN in curtailment_cost -> SchemaError mentioning "finite".

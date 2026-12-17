@@ -1,5 +1,7 @@
 //! Single owner of the rules a deficit-segment curve must satisfy.
 
+use crate::penalty_range::PenaltyRange;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SegmentField {
     DepthMw,
@@ -66,12 +68,11 @@ where
     let last = len - 1;
     let costs = || segments.clone().map(|(_, cost)| cost);
 
-    if let Some((j, cost)) = costs().enumerate().find(|&(_, cost)| cost <= 0.0) {
-        return Err(CurveDefect::segment(
-            j,
-            SegmentField::Cost,
-            format!("penalty value must be > 0.0, got {cost}"),
-        ));
+    if let Some((j, message)) = costs()
+        .enumerate()
+        .find_map(|(j, cost)| PenaltyRange::Positive.check(cost).err().map(|m| (j, m)))
+    {
+        return Err(CurveDefect::segment(j, SegmentField::Cost, message));
     }
 
     if segments
@@ -190,6 +191,19 @@ mod tests {
                 refused(
                     CurveLocation::Segment(0, SegmentField::DepthMw),
                     &format!("depth_mw must be finite, got {shown}"),
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn non_finite_cost_is_refused() {
+        for (cost, shown) in [(f64::NAN, "NaN"), (f64::INFINITY, "inf")] {
+            assert_eq!(
+                check_deficit_curve([(None, cost)]),
+                refused(
+                    CurveLocation::Segment(0, SegmentField::Cost),
+                    &format!("penalty value must be finite, got {shown}"),
                 ),
             );
         }

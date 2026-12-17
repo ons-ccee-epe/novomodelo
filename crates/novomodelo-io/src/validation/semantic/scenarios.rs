@@ -110,34 +110,6 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
             );
         }
     }
-
-    {
-        let mut violations: Vec<(i32, f64)> = Vec::new();
-        for hydro in &data.hydros {
-            let spillage_cost = hydro.penalties.spillage_cost;
-            if spillage_cost <= 0.0 {
-                violations.push((hydro.id.0, spillage_cost));
-            }
-        }
-        if let Some(worst) = violations
-            .iter()
-            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-        {
-            let count = violations.len();
-            ctx.emit(
-                &rules::SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE,
-                "system/hydros.json",
-                None::<&str>,
-                format!(
-                    "Penalty ordering violation: spillage_cost ({}) should be > 0 \
-                     (a free spill leaves the LP degenerate) -- {count} hydro(s) affected, \
-                     worst case: {}",
-                    worst.1,
-                    hydro_label(&data.hydros, EntityId(worst.0))
-                ),
-            );
-        }
-    }
 }
 
 fn max_bus_deficit_cost(data: &ParsedData) -> f64 {
@@ -1550,9 +1522,8 @@ mod tests {
     }
 
     #[test]
-    fn test_5b_penalty_ordering_warns_on_non_positive_spillage_cost() {
+    fn test_5b_penalty_ordering_accepts_a_zero_spillage_cost() {
         let mut hydro = make_hydro_ordered_penalties(7);
-        hydro.name = "FURNAS".to_string();
         hydro.penalties.spillage_cost = 0.0;
         let data = make_data_5b(
             vec![hydro],
@@ -1564,24 +1535,7 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let warnings: Vec<_> = ctx
-            .warnings()
-            .into_iter()
-            .filter(|w| {
-                w.message
-                    .starts_with("Penalty ordering violation: spillage_cost")
-            })
-            .collect();
-        assert_eq!(
-            warnings.len(),
-            1,
-            "exactly one SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE warning: {warnings:?}"
-        );
-        assert_eq!(
-            warnings[0].message,
-            "Penalty ordering violation: spillage_cost (0) should be > 0 (a free spill leaves \
-             the LP degenerate) -- 1 hydro(s) affected, worst case: Hydro \"FURNAS\" (id=7)"
-        );
+        assert!(ctx.warnings().is_empty(), "got: {:?}", ctx.warnings());
     }
 
     #[test]

@@ -22,13 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `penalties.json`, `system/hydros.json` and `system/lines.json`
+  refuse a penalty cost of 0 or less. `turbined_cost`, `diversion_cost`,
+  `spillage_cost` and `curtailment_cost` may be 0, with no warning. Set a cost
+  above 0 or remove it to take the default. Refusals name entity and stage.
+- `scenarios/non_controllable_factors.json` and `scenarios/load_factors.json`
+  accept a block `factor` of `0.0`, which zeroes that block's limit; only a
+  negative or non-finite factor is refused.
 - **BREAKING:** `novomodelo validate` and `novomodelo run` messages cite a
   hydro, thermal or bus once, by name and id, as in `Hydro "FURNAS" (id=6)`,
   where they gave the id or the position in the file. Update readers that
   match the message text.
-- `scenarios/non_controllable_factors.json` and `scenarios/load_factors.json`
-  accept a block `factor` of `0.0`, which zeroes that block's limit; only a
-  negative or non-finite factor is refused.
 
 ## [0.23.2] - 2026-12-08
 
