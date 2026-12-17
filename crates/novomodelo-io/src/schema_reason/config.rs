@@ -354,19 +354,46 @@ mod tests {
 
     use super::ConfigReason::{
         CheckpointForeignEntry, CheckpointIntervalZero, DualFamilyListEmpty, DualFamilyListedTwice,
-        DualsExportWithoutSimulation, ForwardPassCountMissing,
-        ForwardPassExportWithoutTraining, HistoricalSchemeNotInflow, HistoricalYearsUnused,
-        IterationAboveLimit, IterationCountZero, IterationIntervalZero, IterationLimitRuleMissing,
-        IterationListEmpty, IterationListHoldsZero, IterationListNotIncreasing,
-        IterationListedTwice, OpeningsOutsideTraining, OverrideBaseNotObject,
-        OverrideKeyEmptySegment, PolicyPathCoversOutputDir, PolicyPathInRemovedDir,
-        PolicyPathInWrittenDir, RangeFromAfterTo, RequiredFieldMissing, SeedRequired,
+        DualsExportWithoutSimulation, ForwardPassCountMissing, ForwardPassExportWithoutTraining,
+        HistoricalSchemeNotInflow, HistoricalYearsUnused, IterationAboveLimit, IterationCountZero,
+        IterationIntervalZero, IterationLimitRuleMissing, IterationListEmpty,
+        IterationListHoldsZero, IterationListNotIncreasing, IterationListedTwice,
+        OpeningsOutsideTraining, OverrideBaseNotObject, OverrideKeyEmptySegment,
+        PolicyPathCoversOutputDir, PolicyPathInRemovedDir, PolicyPathInWrittenDir,
+        RangeFromAfterTo, RequiredFieldMissing, SeedRequired,
     };
     use super::{ClearedDirRelation, ConfigReason};
 
+    fn duals_export_texts() -> [(ConfigReason, &'static str); 3] {
+        [
+            (
+                DualsExportWithoutSimulation,
+                "duals are exported only by a run that simulates, but simulation.enabled is \
+                 false; set simulation.enabled to true or remove exports.duals",
+            ),
+            (
+                DualFamilyListEmpty,
+                "families is empty; list at least one family, or use method default",
+            ),
+            (
+                DualFamilyListedTwice {
+                    family: "travel_time",
+                },
+                "family travel_time is listed more than once; list each family once",
+            ),
+        ]
+    }
+
+    #[test]
+    fn display_matches_for_the_duals_export_reasons() {
+        for (reason, expected) in duals_export_texts() {
+            assert_eq!(reason.to_string(), expected);
+        }
+    }
+
     #[test]
     fn display_matches_the_pre_migration_text() {
-        let table: [(ConfigReason, &str); 26] = [
+        let table: [(ConfigReason, &str); 23] = [
             (
                 ForwardPassCountMissing,
                 "a forward-pass count is required via training.selection",
@@ -487,23 +514,11 @@ mod tests {
                  training.stopping_rules, so the run never reaches it; remove it or raise the \
                  limit",
             ),
-            (
-                DualsExportWithoutSimulation,
-                "duals are exported only by a run that simulates, but simulation.enabled is \
-                 false; set simulation.enabled to true or remove exports.duals",
-            ),
-            (
-                DualFamilyListEmpty,
-                "families is empty; list at least one family, or use method default",
-            ),
-            (
-                DualFamilyListedTwice {
-                    family: "travel_time",
-                },
-                "family travel_time is listed more than once; list each family once",
-            ),
         ];
-        assert_eq!(table.len(), ConfigReason::samples().len());
+        assert_eq!(
+            table.len() + duals_export_texts().len(),
+            ConfigReason::samples().len()
+        );
         for (reason, expected) in table {
             assert_eq!(reason.to_string(), expected);
         }
