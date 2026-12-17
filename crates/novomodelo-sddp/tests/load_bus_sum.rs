@@ -9,6 +9,7 @@ mod common;
 
 use std::ops::Range;
 
+use novomodelo_io::config::SimulationSelection;
 use novomodelo_sddp::StudySetup;
 use novomodelo_sddp::indexer::{BlockIdx, BusSys};
 use novomodelo_sddp::setup::NodePos;
@@ -16,8 +17,8 @@ use novomodelo_sddp::test_support::{
     capture_patched_node_template_at, node_opening_noise, oracle_initial_state,
 };
 
-use common::build_setup_in_code;
 use common::in_code_studies::{SHARED_BUS_FIXED_LOAD_MW, shared_bus_load_study};
+use common::{build_setup_in_code, run_simulation};
 
 const OPENINGS: usize = 3;
 
@@ -136,6 +137,47 @@ fn the_floor_applies_per_load_not_per_bus() {
                 floor_on_the_sum.to_bits(),
                 "node={pos} block={block}: the row must not equal the floor applied to the sum"
             );
+        }
+    }
+}
+
+#[test]
+fn per_load_results_fold_to_the_bus_load_of_every_block() {
+    let (system, mut config) = shared_bus_load_study(false, OPENINGS);
+    config.simulation.enabled = true;
+    config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 3 });
+    let mut setup = build_setup_in_code(system, &config);
+    let scenarios = run_simulation(&mut setup, 1);
+    assert!(!scenarios.is_empty());
+    for scenario in &scenarios {
+        assert!(!scenario.stages.is_empty());
+        for stage in &scenario.stages {
+            let n_blks = stage.buses.len();
+            assert_eq!(stage.loads.len(), 3 * n_blks);
+            for (block, bus) in stage.buses.iter().enumerate() {
+                let load = |index: usize| &stage.loads[index * n_blks + block];
+                let ids: Vec<i32> = (0..3).map(|index| load(index).load_id).collect();
+                assert_eq!(ids, [1, 2, 3]);
+                assert_eq!(
+                    load(0).load_mw.to_bits(),
+                    SHARED_BUS_FIXED_LOAD_MW.to_bits()
+                );
+                let mut folded = load(0).load_mw;
+                folded += load(1).load_mw;
+                folded += load(2).load_mw;
+                assert_eq!(
+                    folded.to_bits(),
+                    bus.load_mw.to_bits(),
+                    "scenario={} stage={} block={block}: got {folded} want {}",
+                    scenario.scenario_id,
+                    stage.stage_id,
+                    bus.load_mw
+                );
+                for index in 0..3 {
+                    assert_eq!(load(index).stage_id, bus.stage_id);
+                    assert_eq!(load(index).block_id, bus.block_id);
+                }
+            }
         }
     }
 }

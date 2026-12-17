@@ -41,7 +41,8 @@ use crate::{
         extraction::{
             HydroReverseLookup, SolutionView, StageExtractionSpec, TransitSeedArc,
             accumulate_category_costs, build_transit_seed, extract_anticipated_lanes,
-            extract_generic_activation, extract_stage_result_with_lookups, extract_transit_buckets,
+            extract_generic_activation, extract_loads, extract_stage_result_with_lookups,
+            extract_transit_buckets,
         },
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
@@ -568,6 +569,7 @@ pub(crate) fn extract_sim_stage_result(
 ) -> (f64, SimulationStageResult) {
     let ScratchBuffers {
         row_lower_buf,
+        load_rhs_buf,
         bus_load_rhs_buf,
         ncs_col_upper_buf,
         ncs_col_upper_extract_buf,
@@ -705,6 +707,13 @@ pub(crate) fn extract_sim_stage_result(
         &geometry.per_solve_rows,
         spec.generic_constraint_entries,
         generic,
+        ids.stage_id_u32,
+    );
+    result.loads = extract_loads(
+        ctx.load_outputs,
+        load_rhs_buf,
+        t.0,
+        stage_n_blks,
         ids.stage_id_u32,
     );
     (immediate_cost, result)

@@ -677,6 +677,11 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "spot_price",
         "Bus spot price: the energy-balance dual, excluding load-dependent generic-constraint terms",
     ),
+    ("loads", "stage_id", "Stage index"),
+    ("loads", "block_id", "Block index within stage (nullable)"),
+    ("loads", "load_id", "Load identifier"),
+    ("loads", "load_mw", "Load demand"),
+    ("loads", "load_mwh", "Load energy demand"),
     ("pumping_stations", "stage_id", "Stage index"),
     (
         "pumping_stations",
@@ -1644,7 +1649,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "annual_std_m3s",
         "Standard deviation of the rolling 12-month average inflow",
     ),
-    ("load_seasonal_stats", "bus_id", "Bus identifier"),
+    ("load_seasonal_stats", "load_id", "Load identifier"),
     ("load_seasonal_stats", "stage_id", "Stage id"),
     (
         "load_seasonal_stats",
@@ -3034,8 +3039,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 280,
-            "variables.csv must have exactly 280 data rows (one per column across all schemas)"
+            row_count, 287,
+            "variables.csv must have exactly 287 data rows (one per column across all schemas)"
         );
     }
 
@@ -3082,6 +3087,7 @@ mod tests {
                 "thermals",
                 "exchanges",
                 "buses",
+                "loads",
                 "pumping_stations",
                 "contracts",
                 "non_controllables",
@@ -4138,6 +4144,10 @@ mod tests {
             &["scenario_id", "stage_id", "node_id", "block_id", "bus_id"],
         ),
         (
+            "loads",
+            &["scenario_id", "stage_id", "node_id", "block_id", "load_id"],
+        ),
+        (
             "pumping_stations",
             &[
                 "scenario_id",
@@ -4361,7 +4371,7 @@ mod tests {
             "inflow_annual_component",
             &["hydro_id", "stage_id", "annual_coefficient"],
         ),
-        ("load_seasonal_stats", &["bus_id", "stage_id"]),
+        ("load_seasonal_stats", &["load_id", "stage_id"]),
     ];
 
     #[test]

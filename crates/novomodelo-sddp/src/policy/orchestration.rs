@@ -26,7 +26,7 @@ use novomodelo_io::scenarios::LoadSeasonalStatsRow;
 use novomodelo_io::scenarios::estimation::EstimationReport;
 use novomodelo_io::scenarios::resolve_model_stage_seasons;
 use novomodelo_io::{EntitySlot, SOFTWARE_NAME, SOFTWARE_VERSION};
-use novomodelo_stochastic::StochasticContext;
+use novomodelo_stochastic::{StochasticContext, effective_load_stage_moments};
 
 use crate::TrainingResult;
 use crate::cut::FutureCostFunction;
@@ -43,7 +43,7 @@ use crate::stochastic_summary::{
 use crate::training::session::interior_cut_nodes;
 use crate::training::training::CheckpointBasisStore;
 
-use novomodelo_core::{BlockMode, InflowModel, SeasonCycleType, System};
+use novomodelo_core::{BlockMode, InflowModel, SamplingScheme, SeasonCycleType, System};
 
 // ── Policy checkpoint ─────────────────────────────────────────────────────────
 
@@ -579,9 +579,9 @@ impl PeriodicCheckpoint {
 /// through the caller-supplied `on_warning` callback and does not prevent
 /// the remaining files (or training) from proceeding.
 ///
-/// Every file is written unconditionally except `load_seasonal_stats.parquet`
-/// (only when a load model has `std_mw > 0`) and `fitting_report.json` (only
-/// when `estimation_report` is `Some`).
+/// Every file is written unconditionally except `load_seasonal_stats.parquet`,
+/// the training load model, written only when a load has a source, and
+/// `fitting_report.json`, written only when `estimation_report` is `Some`.
 pub fn export_stochastic_artifacts(
     output_dir: &Path,
     stochastic: &StochasticContext,
@@ -629,24 +629,18 @@ pub fn export_stochastic_artifacts(
         on_warning(&format!("correlation: {e}"));
     }
 
-    let has_stochastic_load = system.load_models().iter().any(|m| m.std_mw > 0.0);
-    if has_stochastic_load {
-        let load_rows: Vec<LoadSeasonalStatsRow> = system
-            .load_models()
-            .iter()
-            .map(|m| LoadSeasonalStatsRow {
-                load_id: m.load_id,
-                stage_id: m.stage_id,
-                mean_mw: m.mean_mw,
-                std_mw: m.std_mw,
-            })
-            .collect();
-        if let Err(e) = write_load_seasonal_stats(
+    let training_load_scheme = stochastic
+        .provenance()
+        .load_scheme
+        .unwrap_or(SamplingScheme::InSample);
+    let load_rows = load_model_export_rows(system, training_load_scheme);
+    if !load_rows.is_empty()
+        && let Err(e) = write_load_seasonal_stats(
             &stochastic_dir.join("load_seasonal_stats.parquet"),
             &load_rows,
-        ) {
-            on_warning(&format!("load_seasonal_stats: {e}"));
-        }
+        )
+    {
+        on_warning(&format!("load_seasonal_stats: {e}"));
     }
 
     if let Some(report) = estimation_report {
@@ -658,23 +652,54 @@ pub fn export_stochastic_artifacts(
     }
 }
 
+/// The load model of every `(load, study stage)` with moments under the
+/// training load scheme, ordered by `(load_id, stage_id)`, with `stage_id` the
+/// declared stage id rather than the stage position.
+fn load_model_export_rows(
+    system: &System,
+    training_scheme: SamplingScheme,
+) -> Vec<LoadSeasonalStatsRow> {
+    let moments = effective_load_stage_moments(system, training_scheme);
+    system
+        .loads()
+        .iter()
+        .enumerate()
+        .flat_map(|(load_idx, load)| {
+            let moments = &moments;
+            (0..moments.n_stages()).filter_map(move |stage_idx| {
+                moments
+                    .moments(load_idx, stage_idx)
+                    .map(|m| LoadSeasonalStatsRow {
+                        load_id: load.id,
+                        stage_id: moments.stage_id(stage_idx),
+                        mean_mw: m.mean_mw,
+                        std_mw: m.std_mw,
+                    })
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
     use chrono::NaiveDate;
+    use novomodelo_core::scenario::{ExternalLoadRow, LoadModel, LoadSeriesRow};
     use novomodelo_core::temporal::Block;
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
-        EntityId, HorizonGraph, SeasonDefinition, SeasonMap, Stage, SystemBuilder,
+        EntityId, HorizonGraph, Load, SeasonDefinition, SeasonMap, Stage, SystemBuilder,
     };
     use novomodelo_io::output::policy::SEASON_CYCLE_CODE_ABSENT;
 
     use super::{
-        BlockMode, CheckpointParams, InflowModel, SEASON_CYCLE_CODE_WEEKLY, SeasonCycleType,
-        StudySeasonManifest, System, build_season_manifest, hydro_season_orders,
-        partial_policy_dir, training_block_provenance, write_checkpoint,
+        BlockMode, CheckpointParams, InflowModel, LoadSeasonalStatsRow, SEASON_CYCLE_CODE_WEEKLY,
+        SamplingScheme, SeasonCycleType, StudySeasonManifest, System, build_season_manifest,
+        hydro_season_orders, load_model_export_rows, partial_policy_dir, training_block_provenance,
+        write_checkpoint,
     };
-    use crate::test_support::builders::{StageSpec, make_stage};
+    use crate::test_support::builders::{BusSpec, StageSpec, make_bus, make_stage};
     use crate::test_support::{k_fan_setup, k_fan_system, snapshot_files};
     use crate::{CheckpointBasisStore, TrainingResult};
 
@@ -1240,5 +1265,169 @@ mod tests {
             );
         }
         assert_eq!(partial_policy_dir(std::path::Path::new("..")), None);
+    }
+
+    fn load(id: i32) -> Load {
+        make_load(LoadSpec {
+            id,
+            name: format!("L{id}"),
+            bus_id: 1,
+        })
+    }
+
+    fn load_model(load_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64) -> LoadModel {
+        LoadModel {
+            load_id: EntityId(load_id),
+            stage_id,
+            mean_mw,
+            std_mw,
+        }
+    }
+
+    fn external_load(
+        stage_id: i32,
+        scenario_id: i32,
+        load_id: i32,
+        value_mw: f64,
+    ) -> ExternalLoadRow {
+        ExternalLoadRow {
+            stage_id,
+            scenario_id,
+            load_id: EntityId(load_id),
+            value_mw,
+        }
+    }
+
+    fn load_system(
+        load_ids: &[i32],
+        stage_ids: &[i32],
+        load_models: Vec<LoadModel>,
+        load_series: Vec<LoadSeriesRow>,
+        external_rows: Vec<ExternalLoadRow>,
+    ) -> System {
+        SystemBuilder::new()
+            .buses(vec![make_bus(EntityId(1), BusSpec::default())])
+            .loads(load_ids.iter().map(|&id| load(id)).collect())
+            .stages(
+                stage_ids
+                    .iter()
+                    .map(|&id| stage_with_season(id, None))
+                    .collect(),
+            )
+            .load_models(load_models)
+            .load_series(load_series)
+            .external_load_scenarios(external_rows)
+            .build()
+            .expect("load fixture system must be valid")
+    }
+
+    fn export_row(load_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64) -> LoadSeasonalStatsRow {
+        LoadSeasonalStatsRow {
+            load_id: EntityId(load_id),
+            stage_id,
+            mean_mw,
+            std_mw,
+        }
+    }
+
+    #[test]
+    fn exported_load_model_of_a_generated_load_is_the_model_read() {
+        let system = load_system(
+            &[1],
+            &[4],
+            vec![load_model(1, 4, 100.0, 10.0)],
+            vec![],
+            vec![],
+        );
+
+        let rows = load_model_export_rows(&system, SamplingScheme::InSample);
+
+        assert_eq!(rows, vec![export_row(1, 4, 100.0, 10.0)]);
+    }
+
+    #[test]
+    fn exported_load_model_of_an_external_load_is_the_derived_moments() {
+        let (low, high) = (10.0_f64, 30.0_f64);
+        let system = load_system(
+            &[1],
+            &[4],
+            vec![],
+            vec![],
+            vec![external_load(4, 0, 1, low), external_load(4, 1, 1, high)],
+        );
+
+        let rows = load_model_export_rows(&system, SamplingScheme::External);
+
+        let mean = f64::midpoint(low, high);
+        let sum_sq = (low - mean).powi(2) + (high - mean).powi(2);
+        let population_std = (sum_sq / 2.0).sqrt();
+        let sample_std = (sum_sq / (2.0 - 1.0)).sqrt();
+        assert_eq!(rows, vec![export_row(1, 4, mean, population_std)]);
+        assert_ne!(
+            rows[0].std_mw, sample_std,
+            "the std must be the population one"
+        );
+    }
+
+    #[test]
+    fn exported_load_model_of_a_generated_training_is_the_training_model() {
+        let system = load_system(
+            &[1],
+            &[4],
+            vec![load_model(1, 4, 100.0, 10.0)],
+            vec![],
+            vec![external_load(4, 0, 1, 10.0), external_load(4, 1, 1, 30.0)],
+        );
+
+        let rows = load_model_export_rows(&system, SamplingScheme::InSample);
+
+        assert_eq!(rows, vec![export_row(1, 4, 100.0, 10.0)]);
+    }
+
+    #[test]
+    fn exported_load_model_of_a_series_load_has_zero_std() {
+        let system = load_system(
+            &[1],
+            &[4],
+            vec![],
+            vec![LoadSeriesRow {
+                load_id: EntityId(1),
+                stage_id: 4,
+                value_mw: 30.0,
+            }],
+            vec![],
+        );
+
+        let rows = load_model_export_rows(&system, SamplingScheme::InSample);
+
+        assert_eq!(rows, vec![export_row(1, 4, 30.0, 0.0)]);
+    }
+
+    #[test]
+    fn exported_load_model_rows_are_sorted_by_load_then_stage() {
+        let system = load_system(
+            &[9, 2],
+            &[7, 3],
+            vec![
+                load_model(2, 3, 20.0, 2.0),
+                load_model(2, 7, 21.0, 2.5),
+                load_model(9, 3, 90.0, 9.0),
+                load_model(9, 7, 91.0, 9.5),
+            ],
+            vec![],
+            vec![],
+        );
+
+        let rows = load_model_export_rows(&system, SamplingScheme::InSample);
+
+        assert_eq!(
+            rows,
+            vec![
+                export_row(2, 3, 20.0, 2.0),
+                export_row(2, 7, 21.0, 2.5),
+                export_row(9, 3, 90.0, 9.0),
+                export_row(9, 7, 91.0, 9.5),
+            ]
+        );
     }
 }

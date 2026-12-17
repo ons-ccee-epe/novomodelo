@@ -1277,3 +1277,296 @@ fn a_normal_residual_policy_loads_and_simulates_under_lognormal_with_no_warning(
         InflowResidualDistribution::Lognormal3p,
     );
 }
+
+mod multi_load_round_trip {
+    use std::path::Path;
+
+    use novomodelo_core::{ComputedParameter, ParameterKind, System};
+    use novomodelo_io::StageCutsReadResult;
+    use novomodelo_io::config::{
+        BoundaryPolicy, Config, SimulationSelection, StoppingRuleConfig, TrainingSelection,
+    };
+    use novomodelo_sddp::cut::{CutPool, SlotOrigin};
+    use novomodelo_sddp::policy::full_fcf_load::{
+        FullFcfLoadKind, check_full_fcf_load, locate_policy_dir,
+    };
+    use novomodelo_sddp::{StudySetup, reconcile_boundary_policy};
+    use tempfile::TempDir;
+
+    use super::common::parquet_fixtures::write_generic_constraint_bounds;
+    use super::{common, read_policy_checkpoint, train_and_write};
+
+    const WRITTEN_STAGES: usize = 12;
+    const BOUNDARY_POOL: usize = 5;
+    const SIMULATED_SCENARIOS: u32 = 2;
+
+    fn multi_load_case(stages: usize) -> TempDir {
+        let case = TempDir::new().expect("tempdir");
+        common::copy_toy_case(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/4ree"),
+            case.path(),
+        );
+        common::edit_json(&case.path().join("stages.json"), |document| {
+            document["stages"]
+                .as_array_mut()
+                .expect("stages array")
+                .truncate(stages);
+        });
+
+        let constraints = case.path().join("constraints");
+        std::fs::create_dir(&constraints).expect("constraints dir");
+        let parameters = serde_json::json!({
+            "scalar_parameters": [
+                {
+                    "id": 1,
+                    "name": "load_0_mean",
+                    "kind": "computed",
+                    "computed_spec": {"tag": "load_mean_mw", "load_id": 0},
+                },
+                {
+                    "id": 2,
+                    "name": "bus_2_mean",
+                    "kind": "computed",
+                    "computed_spec": {"tag": "bus_load_mean_mw", "bus_id": 2},
+                },
+                {
+                    "id": 3,
+                    "name": "system_mean",
+                    "kind": "computed",
+                    "computed_spec": {"tag": "system_load_mean_mw"},
+                },
+            ]
+        });
+        std::fs::write(
+            constraints.join("generic_parameters.json"),
+            parameters.to_string(),
+        )
+        .expect("write generic_parameters");
+        let generic_constraints = serde_json::json!({
+            "constraints": [{
+                "id": 1,
+                "name": "thermal_follows_load",
+                "expression": "thermal_generation(0) >= 0.0001 * (@load_0_mean + @bus_2_mean + @system_mean)",
+                "slack": {"enabled": true, "penalty": 5000.0, "penalty_basis": "per_hour"},
+            }]
+        });
+        std::fs::write(
+            constraints.join("generic_constraints.json"),
+            generic_constraints.to_string(),
+        )
+        .expect("write generic_constraints");
+        let bounds: Vec<_> = (0..stages)
+            .map(|stage| (1, i32::try_from(stage).expect("stage id"), None, None, None))
+            .collect();
+        write_generic_constraint_bounds(
+            &constraints.join("generic_constraint_bounds.parquet"),
+            &bounds,
+        );
+        case
+    }
+
+    fn multi_load_setup(
+        stages: usize,
+        iteration_limit: u32,
+        edit: impl FnOnce(&mut Config),
+    ) -> (TempDir, System, StudySetup) {
+        let case = multi_load_case(stages);
+        let (system, setup) = common::fresh_system_and_setup_with(case.path(), |config| {
+            config.training.selection = Some(TrainingSelection::sampled(1));
+            config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
+                limit: iteration_limit,
+            }]);
+            config.simulation.selection = Some(SimulationSelection::Sampled {
+                num_scenarios: SIMULATED_SCENARIOS,
+            });
+            edit(config);
+        });
+        (case, system, setup)
+    }
+
+    fn bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|value| value.to_bits()).collect()
+    }
+
+    /// Every record of every pool of `written` sits in the slot a load of `kind`
+    /// gives it, with the bits it was written with, and the pool holds no other cut.
+    fn assert_pools_hold_the_written_cuts(
+        kind: FullFcfLoadKind,
+        pools: &[CutPool],
+        written: &[StageCutsReadResult],
+    ) {
+        assert_eq!(pools.len(), written.len(), "{kind:?}: pools");
+        let mut compared = 0;
+        for (pool_id, (pool, written)) in pools.iter().zip(written).enumerate() {
+            let held = (0..pool.populated())
+                .filter(|&slot| pool.role(slot).origin != SlotOrigin::Vacant)
+                .count();
+            assert_eq!(
+                held,
+                written.cuts.len(),
+                "{kind:?} pool {pool_id}: cuts held"
+            );
+            for record in &written.cuts {
+                let slot = match kind {
+                    FullFcfLoadKind::Resume => {
+                        usize::try_from(record.slot_index).expect("slot index")
+                    }
+                    FullFcfLoadKind::WarmStart | FullFcfLoadKind::SimulationOnly => written
+                        .cuts
+                        .iter()
+                        .filter(|other| other.slot_index < record.slot_index)
+                        .count(),
+                };
+                assert_eq!(
+                    pool.intercept(slot).to_bits(),
+                    record.intercept.to_bits(),
+                    "{kind:?} pool {pool_id} slot {slot}: intercept"
+                );
+                assert_eq!(
+                    bits(pool.coefficient_row(slot)),
+                    bits(&record.coefficients),
+                    "{kind:?} pool {pool_id} slot {slot}: coefficients"
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > 0, "{kind:?}: the checkpoint must hold cuts");
+    }
+
+    #[test]
+    fn a_multi_load_policy_with_computed_load_parameters_round_trips_through_every_load_kind() {
+        let (case, system, mut setup) = multi_load_setup(WRITTEN_STAGES, 2, |_| {});
+
+        assert_eq!(system.loads().len(), 5);
+        let artifacts = novomodelo_io::load_case_with_artifacts(case.path())
+            .expect("load_case")
+            .artifacts;
+        let kinds: Vec<_> = artifacts
+            .scalar_parameters
+            .iter()
+            .map(|parameter| &parameter.kind)
+            .collect();
+        assert!(
+            matches!(
+                kinds.as_slice(),
+                [
+                    ParameterKind::Computed {
+                        computed_spec: ComputedParameter::LoadMeanMw { .. }
+                    },
+                    ParameterKind::Computed {
+                        computed_spec: ComputedParameter::BusLoadMeanMw { .. }
+                    },
+                    ParameterKind::Computed {
+                        computed_spec: ComputedParameter::SystemLoadMeanMw
+                    },
+                ]
+            ),
+            "{kinds:?}"
+        );
+        assert!(
+            !setup
+                .inputs
+                .stage_data
+                .stage_templates
+                .generic_constraint_row_entries[0]
+                .is_empty(),
+            "the generic constraint must reach the stage templates"
+        );
+
+        let output = train_and_write(&mut setup, &system);
+        let written = read_policy_checkpoint(&output.path().join(&setup.policy_path))
+            .expect("read checkpoint");
+
+        for kind in [
+            FullFcfLoadKind::SimulationOnly,
+            FullFcfLoadKind::WarmStart,
+            FullFcfLoadKind::Resume,
+        ] {
+            let iteration_limit = if kind == FullFcfLoadKind::WarmStart {
+                1
+            } else {
+                2
+            };
+            let (_case, system, mut setup) =
+                multi_load_setup(WRITTEN_STAGES, iteration_limit, |_| {});
+            let policy_dir = locate_policy_dir(kind, output.path(), &setup)
+                .unwrap_or_else(|err| panic!("{kind:?}: locate: {err}"));
+            let mut warnings = Vec::new();
+            let checked = check_full_fcf_load(kind, &policy_dir, &system, &setup, &mut |message| {
+                warnings.push(message.to_string());
+            })
+            .unwrap_or_else(|err| panic!("{kind:?}: refused: {err}"));
+            assert!(warnings.is_empty(), "{kind:?}: warned: {warnings:?}");
+
+            let results = if kind == FullFcfLoadKind::SimulationOnly {
+                let (fcf, result) = checked.into_simulation_policy();
+                assert_pools_hold_the_written_cuts(kind, &fcf.pools, &written.stage_cuts);
+                setup.replace_fcf(fcf);
+                common::simulate_policy(&mut setup, &result)
+            } else {
+                checked.apply_to_training(&mut setup);
+                assert_pools_hold_the_written_cuts(kind, &setup.fcf.pools, &written.stage_cuts);
+                let loaded_cuts = setup.fcf.total_active_cuts();
+                let results = common::run_simulation(&mut setup, 1);
+                // A warm start restarts the iteration count and trains once more; a
+                // resume of a run that reached its limit trains nothing.
+                assert_eq!(
+                    setup.fcf.total_active_cuts() > loaded_cuts,
+                    kind == FullFcfLoadKind::WarmStart,
+                    "{kind:?}: cuts after training"
+                );
+                results
+            };
+            assert_eq!(
+                results.len(),
+                usize::try_from(SIMULATED_SCENARIOS).unwrap(),
+                "{kind:?}: scenarios simulated"
+            );
+            assert!(
+                results.iter().all(|result| result.total_cost.is_finite()),
+                "{kind:?}: every scenario must have a finite total cost"
+            );
+        }
+    }
+
+    #[test]
+    fn a_multi_load_policy_with_computed_load_parameters_serves_as_a_boundary() {
+        let (_source_case, source_system, mut source) = multi_load_setup(WRITTEN_STAGES, 2, |_| {});
+        let output = train_and_write(&mut source, &source_system);
+        let policy_dir = output.path().join(&source.policy_path);
+        let written = read_policy_checkpoint(&policy_dir).expect("read checkpoint");
+
+        let boundary = BoundaryPolicy {
+            path: policy_dir.to_str().expect("utf-8 path").to_string(),
+            strict: false,
+        };
+        let (case, system, setup) = multi_load_setup(BOUNDARY_POOL + 1, 2, |config| {
+            config.policy.boundary = Some(boundary.clone());
+        });
+        let reconciled = reconcile_boundary_policy(&setup, &system, &boundary, case.path())
+            .expect("the boundary reconciles");
+
+        assert!(!reconciled.cuts.is_empty());
+        let source_cuts = &written.stage_cuts[BOUNDARY_POOL].cuts;
+        for cut in reconciled.cuts.iter() {
+            let record = source_cuts
+                .iter()
+                .find(|record| record.slot_index == cut.slot_index)
+                .unwrap_or_else(|| {
+                    panic!("slot {}: no record in pool {BOUNDARY_POOL}", cut.slot_index)
+                });
+            assert_eq!(
+                cut.intercept.to_bits(),
+                record.intercept.to_bits(),
+                "slot {}: intercept",
+                cut.slot_index
+            );
+            assert_eq!(
+                bits(&cut.coefficients),
+                bits(&record.coefficients),
+                "slot {}: coefficients",
+                cut.slot_index
+            );
+        }
+    }
+}

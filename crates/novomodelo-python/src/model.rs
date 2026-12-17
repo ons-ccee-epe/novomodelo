@@ -19,6 +19,7 @@ use novomodelo_core::Hydro;
 use novomodelo_core::HydroGenerationModel::ConstantProductivity;
 use novomodelo_core::HydroGenerationModel::Fpha;
 use novomodelo_core::Line;
+use novomodelo_core::Load;
 use novomodelo_core::NonControllableSource;
 use novomodelo_core::PumpingStation;
 use novomodelo_core::System;
@@ -89,6 +90,53 @@ impl PyBus {
 
     fn bus(&self) -> &Bus {
         &self.system.buses()[self.index]
+    }
+}
+
+// ─── Load ────────────────────────────────────────────────────────────────────
+
+/// Demand served at a bus; several loads may share the same bus.
+#[pyclass(name = "Load", frozen, skip_from_py_object)]
+#[derive(Clone)]
+pub struct PyLoad {
+    system: Arc<System>,
+    index: usize,
+}
+
+#[pymethods]
+impl PyLoad {
+    #[getter]
+    fn id(&self) -> i32 {
+        self.load().id.0
+    }
+
+    #[getter]
+    fn name(&self) -> &str {
+        &self.load().name
+    }
+
+    #[getter]
+    fn bus_id(&self) -> i32 {
+        self.load().bus_id.0
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Load(id={}, name='{}', bus_id={})",
+            self.load().id.0,
+            self.load().name,
+            self.load().bus_id.0
+        )
+    }
+}
+
+impl PyLoad {
+    pub(crate) fn from_index(system: Arc<System>, index: usize) -> Self {
+        Self { system, index }
+    }
+
+    fn load(&self) -> &Load {
+        &self.system.loads()[self.index]
     }
 }
 
@@ -601,6 +649,13 @@ impl PySystem {
     fn buses(&self) -> Vec<PyBus> {
         (0..self.inner.buses().len())
             .map(|index| PyBus::from_index(Arc::clone(&self.inner), index))
+            .collect()
+    }
+
+    #[getter]
+    fn loads(&self) -> Vec<PyLoad> {
+        (0..self.inner.loads().len())
+            .map(|index| PyLoad::from_index(Arc::clone(&self.inner), index))
             .collect()
     }
 

@@ -1589,6 +1589,7 @@ mod tests {
     use crate::lp::builder::LoadBusTerms;
     use crate::lp::indexer::StateSpace;
     use crate::policy::resolved_generic_coefficients::NO_GENERIC_ROWS;
+    use crate::simulation::extraction::LoadOutputSources;
     use crate::solve::partition;
     use crate::test_support::{TrainingContextFixture, inflow_coupling_with_entries, state_layout};
     use novomodelo_io::config::BackwardScheduler;
@@ -1645,6 +1646,7 @@ mod tests {
     /// exercise load buses or geometry.
     fn empty_stage_ctx() -> StageContext<'static> {
         static NO_LOAD_BUS_TERMS: LoadBusTerms = LoadBusTerms::EMPTY;
+        static NO_LOAD_OUTPUTS: LoadOutputSources = LoadOutputSources::EMPTY;
         StageContext {
             templates: &[],
             state_boxes: &[],
@@ -1653,6 +1655,7 @@ mod tests {
             cost_scale_factor: 1.0,
             load_bus_indices: &[],
             load_bus_terms: &NO_LOAD_BUS_TERMS,
+            load_outputs: &NO_LOAD_OUTPUTS,
             ncs_stochastic_dense_col: &[],
             ncs_stochastic_windows: &[],
             anticipated_windows: &[],

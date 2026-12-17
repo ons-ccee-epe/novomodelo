@@ -38,6 +38,7 @@ fn model_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<model::PySystem>()?;
     m.add_class::<model::PyBus>()?;
+    m.add_class::<model::PyLoad>()?;
     m.add_class::<model::PyLine>()?;
     m.add_class::<model::PyThermal>()?;
     m.add_class::<model::PyHydro>()?;

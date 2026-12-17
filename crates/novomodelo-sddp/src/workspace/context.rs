@@ -19,6 +19,7 @@ use crate::{
     lp::indexer::{CutStateProjection, StateSpace, StudyDimensions},
     policy::resolved_generic_coefficients::ResolvedGenericCoefficients,
     setup::node_graph::{NodeGraph, NodePos, StageIdx},
+    simulation::extraction::LoadOutputSources,
 };
 
 /// Immutable per-stage LP layout parameters.
@@ -49,6 +50,8 @@ pub struct StageContext<'a> {
     pub load_bus_indices: &'a [usize],
     /// The loads of each bus in [`Self::load_bus_indices`], in the same order.
     pub load_bus_terms: &'a LoadBusTerms,
+    /// The source of each load's realized MW in the simulation output.
+    pub(crate) load_outputs: &'a LoadOutputSources,
     /// Stage-invariant stochastic-slot → dense NCS column index map, id-sorted in
     /// `StochasticContext::ncs_entity_ids` order — the order `transform_ncs_noise`
     /// emits its bound buffers. Length equals `n_stochastic_ncs`.

@@ -16,11 +16,13 @@ use novomodelo_core::BlockMode;
 use novomodelo_core::ContractType;
 use novomodelo_core::EntityId;
 use novomodelo_core::HydroPastDefluence;
+use novomodelo_stochastic::EffectiveLoadMoments;
 
 use crate::energy_conversion::{ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S, EnergyConversionSet};
 use crate::horizon_mode::HorizonMode;
 use crate::lp::builder::{
-    GenericConstraintRowEntry, PerSolveRow, StageGeometry, evaporation_slot, evaporation_slot_count,
+    GenericConstraintRowEntry, LoadTermSource, PerSolveRow, StageGeometry, evaporation_slot,
+    evaporation_slot_count,
 };
 use crate::lp::indexer::{
     AnticipatedLocal, AnticipatedPlants, BlockIdx, Boundary, BusSys, EvapLocal, FillingTargetLocal,
@@ -34,9 +36,9 @@ use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationAnticipatedLaneResult, SimulationBusResult,
     SimulationContractResult, SimulationCostResult, SimulationExchangeResult,
     SimulationGenericActivationResult, SimulationGenericViolationResult, SimulationHydroBusResult,
-    SimulationHydroResult, SimulationInflowLagResult, SimulationNonControllableResult,
-    SimulationPumpingResult, SimulationStageResult, SimulationThermalResult,
-    SimulationTransitBucketResult, SimulationTransitSeedResult,
+    SimulationHydroResult, SimulationInflowLagResult, SimulationLoadResult,
+    SimulationNonControllableResult, SimulationPumpingResult, SimulationStageResult,
+    SimulationThermalResult, SimulationTransitBucketResult, SimulationTransitSeedResult,
 };
 
 /// Reverse lookups from system hydro index to local FPHA/evaporation/filling-slack
@@ -1251,6 +1253,113 @@ fn extract_buses(
     results
 }
 
+/// Where each load's realized MW is read at a simulated stage, in `System::loads()` order.
+///
+/// [`Self::build`] gives a noise member the position of its floored value in the solve's
+/// member-major noise buffer and every other load a slot in the deterministic centers tabled
+/// per study stage, as [`LoadBusTerms`](crate::lp::builder::LoadBusTerms) does for the
+/// corrected buses.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadOutputSources {
+    entries: Vec<(i32, LoadTermSource)>,
+    fixed_centers_per_stage: Vec<Vec<f64>>,
+}
+
+impl LoadOutputSources {
+    /// No load.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) const EMPTY: LoadOutputSources = LoadOutputSources {
+        entries: Vec::new(),
+        fixed_centers_per_stage: Vec::new(),
+    };
+
+    /// `load_ids[l]` is the id of load `l` and `noise_member_loads[m]` the load of noise member
+    /// `m`. `stage_block_counts[s]` is the block count of study stage `s`; the center of each
+    /// deterministic load is tabled as [`EffectiveLoadMoments::center`] at every block of every
+    /// stage, `[slot * n_blks + block]`.
+    pub(crate) fn build(
+        load_ids: &[i32],
+        noise_member_loads: &[usize],
+        centers: &EffectiveLoadMoments,
+        stage_block_counts: &[usize],
+    ) -> LoadOutputSources {
+        let mut fixed_loads = Vec::new();
+        let entries = load_ids
+            .iter()
+            .enumerate()
+            .map(|(load, &load_id)| {
+                let source =
+                    if let Some(member) = noise_member_loads.iter().position(|&m| m == load) {
+                        LoadTermSource::Noise { member }
+                    } else {
+                        fixed_loads.push(load);
+                        LoadTermSource::Fixed {
+                            slot: fixed_loads.len() - 1,
+                        }
+                    };
+                (load_id, source)
+            })
+            .collect();
+        let fixed_centers_per_stage = stage_block_counts
+            .iter()
+            .enumerate()
+            .map(|(stage, &n_blks)| {
+                fixed_loads
+                    .iter()
+                    .flat_map(|&load| (0..n_blks).map(move |blk| centers.center(load, stage, blk)))
+                    .collect()
+            })
+            .collect();
+        LoadOutputSources {
+            entries,
+            fixed_centers_per_stage,
+        }
+    }
+}
+
+/// Extract the load results of study stage `stage_idx`, load-major then block.
+///
+/// `load_rhs` is the stage solve's floored noise value of each member, member-major with
+/// `n_blks` entries per member. A deterministic load reports its tabled center, which the LP
+/// does not floor either.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn extract_loads(
+    sources: &LoadOutputSources,
+    load_rhs: &[f64],
+    stage_idx: usize,
+    n_blks: usize,
+    stage_id: u32,
+) -> Vec<SimulationLoadResult> {
+    let mut results = Vec::with_capacity(sources.entries.len() * n_blks);
+    for &(load_id, source) in &sources.entries {
+        let values = match source {
+            LoadTermSource::Noise { member } => {
+                debug_assert!(
+                    (member + 1) * n_blks <= load_rhs.len(),
+                    "noise member {member} out of range: load_rhs len={}, n_blks={n_blks}",
+                    load_rhs.len()
+                );
+                &load_rhs[member * n_blks..(member + 1) * n_blks]
+            }
+            LoadTermSource::Fixed { slot } => {
+                &sources.fixed_centers_per_stage[stage_idx][slot * n_blks..(slot + 1) * n_blks]
+            }
+        };
+        results.extend(
+            values
+                .iter()
+                .enumerate()
+                .map(|(b, &load_mw)| SimulationLoadResult {
+                    stage_id,
+                    block_id: Some(b as u32),
+                    load_id,
+                    load_mw,
+                }),
+        );
+    }
+    results
+}
+
 /// Extract a [`SimulationStageResult`] from a raw LP solution at one stage.
 ///
 /// Reads role-(b) equipment column values from `view.primal` using the ranges
@@ -1393,6 +1502,7 @@ pub(crate) fn extract_stage_result_with_lookups(
         generic_violations,
         // Filled by `extract_sim_stage_result` from the solve's scratch, which
         // `StageExtractionSpec` does not carry.
+        loads: Vec::new(),
         generic_activation: Vec::new(),
         // Filled by the `extract_sim_stage_result` post-steps: the dates they need live
         // in `SimulationOutputSpec::extended_stage_dates`, outside `StageExtractionSpec`.
@@ -2076,6 +2186,7 @@ mod transit_seed_tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![],
             contracts: vec![],
             non_controllables: vec![],

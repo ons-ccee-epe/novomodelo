@@ -60,6 +60,7 @@ impl SolveInputs {
             cost_scale_factor: self.stage_data.stage_templates.cost_scale_factor,
             load_bus_indices: &self.stage_data.stage_templates.load_bus_indices,
             load_bus_terms: &self.stage_data.stage_templates.load_bus_terms,
+            load_outputs: &self.stage_data.load_outputs,
             ncs_stochastic_dense_col: &self.ncs.stochastic_dense_col,
             ncs_stochastic_windows: &self.ncs.stochastic_windows,
             anticipated_windows: self.stage_data.study_dims.anticipated_plants.windows(),

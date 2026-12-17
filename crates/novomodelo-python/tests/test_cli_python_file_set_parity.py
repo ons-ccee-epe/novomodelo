@@ -330,6 +330,45 @@ def test_stage_volume_case_echoes_the_declared_coefficient_on_both_paths(
         assert columns["coefficient"] == [1.0] * 3, root
 
 
+def test_load_case_writes_the_per_load_output_on_both_paths(
+    d60_cli_output: pathlib.Path, d60_python_output: pathlib.Path
+) -> None:
+    """Both write paths emit D60's per-load partition with the same rows.
+
+    Non-vacuity check for the per-load output: the partition must exist on
+    both paths, carry no `bus_id`, and hold a positive demand and energy.
+    """
+    expected_columns = [
+        "scenario_id",
+        "stage_id",
+        "node_id",
+        "block_id",
+        "load_id",
+        "load_mw",
+        "load_mwh",
+    ]
+    row_counts = []
+    for root in (d60_cli_output, d60_python_output):
+        partitions = sorted(
+            rel
+            for rel in relative_files(root)
+            if rel.startswith("simulation/loads/scenario_id=")
+        )
+        assert partitions, f"D60 output {root} has no simulation/loads partition"
+        table = pq.ParquetFile(root / partitions[0]).read()
+        assert table.schema.names == expected_columns, root
+        assert table.num_rows > 0, root
+        for column in ("load_id", "load_mw", "load_mwh"):
+            assert table.column(column).null_count == 0, (root, column)
+        columns = table.to_pydict()
+        assert any(
+            mw > 0 and mwh > 0
+            for mw, mwh in zip(columns["load_mw"], columns["load_mwh"], strict=True)
+        ), root
+        row_counts.append(table.num_rows)
+    assert row_counts[0] == row_counts[1], row_counts
+
+
 def test_boundary_case_writes_the_reconciliation_file_on_both_paths(
     boundary_cli_output: pathlib.Path, boundary_python_output: pathlib.Path
 ) -> None:

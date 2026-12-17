@@ -8,12 +8,19 @@
 use std::collections::HashMap;
 
 use super::{
-    EntityCounts, HydroReverseLookup, SimulationHydroResult, SolutionView, StageExtractionSpec,
-    accumulate_category_costs, assign_scenarios, extract_anticipated_lanes, extract_contracts,
-    extract_generic_activation, extract_generic_violations, extract_pumping_stations,
-    extract_stage_result, extract_stub_collections, extract_transit_buckets,
+    EntityCounts, HydroReverseLookup, LoadOutputSources, SimulationHydroResult, SolutionView,
+    StageExtractionSpec, accumulate_category_costs, assign_scenarios, extract_anticipated_lanes,
+    extract_contracts, extract_generic_activation, extract_generic_violations, extract_loads,
+    extract_pumping_stations, extract_stage_result, extract_stub_collections,
+    extract_transit_buckets,
 };
-use novomodelo_core::{BlockMode, ContractType, PenaltyBasis, SlackConfig};
+use novomodelo_core::scenario::{LoadSeriesRow, SamplingScheme};
+use novomodelo_core::test_support::{LoadSpec, make_load};
+use novomodelo_core::{
+    Block, BlockMode, ContractType, EntityId, LoadModel, PenaltyBasis, ResolvedLoadFactors,
+    SlackConfig, SystemBuilder,
+};
+use novomodelo_stochastic::{EffectiveLoadMoments, effective_load_moments};
 
 use crate::energy_conversion::EnergyConversionSet;
 use crate::horizon_mode::HorizonMode;
@@ -33,6 +40,7 @@ use crate::simulation::types::{
 };
 use crate::test_support;
 use crate::test_support::anticipated_plants_at;
+use crate::test_support::builders::{self, BusSpec, StageSpec};
 
 fn col_count(geometry: &StageGeometry) -> usize {
     geometry.fpha_slack.end
@@ -8351,4 +8359,96 @@ fn a_generic_row_bounded_per_solve_reports_its_slack_and_cost() {
     assert_eq!(record.slack_value, 2.0);
     assert_eq!(record.slack_cost, 4.0 * 100.0 * 730.0);
     assert_eq!(total_cost.to_bits(), record.slack_cost.to_bits());
+}
+
+// -------------------------------------------------------------------------
+// Per-load results
+// -------------------------------------------------------------------------
+
+/// Two stages of two blocks and three loads on one bus; a `Some` load carries that series
+/// value times `stage_id + 1` at every block, a `None` load a noise model.
+fn load_centers(fixed_mw: [Option<f64>; 3]) -> EffectiveLoadMoments {
+    let stages = (0..2)
+        .map(|index| {
+            builders::make_stage(
+                index,
+                StageSpec {
+                    season_id: Some(0),
+                    blocks: (0..2)
+                        .map(|b| Block {
+                            index: b,
+                            name: format!("BLK{b}"),
+                            duration_hours: 100.0,
+                        })
+                        .collect(),
+                    ..StageSpec::default()
+                },
+            )
+        })
+        .collect();
+    let loads = (1..=3)
+        .map(|id| {
+            make_load(LoadSpec {
+                id,
+                name: format!("L{id}"),
+                bus_id: 1,
+            })
+        })
+        .collect();
+    let mut series = Vec::new();
+    let mut models = Vec::new();
+    for (id, fixed) in (1..).map(EntityId).zip(fixed_mw) {
+        for stage_id in 0..2 {
+            match fixed {
+                Some(value_mw) => series.push(LoadSeriesRow {
+                    load_id: id,
+                    stage_id,
+                    value_mw: value_mw * f64::from(stage_id + 1),
+                }),
+                None => models.push(LoadModel {
+                    load_id: id,
+                    stage_id,
+                    mean_mw: 10.0,
+                    std_mw: 1.0,
+                }),
+            }
+        }
+    }
+    let system = SystemBuilder::new()
+        .buses(vec![builders::make_bus(EntityId(1), BusSpec::default())])
+        .loads(loads)
+        .stages(stages)
+        .resolved_load_factors(ResolvedLoadFactors::empty())
+        .load_series(series)
+        .load_models(models)
+        .build()
+        .expect("valid fixture system");
+    effective_load_moments(&system, SamplingScheme::InSample)
+}
+
+#[test]
+fn extract_loads_reads_members_from_the_solve_and_fixed_loads_from_the_center() {
+    let centers = load_centers([Some(-5.0), None, None]);
+    let sources = LoadOutputSources::build(&[30, 10, 20], &[2, 1], &centers, &[2, 2]);
+    let load_rhs = [4.5, 0.0, 7.25, 1e-3];
+
+    let loads = extract_loads(&sources, &load_rhs, 1, 2, 42);
+
+    let observed: Vec<(i32, Option<u32>, u32, u64)> = loads
+        .iter()
+        .map(|l| (l.load_id, l.block_id, l.stage_id, l.load_mw.to_bits()))
+        .collect();
+    let expected: Vec<(i32, Option<u32>, u32, u64)> = [
+        (30, 0, centers.center(0, 1, 0)),
+        (30, 1, centers.center(0, 1, 1)),
+        (10, 0, 7.25),
+        (10, 1, 1e-3),
+        (20, 0, 4.5),
+        (20, 1, 0.0),
+    ]
+    .into_iter()
+    .map(|(id, blk, mw)| (id, Some(blk), 42, f64::to_bits(mw)))
+    .collect();
+    assert_eq!(observed, expected);
+    assert_eq!(centers.center(0, 1, 0).to_bits(), (-10.0_f64).to_bits());
 }

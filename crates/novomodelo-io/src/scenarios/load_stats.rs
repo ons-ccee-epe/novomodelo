@@ -42,7 +42,7 @@ use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
 pub struct LoadSeasonalStatsRow {
     /// Load this row belongs to.
     pub load_id: EntityId,
-    /// Stage (0-based index within `System::stages`) this model applies to.
+    /// Declared study-stage id this row applies to (not a 0-based index).
     pub stage_id: i32,
     /// Seasonal mean load demand μ in MW. Must be finite.
     pub mean_mw: f64,

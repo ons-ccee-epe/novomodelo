@@ -3,9 +3,9 @@
 use novomodelo_io::output::simulation_writer::{
     AnticipatedLaneWriteRecord, BusWriteRecord, ContractWriteRecord, CostWriteRecord,
     ExchangeWriteRecord, GenericActivationWriteRecord, GenericViolationWriteRecord,
-    HydroBusWriteRecord, HydroWriteRecord, InflowLagWriteRecord, NonControllableWriteRecord,
-    PumpingWriteRecord, ScenarioWritePayload, StageWritePayload, ThermalWriteRecord,
-    TransitBucketWriteRecord, TransitSeedWriteRecord,
+    HydroBusWriteRecord, HydroWriteRecord, InflowLagWriteRecord, LoadWriteRecord,
+    NonControllableWriteRecord, PumpingWriteRecord, ScenarioWritePayload, StageWritePayload,
+    ThermalWriteRecord, TransitBucketWriteRecord, TransitSeedWriteRecord,
 };
 
 #[cfg(test)]
@@ -14,9 +14,9 @@ use crate::simulation::types::{
     SimulationAnticipatedLaneResult, SimulationBusResult, SimulationContractResult,
     SimulationCostResult, SimulationExchangeResult, SimulationGenericActivationResult,
     SimulationGenericViolationResult, SimulationHydroBusResult, SimulationHydroResult,
-    SimulationInflowLagResult, SimulationNonControllableResult, SimulationPumpingResult,
-    SimulationScenarioResult, SimulationStageResult, SimulationThermalResult,
-    SimulationTransitBucketResult, SimulationTransitSeedResult,
+    SimulationInflowLagResult, SimulationLoadResult, SimulationNonControllableResult,
+    SimulationPumpingResult, SimulationScenarioResult, SimulationStageResult,
+    SimulationThermalResult, SimulationTransitBucketResult, SimulationTransitSeedResult,
 };
 
 impl IntoWriteRecord for SimulationCostResult {
@@ -175,6 +175,20 @@ impl IntoWriteRecord for SimulationBusResult {
             deficit_mw: s.deficit_mw,
             excess_mw: s.excess_mw,
             spot_price: s.spot_price,
+        }
+    }
+}
+
+impl IntoWriteRecord for SimulationLoadResult {
+    type Record = LoadWriteRecord;
+    fn into_write_record(self, node_id: i32) -> LoadWriteRecord {
+        let s = self;
+        LoadWriteRecord {
+            stage_id: s.stage_id,
+            node_id,
+            block_id: s.block_id,
+            load_id: s.load_id,
+            load_mw: s.load_mw,
         }
     }
 }
@@ -351,6 +365,7 @@ impl From<SimulationStageResult> for StageWritePayload {
             thermals: with_node(src.thermals, node_id),
             exchanges: with_node(src.exchanges, node_id),
             buses: with_node(src.buses, node_id),
+            loads: with_node(src.loads, node_id),
             pumping_stations: with_node(src.pumping_stations, node_id),
             contracts: with_node(src.contracts, node_id),
             non_controllables: with_node(src.non_controllables, node_id),
@@ -586,6 +601,7 @@ mod tests {
             thermals: vec![make_thermal(stage_id, 0)],
             exchanges: vec![make_exchange(stage_id, 0)],
             buses: vec![make_bus(stage_id, 0)],
+            loads: vec![],
             pumping_stations: vec![make_pumping(stage_id, 0)],
             contracts: vec![make_contract(stage_id, 0)],
             non_controllables: vec![make_non_controllable(stage_id, 0)],
@@ -713,6 +729,38 @@ mod tests {
         assert_eq!(payload.transit_buckets[0].lag, 1);
         assert_eq!(payload.transit_buckets[0].in_transit_volume_hm3, 12.0);
         assert_eq!(payload.generic_violations[0].constraint_id, 1);
+    }
+
+    #[test]
+    fn stage_payload_carries_each_load_with_its_node() {
+        let mut stage = make_stage(2);
+        stage.node_id = NodeId(5);
+        stage.loads = vec![
+            SimulationLoadResult {
+                stage_id: 2,
+                block_id: Some(0),
+                load_id: 11,
+                load_mw: 125.3,
+            },
+            SimulationLoadResult {
+                stage_id: 2,
+                block_id: Some(1),
+                load_id: 12,
+                load_mw: -0.0,
+            },
+        ];
+        let expected = stage.loads.clone();
+
+        let payload = StageWritePayload::from(stage);
+
+        assert_eq!(payload.loads.len(), 2);
+        for (record, source) in payload.loads.iter().zip(&expected) {
+            assert_eq!(record.node_id, 5);
+            assert_eq!(record.stage_id, source.stage_id);
+            assert_eq!(record.block_id, source.block_id);
+            assert_eq!(record.load_id, source.load_id);
+            assert_eq!(record.load_mw.to_bits(), source.load_mw.to_bits());
+        }
     }
 
     #[test]

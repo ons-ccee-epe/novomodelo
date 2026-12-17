@@ -1051,8 +1051,8 @@ fn load_entity_type(py: Python<'_>, entity_dir: &Path) -> PyResult<Py<PyList>> {
 /// ## Parameters
 ///
 /// - `output_dir` — root output directory (same as passed to `novomodelo.run.run()`).
-/// - `entity_type` — optional entity type name (`"costs"`, `"buses"`, `"hydros"`,
-///   `"thermals"`, `"exchanges"`, `"pumping_stations"`, `"contracts"`,
+/// - `entity_type` — optional entity type name (`"costs"`, `"buses"`, `"loads"`,
+///   `"hydros"`, `"thermals"`, `"exchanges"`, `"pumping_stations"`, `"contracts"`,
 ///   `"non_controllables"`, `"inflow_lags"`, `"violations/generic"`, or
 ///   `"generic_activation"`). When
 ///   provided, only that entity type is loaded and a flat list of dicts is
@@ -1279,8 +1279,8 @@ fn ipc_bytes_to_py_table<'py>(
 /// ## Parameters
 ///
 /// - `output_dir` — root output directory (same as passed to `novomodelo.run.run()`).
-/// - `entity_type` — optional entity type name (`"costs"`, `"buses"`, `"hydros"`,
-///   `"thermals"`, `"exchanges"`, `"pumping_stations"`, `"contracts"`,
+/// - `entity_type` — optional entity type name (`"costs"`, `"buses"`, `"loads"`,
+///   `"hydros"`, `"thermals"`, `"exchanges"`, `"pumping_stations"`, `"contracts"`,
 ///   `"non_controllables"`, `"inflow_lags"`, `"violations/generic"`, or
 ///   `"generic_activation"`). When
 ///   provided, only that entity type is loaded and a single `pyarrow.Table` is

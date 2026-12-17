@@ -257,6 +257,25 @@ pub(crate) fn buses_schema() -> Arc<Schema> {
     Arc::clone(&BUSES_SCHEMA)
 }
 
+fn build_loads_schema() -> Schema {
+    let mut fields = simulation_row_prefix();
+    fields.extend([
+        Field::new("block_id", DataType::Int32, true),
+        Field::new("load_id", DataType::Int32, false),
+        Field::new("load_mw", DataType::Float64, false),
+        Field::new("load_mwh", DataType::Float64, false),
+    ]);
+    Schema::new(fields)
+}
+
+static LOADS_SCHEMA: LazyLock<Arc<Schema>> = LazyLock::new(|| Arc::new(build_loads_schema()));
+
+/// Schema of the per-load demand results. It carries no `bus_id`: the load's bus
+/// is read from the system's load declaration.
+pub(crate) fn loads_schema() -> Arc<Schema> {
+    Arc::clone(&LOADS_SCHEMA)
+}
+
 fn build_pumping_stations_schema() -> Schema {
     let mut fields = simulation_row_prefix();
     fields.extend([
@@ -809,10 +828,10 @@ pub(crate) fn inflow_annual_component_schema() -> Schema {
     ])
 }
 
-/// Schema of the fitted per-(bus, stage) seasonal load statistics.
+/// Schema of the fitted per-(load, stage) seasonal load statistics.
 pub(crate) fn load_seasonal_stats_schema() -> Schema {
     Schema::new(vec![
-        Field::new("bus_id", DataType::Int32, false),
+        Field::new("load_id", DataType::Int32, false),
         Field::new("stage_id", DataType::Int32, false),
         Field::new("mean_mw", DataType::Float64, false),
         Field::new("std_mw", DataType::Float64, false),
@@ -885,6 +904,11 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         name: "buses",
         csv_label: Some("buses"),
         schema_fn: build_buses_schema,
+    },
+    SchemaRegistryEntry {
+        name: "loads",
+        csv_label: Some("loads"),
+        schema_fn: build_loads_schema,
     },
     SchemaRegistryEntry {
         name: "pumping_stations",
@@ -1796,6 +1820,7 @@ mod tests {
             (thermals_schema(), "thermals"),
             (exchanges_schema(), "exchanges"),
             (buses_schema(), "buses"),
+            (loads_schema(), "loads"),
             (pumping_stations_schema(), "pumping_stations"),
             (contracts_schema(), "contracts"),
             (non_controllables_schema(), "non_controllables"),
@@ -1839,6 +1864,7 @@ mod tests {
             ("thermals", 12),
             ("exchanges", 13),
             ("buses", 12),
+            ("loads", 7),
             ("pumping_stations", 11),
             ("contracts", 10),
             ("non_controllables", 12),
@@ -1916,7 +1942,7 @@ mod tests {
     /// the same change.
     #[test]
     fn output_schema_registry_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_SCHEMA_COUNT: usize = 35;
+        const EXPECTED_SCHEMA_COUNT: usize = 36;
         assert_eq!(
             OUTPUT_SCHEMAS.len(),
             EXPECTED_SCHEMA_COUNT,

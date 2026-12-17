@@ -18,15 +18,18 @@ use novomodelo_core::AnticipatedConfig;
 use novomodelo_core::DeficitDepthOverride;
 use novomodelo_core::EntityId;
 use novomodelo_core::System;
+use novomodelo_core::test_support::{LoadSpec, make_load};
+use novomodelo_core::{Load, SystemBuilder};
 use novomodelo_io::constraints::scenario::DataAtom;
 use novomodelo_io::constraints::{
     BusDeficitOverrideRow, GenericConstraintBoundsRow, ThermalBoundsRow,
     parse_generic_constraint_bounds,
 };
 use novomodelo_io::output::simulation_writer::{
-    HydroBusWriteRecord, HydroWriteRecord, ScenarioWritePayload, SimulationParquetWriter,
-    StageWritePayload, write_paths,
+    HydroBusWriteRecord, HydroWriteRecord, LoadWriteRecord, ScenarioWritePayload,
+    SimulationParquetWriter, StageWritePayload, write_paths,
 };
+use novomodelo_io::test_support::{make_bus_with_deficit, make_stage};
 use novomodelo_io::{LoadedCase, load_case, validate_case, validate_case_with_artifacts};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use tempfile::TempDir;
@@ -1185,6 +1188,7 @@ fn empty_stage_write_payload(
         thermals: vec![],
         exchanges: vec![],
         buses: vec![],
+        loads: vec![],
         pumping_stations: vec![],
         contracts: vec![],
         non_controllables: vec![],
@@ -1467,6 +1471,60 @@ fn test_paths_join_to_entity_file_on_scenario_and_stage() {
         paths.num_rows(),
         "every paths.parquet row must match an entity row"
     );
+}
+
+fn system_with_loads(loads: Vec<Load>) -> System {
+    SystemBuilder::new()
+        .buses(vec![make_bus_with_deficit(1, 1000.0)])
+        .loads(loads)
+        .stages(vec![make_stage(0)])
+        .build()
+        .unwrap_or_else(|e| panic!("test system must be valid: {e:?}"))
+}
+
+fn write_one_load_scenario(system: &System) -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    let mut writer = SimulationParquetWriter::new(tmp.path(), system)
+        .unwrap_or_else(|e| panic!("SimulationParquetWriter::new must succeed: {e}"));
+    let mut stage = empty_stage_write_payload(0, vec![], vec![]);
+    stage.loads = system
+        .loads()
+        .iter()
+        .map(|load| LoadWriteRecord {
+            stage_id: 0,
+            node_id: 0,
+            block_id: Some(0),
+            load_id: load.id.0,
+            load_mw: 125.0,
+        })
+        .collect();
+    writer
+        .write_scenario(ScenarioWritePayload {
+            scenario_id: 0,
+            stages: vec![stage],
+            transit_seed: vec![],
+        })
+        .unwrap_or_else(|e| panic!("write_scenario must succeed: {e}"));
+    tmp
+}
+
+#[test]
+fn a_case_with_loads_writes_the_loads_family_and_a_case_without_does_not() {
+    let partition = "simulation/loads/scenario_id=0000";
+
+    let with_loads = system_with_loads(vec![make_load(LoadSpec {
+        id: 7,
+        name: "L7".into(),
+        bus_id: 1,
+    })]);
+    let tmp = write_one_load_scenario(&with_loads);
+    assert!(tmp.path().join(partition).is_dir());
+    let batch = read_single_batch(&tmp.path().join(partition).join("data.parquet"));
+    assert_eq!(i32_column(&batch, "load_id").value(0), 7);
+
+    let without_loads = system_with_loads(vec![]);
+    let tmp = write_one_load_scenario(&without_loads);
+    assert!(!tmp.path().join("simulation/loads").exists());
 }
 
 /// Single-bus control (recruiting `d02-single-hydro` rather than

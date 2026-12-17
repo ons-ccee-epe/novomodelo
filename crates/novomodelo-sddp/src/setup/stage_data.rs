@@ -8,6 +8,7 @@ use crate::{
     policy::resolved_generic_coefficients::ResolvedGenericCoefficients,
     scaling_report::ScalingReport,
     simulation::EntityCounts,
+    simulation::extraction::LoadOutputSources,
     time_value::TimeValue,
 };
 
@@ -75,4 +76,7 @@ pub struct StageData {
     /// Every generic-constraint term value, bound and condition per study stage and block, read
     /// by the template build, the per-solve patch and the generic-constraint echo.
     pub(crate) resolved_generic_coefficients: ResolvedGenericCoefficients,
+
+    /// Where each load's realized MW is read at a simulated solve, in `System::loads()` order.
+    pub(crate) load_outputs: LoadOutputSources,
 }

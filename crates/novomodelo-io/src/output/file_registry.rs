@@ -99,6 +99,15 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         schema: "buses",
     },
     FileRegistryEntry {
+        path: "simulation/loads",
+        layout: FileLayout::Hive {
+            partition_by: "scenario_id",
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Simulation,
+        schema: "loads",
+    },
+    FileRegistryEntry {
         path: "simulation/pumping_stations",
         layout: FileLayout::Hive {
             partition_by: "scenario_id",
@@ -398,7 +407,7 @@ mod tests {
 
     #[test]
     fn every_output_file_names_a_registry_schema_and_every_schema_backs_a_file() {
-        const EXPECTED_FILE_COUNT: usize = 37;
+        const EXPECTED_FILE_COUNT: usize = 38;
         let mut problems: Vec<String> = Vec::new();
         if OUTPUT_FILES.len() != EXPECTED_FILE_COUNT {
             problems.push(format!(

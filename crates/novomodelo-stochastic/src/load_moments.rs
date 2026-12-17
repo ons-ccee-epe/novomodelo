@@ -1,21 +1,81 @@
-//! The effective load center per `(load, study stage, block)`.
+//! The effective load moments per `(load, study stage)` and the load center per
+//! `(load, study stage, block)`.
 //!
-//! [`EffectiveLoadMoments`] is the single owner of the MW center every load is
-//! dispatched around: the deterministic series value times the block profile,
-//! the model mean times the profile (before any floor), or, under the
-//! [`SamplingScheme::External`] load scheme, the mean derived from the external
-//! scenarios times the profile. Consumers read the center from this table rather
-//! than recomputing it from the series, the models or the external rows.
+//! [`EffectiveLoadStageMoments`] is the single owner of the mean and standard
+//! deviation every load takes at a study stage: the deterministic series value,
+//! the model row, or, under the [`SamplingScheme::External`] load scheme, the
+//! moments derived from the external scenarios. [`EffectiveLoadMoments`] is the
+//! MW center every load is dispatched around: that mean times the block profile,
+//! before any floor. Consumers read these tables rather than recomputing from
+//! the series, the models or the external rows.
 
 use std::collections::HashMap;
 
 use novomodelo_core::{
     EntityId, System,
-    scenario::{ExternalLoadRow, LoadSeriesRow, SamplingScheme},
+    scenario::{ExternalLoadRow, LoadModel, LoadSeriesRow, SamplingScheme},
     temporal::Stage,
 };
 
 use crate::context::{external_derived_load_models, stage_id_to_index};
+
+/// The mean and standard deviation of one load at one study stage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoadStageMoments {
+    /// Mean in MW, before the block profile and any floor.
+    pub mean_mw: f64,
+    /// Standard deviation in MW; `0.0` for a deterministic series value.
+    pub std_mw: f64,
+}
+
+impl LoadStageMoments {
+    fn of_model(model: &LoadModel) -> Self {
+        Self {
+            mean_mw: model.mean_mw,
+            std_mw: model.std_mw,
+        }
+    }
+}
+
+/// The effective [`LoadStageMoments`] of every `(load, study stage)`, load-major
+/// then study stage; `None` where the load has no source at that stage.
+#[derive(Debug, Clone)]
+pub struct EffectiveLoadStageMoments {
+    moments: Vec<Option<LoadStageMoments>>,
+    stage_ids: Vec<i32>,
+}
+
+impl EffectiveLoadStageMoments {
+    /// The moments of load `load_idx` (its position in `System::loads()`) at
+    /// study stage `stage_idx` (its position among the stages with `id >= 0`).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the flat index is out of range.
+    #[inline]
+    #[must_use]
+    pub fn moments(&self, load_idx: usize, stage_idx: usize) -> Option<LoadStageMoments> {
+        self.moments[load_idx * self.stage_ids.len() + stage_idx]
+    }
+
+    /// The declared id of study stage `stage_idx`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `stage_idx` is out of range.
+    #[inline]
+    #[must_use]
+    pub fn stage_id(&self, stage_idx: usize) -> i32 {
+        self.stage_ids[stage_idx]
+    }
+
+    /// The number of study stages (those with `id >= 0`).
+    #[inline]
+    #[must_use]
+    pub fn n_stages(&self) -> usize {
+        self.stage_ids.len()
+    }
+}
 
 /// The effective load center (MW) of every `(load, study stage, block)`,
 /// load-major, then study stage, then block — the layout of
@@ -58,48 +118,32 @@ impl EffectiveLoadMoments {
     }
 }
 
-/// Resolve the effective load center of every `(load, study stage, block)`.
+/// Resolve the effective mean and standard deviation of every
+/// `(load, study stage)`.
 ///
-/// The center of load `l` at study stage `s` and block `b` is, in order:
-/// 1. the series row of `(l, s)`: `value_mw * factor(l, s, b)`;
+/// The moments of load `l` at study stage `s` are, in order:
+/// 1. the series row of `(l, s)`: `(value_mw, 0.0)`;
 /// 2. under [`SamplingScheme::External`], for a load-noise member `l`: the
-///    external-derived mean times `factor(l, s, b)` — the same mean that feeds
-///    the load [`crate::PrecomputedNormal`];
-/// 3. the model row of `(l, s)`: `mean_mw * factor(l, s, b)`, before any floor;
-/// 4. otherwise `0.0`.
+///    moments derived from the external scenarios — the same `(μ, σ)` that
+///    feeds the load [`crate::PrecomputedNormal`];
+/// 3. the model row of `(l, s)`: `(mean_mw, std_mw)`;
+/// 4. otherwise none.
 ///
-/// Each center is a single `f64` product. `scheme` is the load scheme of the
-/// **training** run: a training run with a generated scheme simulated under
-/// `external` still centers on the training model.
+/// `scheme` is the load scheme of the **training** run: a training run with a
+/// generated scheme simulated under `external` still takes the training model.
 #[must_use]
-pub fn effective_load_moments(system: &System, scheme: SamplingScheme) -> EffectiveLoadMoments {
-    let study_stages: Vec<Stage> = system
-        .stages()
-        .iter()
-        .filter(|s| s.id >= 0)
-        .cloned()
-        .collect();
+pub fn effective_load_stage_moments(
+    system: &System,
+    scheme: SamplingScheme,
+) -> EffectiveLoadStageMoments {
+    let study_stages = study_stages_of(system);
     let n_stages = study_stages.len();
-    let max_blocks = study_stages
-        .iter()
-        .map(|s| s.blocks.len())
-        .max()
-        .unwrap_or(0);
 
     let loads = system.loads();
-    let factors = system.resolved_load_factors();
     let series = system.load_series();
-    let model_means: HashMap<(EntityId, i32), f64> = system
-        .load_models()
-        .iter()
-        .map(|m| ((m.load_id, m.stage_id), m.mean_mw))
-        .collect();
+    let models = system.load_models();
 
-    let external_members = if scheme == SamplingScheme::External {
-        system.load_noise_member_ids(SamplingScheme::External)
-    } else {
-        Vec::new()
-    };
+    let external_members = external_member_ids(system, scheme);
     let external_models = if external_members.is_empty() {
         Vec::new()
     } else {
@@ -118,31 +162,74 @@ pub fn effective_load_moments(system: &System, scheme: SamplingScheme) -> Effect
         .map(|(i, &id)| (id, i))
         .collect();
 
+    let mut moments = vec![None; loads.len() * n_stages];
+    for (load_idx, load) in loads.iter().enumerate() {
+        let member = member_pos.get(&load.id).copied();
+        for (stage_idx, stage) in study_stages.iter().enumerate() {
+            moments[load_idx * n_stages + stage_idx] = series_value(series, load.id, stage.id)
+                .map(|value_mw| LoadStageMoments {
+                    mean_mw: value_mw,
+                    std_mw: 0.0,
+                })
+                .or_else(|| {
+                    member.map(|m| {
+                        LoadStageMoments::of_model(&external_models[stage_idx * n_members + m])
+                    })
+                })
+                .or_else(|| model_row(models, load.id, stage.id).map(LoadStageMoments::of_model));
+        }
+    }
+
+    EffectiveLoadStageMoments {
+        moments,
+        stage_ids: study_stages.iter().map(|s| s.id).collect(),
+    }
+}
+
+/// Resolve the effective load center of every `(load, study stage, block)`:
+/// the mean of [`effective_load_stage_moments`] times `factor(l, s, b)`, or
+/// `0.0` where the load has no moments, before any floor.
+///
+/// Each center is a single `f64` product. `scheme` is the load scheme of the
+/// **training** run, as in [`effective_load_stage_moments`].
+#[must_use]
+pub fn effective_load_moments(system: &System, scheme: SamplingScheme) -> EffectiveLoadMoments {
+    let stage_moments = effective_load_stage_moments(system, scheme);
+    let study_stages = study_stages_of(system);
+    let n_stages = study_stages.len();
+    let max_blocks = study_stages
+        .iter()
+        .map(|s| s.blocks.len())
+        .max()
+        .unwrap_or(0);
+
+    let loads = system.loads();
+    let factors = system.resolved_load_factors();
+    let series = system.load_series();
+    let external_members = external_member_ids(system, scheme);
+
     let mut centers = vec![0.0; loads.len() * n_stages * max_blocks];
     let mut has_source = vec![false; loads.len()];
     for (load_idx, load) in loads.iter().enumerate() {
-        let member = member_pos.get(&load.id).copied();
-        has_source[load_idx] = member.is_some()
+        has_source[load_idx] = external_members.binary_search(&load.id).is_ok()
             || cites_load(series, load.id, |row| row.load_id)
             || cites_load(system.load_models(), load.id, |m| m.load_id);
         for (stage_idx, stage) in study_stages.iter().enumerate() {
-            let value = series_value(series, load.id, stage.id)
-                .or_else(|| member.map(|m| external_models[stage_idx * n_members + m].mean_mw))
-                .or_else(|| model_means.get(&(load.id, stage.id)).copied());
-            let Some(value) = value else {
+            let Some(moments) = stage_moments.moments(load_idx, stage_idx) else {
                 continue;
             };
             let base = (load_idx * n_stages + stage_idx) * max_blocks;
             for block_idx in 0..stage.blocks.len() {
-                centers[base + block_idx] = value * factors.factor(load_idx, stage_idx, block_idx);
+                centers[base + block_idx] =
+                    moments.mean_mw * factors.factor(load_idx, stage_idx, block_idx);
             }
         }
     }
 
     debug_assert!(
-        first_series_model_overlap(series, &model_means).is_none(),
+        first_series_model_overlap(series, system.load_models()).is_none(),
         "a load is declared in both the load series and model for one stage (load_id, stage_id): {:?}",
-        first_series_model_overlap(series, &model_means)
+        first_series_model_overlap(series, system.load_models())
     );
     debug_assert!(
         first_series_noise_member(series, &system.load_noise_member_ids(scheme)).is_none(),
@@ -155,6 +242,24 @@ pub fn effective_load_moments(system: &System, scheme: SamplingScheme) -> Effect
         has_source,
         n_stages,
         max_blocks,
+    }
+}
+
+fn study_stages_of(system: &System) -> Vec<Stage> {
+    system
+        .stages()
+        .iter()
+        .filter(|s| s.id >= 0)
+        .cloned()
+        .collect()
+}
+
+/// The load-noise members sampled externally under `scheme`, sorted by load id.
+fn external_member_ids(system: &System, scheme: SamplingScheme) -> Vec<EntityId> {
+    if scheme == SamplingScheme::External {
+        system.load_noise_member_ids(SamplingScheme::External)
+    } else {
+        Vec::new()
     }
 }
 
@@ -172,13 +277,21 @@ fn series_value(series: &[LoadSeriesRow], load_id: EntityId, stage_id: i32) -> O
         .map(|i| series[i].value_mw)
 }
 
+/// The model row of `(load_id, stage_id)`, if any.
+fn model_row(models: &[LoadModel], load_id: EntityId, stage_id: i32) -> Option<&LoadModel> {
+    models
+        .binary_search_by_key(&(load_id, stage_id), |m| (m.load_id, m.stage_id))
+        .ok()
+        .map(|i| &models[i])
+}
+
 fn first_series_model_overlap(
     series: &[LoadSeriesRow],
-    model_means: &HashMap<(EntityId, i32), f64>,
+    models: &[LoadModel],
 ) -> Option<(i32, i32)> {
     series
         .iter()
-        .find(|row| model_means.contains_key(&(row.load_id, row.stage_id)))
+        .find(|row| model_row(models, row.load_id, row.stage_id).is_some())
         .map(|row| (row.load_id.0, row.stage_id))
 }
 
@@ -198,7 +311,9 @@ mod tests {
         test_support::{LoadSpec, StageSpec, make_load, make_stage},
     };
 
-    use super::effective_load_moments;
+    use super::{
+        LoadStageMoments, effective_load_moments, effective_load_stage_moments, study_stages_of,
+    };
     use crate::context::{external_derived_load_models, stage_id_to_index};
     use crate::test_support::deficit_bus;
 
@@ -318,14 +433,9 @@ mod tests {
         )
     }
 
-    /// The external-derived mean of `(load_id, stage_id)` under `External`.
-    fn external_mean(system: &System, load_id: i32, stage_id: i32) -> f64 {
-        let study_stages: Vec<Stage> = system
-            .stages()
-            .iter()
-            .filter(|s| s.id >= 0)
-            .cloned()
-            .collect();
+    /// The external-derived model of `(load_id, stage_id)` under `External`.
+    fn external_model(system: &System, load_id: i32, stage_id: i32) -> LoadModel {
+        let study_stages = study_stages_of(system);
         external_derived_load_models(
             system.external_load_scenarios(),
             &system.load_noise_member_ids(SamplingScheme::External),
@@ -333,10 +443,22 @@ mod tests {
             &stage_id_to_index(&study_stages),
             |row: &ExternalLoadRow| (row.load_id, row.stage_id, row.scenario_id, row.value_mw),
         )
-        .iter()
+        .into_iter()
         .find(|m| m.load_id == EntityId(load_id) && m.stage_id == stage_id)
         .expect("a derived model for the member")
-        .mean_mw
+    }
+
+    /// The external-derived mean of `(load_id, stage_id)` under `External`.
+    fn external_mean(system: &System, load_id: i32, stage_id: i32) -> f64 {
+        external_model(system, load_id, stage_id).mean_mw
+    }
+
+    fn moments_of(model: &LoadModel) -> LoadStageMoments {
+        moments(model.mean_mw, model.std_mw)
+    }
+
+    fn moments(mean_mw: f64, std_mw: f64) -> LoadStageMoments {
+        LoadStageMoments { mean_mw, std_mw }
     }
 
     #[test]
@@ -407,6 +529,71 @@ mod tests {
                 }
             }
             assert!(!table.has_source(D));
+        }
+    }
+
+    #[test]
+    fn stage_moments_follow_the_source_precedence() {
+        let system = fixture();
+        let insample = effective_load_stage_moments(&system, SamplingScheme::InSample);
+        assert_eq!(insample.n_stages(), 2);
+        assert_eq!(insample.stage_id(0), 0);
+        assert_eq!(insample.stage_id(1), 1);
+        assert_eq!(insample.moments(A, 0), Some(moments(100.0, 0.0)));
+        assert_eq!(insample.moments(A, 1), Some(moments(120.0, 0.0)));
+        assert_eq!(insample.moments(B, 0), Some(moments(50.0, 5.0)));
+        assert_eq!(insample.moments(B, 1), Some(moments(-30.0, 5.0)));
+        assert_eq!(insample.moments(C, 0), None);
+        assert_eq!(insample.moments(D, 0), None);
+
+        let external = effective_load_stage_moments(&system, SamplingScheme::External);
+        assert_eq!(external.moments(A, 0), Some(moments(100.0, 0.0)));
+        assert_eq!(external.moments(D, 0), None);
+        assert_eq!(external.moments(C, 0), Some(moments(15.0, 5.0)));
+        for (stage_id, stage_idx) in [(0, 0), (1, 1)] {
+            for (load_idx, load_id) in [(C, 3), (L, 5)] {
+                assert_eq!(
+                    external.moments(load_idx, stage_idx),
+                    Some(moments_of(&external_model(&system, load_id, stage_id)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn insample_stage_moments_keep_the_model_of_an_external_load() {
+        let system = fixture();
+        let insample = effective_load_stage_moments(&system, SamplingScheme::InSample);
+        assert_eq!(insample.moments(L, 0), Some(moments(40.0, 0.0)));
+        let external = effective_load_stage_moments(&system, SamplingScheme::External);
+        assert_eq!(
+            external.moments(L, 0),
+            Some(moments_of(&external_model(&system, 5, 0)))
+        );
+        assert_ne!(insample.moments(L, 0), external.moments(L, 0));
+    }
+
+    #[test]
+    fn centers_are_the_stage_mean_times_the_factor() {
+        let system = fixture();
+        let factors = system.resolved_load_factors();
+        for scheme in [SamplingScheme::InSample, SamplingScheme::External] {
+            let stage_moments = effective_load_stage_moments(&system, scheme);
+            let centers = effective_load_moments(&system, scheme);
+            for load_idx in 0..system.loads().len() {
+                for stage_idx in 0..stage_moments.n_stages() {
+                    for block_idx in 0..2 {
+                        let expected =
+                            stage_moments.moments(load_idx, stage_idx).map_or(0.0, |m| {
+                                m.mean_mw * factors.factor(load_idx, stage_idx, block_idx)
+                            });
+                        assert_eq!(
+                            centers.center(load_idx, stage_idx, block_idx).to_bits(),
+                            expected.to_bits()
+                        );
+                    }
+                }
+            }
         }
     }
 

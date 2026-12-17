@@ -46,7 +46,10 @@ pub use context::{
 pub use correlation::{DecomposedCorrelation, EntityClass, GroupFactor, SpectralFactor};
 pub use error::StochasticError;
 pub use fnv1a::{FNV1A_OFFSET, fnv1a_fold};
-pub use load_moments::{EffectiveLoadMoments, effective_load_moments};
+pub use load_moments::{
+    EffectiveLoadMoments, EffectiveLoadStageMoments, LoadStageMoments, effective_load_moments,
+    effective_load_stage_moments,
+};
 pub use noise::quantile::norm_quantile;
 pub use noise::rng::rng_from_seed;
 pub use noise::seed::{derive_forward_seed, derive_opening_seed, derive_stage_seed};

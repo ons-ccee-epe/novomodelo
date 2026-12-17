@@ -36,6 +36,20 @@ def test_bus_properties() -> None:
     assert isinstance(bus.excess_cost, float)
 
 
+def test_load_properties() -> None:
+    """Load the 1dtoy case and verify Load properties."""
+    import novomodelo.io
+
+    system = novomodelo.io.load_case("examples/1dtoy")
+    assert len(system.loads) == 1
+    load = system.loads[0]
+    assert load.id == 0
+    assert load.name == "SIN"
+    assert load.bus_id == 0
+    assert repr(load).startswith("Load(")
+    assert not hasattr(system, "n_loads")
+
+
 def test_hydro_properties() -> None:
     """Load the 1dtoy case and verify Hydro properties."""
     import novomodelo.io
@@ -161,6 +175,7 @@ def test_model_classes_importable() -> None:
     for name in (
         "System",
         "Bus",
+        "Load",
         "Line",
         "Thermal",
         "Hydro",

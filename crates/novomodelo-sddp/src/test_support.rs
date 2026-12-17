@@ -95,6 +95,7 @@ use crate::setup::node_graph::{
 use crate::setup::unresolved_boundary_requirements;
 #[cfg(test)]
 use crate::setup::{ResolvedStateLayout, resolve_state_layout};
+use crate::simulation::extraction::LoadOutputSources;
 use crate::solve::StageOpeningSolver;
 use crate::solve::solver_phase::SolverProfiles;
 use crate::solve::stage_solve::assemble_outgoing_state;
@@ -949,6 +950,7 @@ pub struct StageContextFixture<'a> {
     cost_scale_factor: f64,
     load_bus_indices: &'a [usize],
     load_bus_terms: LoadBusTerms,
+    load_outputs: LoadOutputSources,
     ncs_stochastic_dense_col: &'a [usize],
     ncs_stochastic_windows: &'a [(Option<i32>, Option<i32>)],
     ncs_max_gen: &'a [f64],
@@ -990,6 +992,7 @@ impl<'a> StageContextFixture<'a> {
             cost_scale_factor: 1_000_000.0,
             load_bus_indices: &[],
             load_bus_terms: LoadBusTerms::EMPTY,
+            load_outputs: LoadOutputSources::EMPTY,
             ncs_stochastic_dense_col: &[],
             ncs_stochastic_windows: &[],
             ncs_max_gen: &[],
@@ -1167,6 +1170,7 @@ impl<'a> StageContextFixture<'a> {
             cost_scale_factor: self.cost_scale_factor,
             load_bus_indices: self.load_bus_indices,
             load_bus_terms: &self.load_bus_terms,
+            load_outputs: &self.load_outputs,
             ncs_stochastic_dense_col: self.ncs_stochastic_dense_col,
             ncs_stochastic_windows: self.ncs_stochastic_windows,
             anticipated_windows: self.anticipated_windows,

@@ -53,13 +53,13 @@
 //! | `annual_mean_m3s`    | DOUBLE | Mean of rolling 12-month average (m³/s)        |
 //! | `annual_std_m3s`     | DOUBLE | Std of rolling 12-month average (m³/s)         |
 //!
-//! [`write_load_seasonal_stats`] exports per-bus-per-stage load statistics to
+//! [`write_load_seasonal_stats`] exports per-load-per-stage load statistics to
 //! `output/stochastic/load_seasonal_stats.parquet` using the 4-column schema
 //! matching the corresponding input file:
 //!
 //! | Column     | Type   | Description                              |
 //! |------------|--------|------------------------------------------|
-//! | `bus_id`   | INT32  | Bus ID                                   |
+//! | `load_id`  | INT32  | Load ID                                  |
 //! | `stage_id` | INT32  | Stage ID                                 |
 //! | `mean_mw`  | DOUBLE | Seasonal mean load demand (MW)           |
 //! | `std_mw`   | DOUBLE | Seasonal standard deviation (MW)         |
@@ -568,7 +568,6 @@ fn build_inflow_annual_component_batch(
     .map_err(|e| OutputError::serialization("inflow_annual_component", e.to_string()))
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 fn build_load_seasonal_stats_batch(
     rows: &[LoadSeasonalStatsRow],
 ) -> Result<RecordBatch, OutputError> {
@@ -1551,9 +1550,6 @@ mod tests {
     // write_then_read_load_stats_round_trips
     // -------------------------------------------------------------------------
 
-    /// Reads the output back as plain Parquet: the fitted statistics are still
-    /// keyed by bus while the input file is keyed by load, so the input parser
-    /// reads this file again only once the output is written in the input schema.
     #[test]
     fn write_then_read_load_stats_round_trips() {
         use arrow::array::{Float64Array, Int32Array};
@@ -1584,7 +1580,7 @@ mod tests {
                 .expect("column must be Float64")
                 .clone()
         };
-        let ids = int32("bus_id");
+        let ids = int32("load_id");
         let stages = int32("stage_id");
         let means = float64("mean_mw");
         let stds = float64("std_mw");
@@ -1600,6 +1596,50 @@ mod tests {
             assert_eq!(
                 stds.value(i).to_bits(),
                 original.std_mw.to_bits(),
+                "std_mw must be bit-for-bit identical"
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // exported_load_stats_parse_back_as_the_written_rows
+    // -------------------------------------------------------------------------
+
+    /// The exported file is an input file: declared stage ids that are neither
+    /// contiguous nor equal to their positions survive the round trip.
+    #[test]
+    fn exported_load_stats_parse_back_as_the_written_rows() {
+        let row = |load_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64| LoadSeasonalStatsRow {
+            load_id: EntityId::from(load_id),
+            stage_id,
+            mean_mw,
+            std_mw,
+        };
+        let rows = vec![
+            row(2, 3, 410.5, 41.25),
+            row(2, 7, 430.75, 0.0),
+            row(9, 3, 120.125, 12.5),
+            row(9, 7, 135.0, 13.375),
+        ];
+        let tmp = tempfile::tempdir().expect("tempdir must succeed");
+        let path = tmp.path().join("load_seasonal_stats.parquet");
+
+        write_load_seasonal_stats(&path, &rows).expect("write must succeed");
+        let parsed = crate::scenarios::parse_load_seasonal_stats(&path)
+            .expect("the exported file must parse as an input file");
+
+        assert_eq!(parsed.len(), rows.len(), "row count must match");
+        for (read, written) in parsed.iter().zip(&rows) {
+            assert_eq!(read.load_id, written.load_id, "load_id must match");
+            assert_eq!(read.stage_id, written.stage_id, "stage_id must match");
+            assert_eq!(
+                read.mean_mw.to_bits(),
+                written.mean_mw.to_bits(),
+                "mean_mw must be bit-for-bit identical"
+            );
+            assert_eq!(
+                read.std_mw.to_bits(),
+                written.std_mw.to_bits(),
                 "std_mw must be bit-for-bit identical"
             );
         }
@@ -1639,7 +1679,7 @@ mod tests {
             .iter()
             .map(|f| (f.name().as_str(), f.data_type()))
             .collect();
-        assert_eq!(fields[0], ("bus_id", &DataType::Int32));
+        assert_eq!(fields[0], ("load_id", &DataType::Int32));
         assert_eq!(fields[1], ("stage_id", &DataType::Int32));
         assert_eq!(fields[2], ("mean_mw", &DataType::Float64));
         assert_eq!(fields[3], ("std_mw", &DataType::Float64));

@@ -27,7 +27,13 @@ _EXPECTED_EXIT_CODE: dict[str, int] = {
     "undeclared_rename": 1,
     "declared_addition": 0,
     "undeclared_addition": 1,
+    "declared_change": 0,
+    "undeclared_change": 1,
 }
+
+_VARIABLES_CSV = "training/dictionaries/variables.csv"
+_CHANGE_VARIABLES_CSV = f"change outputs {_VARIABLES_CSV}"
+_CHANGES = [f"outputs: examples/1dtoy/{_VARIABLES_CSV} bytes differ"]
 
 _ADDITIONS = [
     "facts: examples/1dtoy lp.loads only in head",
@@ -150,6 +156,29 @@ def test_remap_syntax_error_exits_2_naming_the_file_and_line(
         assert f"{remap}:{2 + len(entries)}:" in err, (name, err)
 
 
+def test_change_syntax_errors_exit_2_naming_the_file_and_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    invalid: dict[str, list[str]] = {
+        "change with the parity layer": ["change parity S01"],
+        "change with the facts layer": ["change facts lp.loads"],
+        "change with a wildcard": ["change outputs */variables.csv"],
+        "change with an absolute path": ["change outputs /abs/variables.csv"],
+        "change leaving the outputs": ["change outputs ../variables.csv"],
+        "change without a path": ["change outputs"],
+        "repeated change": [_CHANGE_VARIABLES_CSV, _CHANGE_VARIABLES_CSV],
+    }
+    for index, (name, entries) in enumerate(invalid.items()):
+        remap = _write_lines(
+            tmp_path / f"remap-{index}.txt", ["# header", "", *entries]
+        )
+        with pytest.raises(SystemExit) as exit_info:
+            differential_compare.main(["--remap", str(remap), "--list-overlays"])
+        err = capsys.readouterr().err
+        assert exit_info.value.code == 2, name
+        assert f"{remap}:{2 + len(entries)}:" in err, (name, err)
+
+
 def test_unused_remap_entry_is_reported_without_changing_the_exit_code(
     tmp_path: Path,
 ) -> None:
@@ -238,6 +267,71 @@ def test_unused_add_is_reported_and_masks_no_value_change(
     assert "## Declared additions" not in report, report
     for entry in entries:
         assert f"remap: unused {entry}" in lines, report
+
+
+def test_declared_change_is_reported_and_is_not_a_finding(tmp_path: Path) -> None:
+    code, report = _compare_fixture(tmp_path, "declared_change")
+    lines = report.splitlines()
+    assert code == 0, report
+    assert _fenced(report, "## Declared changes") == _CHANGES, report
+    assert _fenced(report, "## Findings") == ["(none)"], report
+    assert f"remap: {_CHANGE_VARIABLES_CSV}" in lines, report
+    assert "## Declared additions" not in report, report
+    assert "The trees differ only by declared changes. Exit code 0." in lines
+
+
+def test_undeclared_change_is_a_finding(tmp_path: Path) -> None:
+    code, report = _compare_fixture(tmp_path, "undeclared_change")
+    assert code == 1, report
+    assert "## Declared changes" not in report, report
+    assert _finding_keys(report) == _CHANGES, report
+
+
+def test_declared_additions_and_changes_share_a_verdict(tmp_path: Path) -> None:
+    base, head, remap = differential_compare.build_fixture_pair(
+        tmp_path / "trees", "declared_addition"
+    )
+    (head / "outputs" / "examples/1dtoy" / _VARIABLES_CSV).write_text(
+        "changed\n", encoding="utf-8"
+    )
+    remap.write_text(
+        remap.read_text(encoding="utf-8") + _CHANGE_VARIABLES_CSV + "\n",
+        encoding="utf-8",
+    )
+    code, report = _compare(tmp_path, base, head, remap)
+    assert code == 0, report
+    assert _fenced(report, "## Declared additions") == _ADDITIONS, report
+    assert _fenced(report, "## Declared changes") == _CHANGES, report
+    assert "The trees differ only by declared additions and changes. Exit code 0." in (
+        report.splitlines()
+    )
+
+
+def test_change_covers_only_its_path(tmp_path: Path) -> None:
+    base, head, remap = differential_compare.build_fixture_pair(
+        tmp_path / "trees", "unmasked_value"
+    )
+    _write_lines(remap, [_CHANGE_VARIABLES_CSV])
+    code, report = _compare(tmp_path, base, head, remap)
+    assert code == 1, report
+    assert "## Declared changes" not in report, report
+    assert [key for key in _finding_keys(report) if "training/metadata.json" in key], (
+        report
+    )
+    assert f"remap: unused {_CHANGE_VARIABLES_CSV}" in report.splitlines(), report
+
+
+def test_change_does_not_cover_a_file_only_in_the_head(tmp_path: Path) -> None:
+    base, head, remap = differential_compare.build_fixture_pair(
+        tmp_path / "trees", "undeclared_addition"
+    )
+    change = "change outputs simulation/loads/summary.json"
+    _write_lines(remap, [change])
+    code, report = _compare(tmp_path, base, head, remap)
+    assert code == 1, report
+    assert "## Declared changes" not in report, report
+    assert _ADDITIONS[3] in _fenced(report, "## Findings"), report
+    assert f"remap: unused {change}" in report.splitlines(), report
 
 
 def test_remap_conflict_or_missing_file_exits_2_before_comparing(

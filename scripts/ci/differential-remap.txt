@@ -8,6 +8,7 @@
 #     rename-group <group in base> <group in head>
 #     overlay <path relative to the repository root>
 #     add <facts|parity|outputs> <pattern>
+#     change outputs <path relative to a deck's outputs directory>
 #
 # rename-group renames a template fact group in the base facts of every deck
 # before the facts are compared, for a change that renames the group on
@@ -29,10 +30,21 @@
 # the outputs directory for outputs. The rest of the line after the layer is the
 # pattern. A covered item is listed under Declared additions in the report and
 # is not a finding. An item only in the base, or in both with different values,
-# is a finding whatever the entries say, and so is a whole deck present in one
-# side only. An add that covers nothing is reported as unused and fails nothing.
-# An add is declared once.
+# is a finding whatever the add entries say, and so is a whole deck present in
+# one side only. An add that covers nothing is reported as unused and fails
+# nothing. An add is declared once.
+#
+# change declares an expected change in an output file that exists in both
+# sides, for a change that alters that file on purpose. It covers the file of
+# that exact path in every deck: the path has no `*`, `?` or `[`, is not
+# absolute and has no `..` component. The findings of a covered file are listed
+# under Declared changes in the report and are not findings. A file in one side
+# only is never covered, and facts and parity cannot be declared as changed:
+# parity is the bit-for-bit guarantee of the engine. A change that covers no
+# finding is reported as unused and fails nothing. A change is declared once.
 
 rename-group stochastic.load_buses stochastic.load_patched_buses
 add facts stochastic.load_bus_terms
 add facts stochastic.load_bus_fixed_centers
+add outputs */simulation/loads/*
+change outputs training/dictionaries/variables.csv

@@ -12,6 +12,7 @@
 //!   thermals/scenario_id=0000/data.parquet
 //!   exchanges/scenario_id=0000/data.parquet
 //!   buses/scenario_id=0000/data.parquet
+//!   loads/scenario_id=0000/data.parquet
 //!   pumping_stations/scenario_id=0000/data.parquet
 //!   contracts/scenario_id=0000/data.parquet
 //!   non_controllables/scenario_id=0000/data.parquet
@@ -65,8 +66,9 @@ use crate::output::results_writer::SIMULATION_METADATA_FILE;
 use crate::output::schemas::{
     anticipated_lanes_schema, buses_schema, contracts_schema, costs_schema, exchanges_schema,
     generic_activation_schema, generic_violations_schema, hydro_bus_generation_schema,
-    hydros_schema, in_transit_schema, inflow_lags_schema, non_controllables_schema, paths_schema,
-    pumping_stations_schema, scenario_summary_schema, thermals_schema, transit_seed_schema,
+    hydros_schema, in_transit_schema, inflow_lags_schema, loads_schema, non_controllables_schema,
+    paths_schema, pumping_stations_schema, scenario_summary_schema, thermals_schema,
+    transit_seed_schema,
 };
 use crate::output::solver_stats_writer::{
     SIMULATION_SOLVER_DIR, SOLVER_ITERATIONS_FILE, SOLVER_RETRY_HISTOGRAM_FILE,
@@ -303,6 +305,21 @@ pub struct BusWriteRecord {
     pub spot_price: f64,
 }
 
+/// Load result for one (stage, block, load) tuple.
+#[derive(Debug)]
+pub struct LoadWriteRecord {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Declared node id visited at this stage.
+    pub node_id: i32,
+    /// Block index, or `None` for stage-level rows.
+    pub block_id: Option<u32>,
+    /// Load entity ID.
+    pub load_id: i32,
+    /// Demand in MW.
+    pub load_mw: f64,
+}
+
 /// Pumping station result for one (stage, block, station) tuple.
 #[derive(Debug)]
 pub struct PumpingWriteRecord {
@@ -521,6 +538,8 @@ pub struct StageWritePayload {
     pub exchanges: Vec<ExchangeWriteRecord>,
     /// Bus records for this stage.
     pub buses: Vec<BusWriteRecord>,
+    /// Load records for this stage.
+    pub loads: Vec<LoadWriteRecord>,
     /// Pumping station records for this stage.
     pub pumping_stations: Vec<PumpingWriteRecord>,
     /// Contract records for this stage.
@@ -803,6 +822,10 @@ fn family_has_buses(system: &System) -> bool {
     system.n_buses() > 0
 }
 
+fn family_has_loads(system: &System) -> bool {
+    !system.loads().is_empty()
+}
+
 fn family_has_pumping_stations(system: &System) -> bool {
     system.n_pumping_stations() > 0
 }
@@ -944,6 +967,24 @@ fn scenario_batch_buses(
     }
     let batch = build_buses_batch(
         result.stages.iter().flat_map(|s| s.buses.iter()),
+        scenario_id,
+        &writer.block_durations,
+        n,
+    )?;
+    Ok(Some(batch))
+}
+
+fn scenario_batch_loads(
+    writer: &SimulationParquetWriter,
+    result: &ScenarioWritePayload,
+    scenario_id: i32,
+) -> Result<Option<RecordBatch>, OutputError> {
+    let n: usize = result.stages.iter().map(|s| s.loads.len()).sum();
+    if n == 0 {
+        return Ok(None);
+    }
+    let batch = build_loads_batch(
+        result.stages.iter().flat_map(|s| s.loads.iter()),
         scenario_id,
         &writer.block_durations,
         n,
@@ -1172,6 +1213,11 @@ const SIMULATION_FAMILIES: &[SimulationFamily] = &[
         subpath: "buses",
         declared: family_has_buses,
         build: scenario_batch_buses,
+    },
+    SimulationFamily {
+        subpath: "loads",
+        declared: family_has_loads,
+        build: scenario_batch_loads,
     },
     SimulationFamily {
         subpath: "pumping_stations",
@@ -2015,6 +2061,51 @@ fn build_buses_batch<'a>(
     .map_err(|e| OutputError::serialization("buses", e.to_string()))
 }
 
+/// Build the loads `RecordBatch`. Derived column:
+/// - `load_mwh = load_mw * block_duration_hours`
+#[allow(clippy::cast_possible_wrap)]
+fn build_loads_batch<'a>(
+    records: impl IntoIterator<Item = &'a LoadWriteRecord>,
+    scenario_id: i32,
+    block_durations: &[Vec<f64>],
+    n: usize,
+) -> Result<RecordBatch, OutputError> {
+    let schema = loads_schema();
+
+    let mut scenario_id_col = Int32Builder::with_capacity(n);
+    let mut stage_id = Int32Builder::with_capacity(n);
+    let mut node_id = Int32Builder::with_capacity(n);
+    let mut block_id = Int32Builder::with_capacity(n);
+    let mut load_id = Int32Builder::with_capacity(n);
+    let mut load_mw = Float64Builder::with_capacity(n);
+    let mut load_mwh = Float64Builder::with_capacity(n);
+
+    for r in records {
+        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        scenario_id_col.append_value(scenario_id);
+        stage_id.append_value(r.stage_id as i32);
+        node_id.append_value(r.node_id);
+        block_id.append_option(r.block_id.map(|b| b as i32));
+        load_id.append_value(r.load_id);
+        load_mw.append_value(r.load_mw);
+        load_mwh.append_value(r.load_mw * dur);
+    }
+
+    RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(scenario_id_col.finish()),
+            Arc::new(stage_id.finish()),
+            Arc::new(node_id.finish()),
+            Arc::new(block_id.finish()),
+            Arc::new(load_id.finish()),
+            Arc::new(load_mw.finish()),
+            Arc::new(load_mwh.finish()),
+        ],
+    )
+    .map_err(|e| OutputError::serialization("loads", e.to_string()))
+}
+
 /// Build the `pumping_stations` `RecordBatch`. The writer is the only layer
 /// holding per-block `block_duration_hours`, so the two duration-scaled columns
 /// are derived here, **never** at extraction:
@@ -2670,6 +2761,7 @@ mod tests {
                 thermals: vec![],
                 exchanges: vec![],
                 buses: vec![],
+                loads: vec![],
                 pumping_stations: vec![],
                 contracts: vec![],
                 non_controllables: vec![],
@@ -2913,6 +3005,58 @@ mod tests {
             "losses_mw must equal 2.5, got {}",
             losses_arr.value(0)
         );
+    }
+
+    #[test]
+    fn loads_batch_carries_load_mwh_as_load_mw_times_block_hours() {
+        let block_durations = vec![vec![97.0_f64, 647.0]];
+        let record = |block_id, load_id, load_mw| LoadWriteRecord {
+            stage_id: 0,
+            node_id: 3,
+            block_id,
+            load_id,
+            load_mw,
+        };
+        let records = [
+            record(Some(0), 4, 125.3),
+            record(Some(1), 4, 98.7),
+            record(None, 9, 41.9),
+        ];
+
+        let batch = build_loads_batch(records.iter(), 2, &block_durations, records.len())
+            .expect("loads batch must build");
+
+        assert_eq!(batch.schema(), loads_schema());
+        assert!(batch.column_by_name("bus_id").is_none());
+        let float_col = |name: &str| {
+            batch
+                .column_by_name(name)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::Float64Array>()
+                .unwrap()
+                .clone()
+        };
+        let load_mw = float_col("load_mw");
+        let load_mwh = float_col("load_mwh");
+        let expected_mwh: [f64; 3] = [125.3 * 97.0, 98.7 * 647.0, 41.9 * 1.0];
+        for (row, expected) in expected_mwh.iter().enumerate() {
+            assert_eq!(load_mw.value(row).to_bits(), records[row].load_mw.to_bits());
+            assert_eq!(
+                load_mwh.value(row).to_bits(),
+                expected.to_bits(),
+                "row {row}"
+            );
+        }
+        let block_id = batch
+            .column_by_name("block_id")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<arrow::array::Int32Array>()
+            .unwrap();
+        assert_eq!(block_id.value(0), 0);
+        assert_eq!(block_id.value(1), 1);
+        assert!(arrow::array::Array::is_null(block_id, 2));
     }
 
     #[test]
@@ -3298,6 +3442,7 @@ mod tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![
                 make_pumping_record(0, Some(0), 1, 10.0, 5.0),
                 make_pumping_record(0, Some(0), 2, 20.0, 8.0),
@@ -3820,6 +3965,7 @@ mod tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![],
             contracts: vec![],
             non_controllables: vec![],
@@ -3868,6 +4014,7 @@ mod tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![],
             contracts: vec![],
             non_controllables: vec![],
@@ -4043,6 +4190,7 @@ mod tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![],
             contracts: vec![],
             non_controllables: vec![],
@@ -4127,6 +4275,7 @@ mod tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![],
             contracts: vec![],
             non_controllables: vec![],
@@ -4153,6 +4302,7 @@ mod tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![],
             contracts: vec![],
             non_controllables: vec![],
@@ -4326,14 +4476,14 @@ mod tests {
     }
 
     /// `SIMULATION_FAMILIES` must list every entity family exactly once: the
-    /// 14 `Vec` fields of `StageWritePayload` plus `ScenarioWritePayload`'s own
+    /// 15 `Vec` fields of `StageWritePayload` plus `ScenarioWritePayload`'s own
     /// scenario-level `transit_seed`. This count is a manual pin, not a
     /// reflection-derived count (Rust has no runtime enumeration of a struct's
     /// fields) — adding or removing a family must add or remove its row and
     /// update this count in the same change.
     #[test]
     fn simulation_family_table_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_FAMILY_COUNT: usize = 15;
+        const EXPECTED_FAMILY_COUNT: usize = 16;
         assert_eq!(
             SIMULATION_FAMILIES.len(),
             EXPECTED_FAMILY_COUNT,

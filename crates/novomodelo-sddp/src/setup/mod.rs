@@ -135,7 +135,7 @@ use crate::{
     policy::orchestration::PeriodicCheckpoint,
     risk_measure::{RiskMeasure, uniform_effective_measure},
     simulation::EntityCounts,
-    simulation::extraction::TransitSeedArc,
+    simulation::extraction::{LoadOutputSources, TransitSeedArc},
     stopping_rule::{StopDecision, StopMask, StoppingRule, StoppingRuleSet},
     time_value::{DeliveryCalendar, TimeValue, WaterDeliveryBasis},
     training::LoadedPolicy,
@@ -2162,6 +2162,7 @@ fn resolve_stage_data(
         system.bounds(),
         &hydro_cell_index,
     );
+    let load_outputs = build_load_outputs(system, noise_members, &load_centers, &stages);
     let inputs = resolve_lp_build_inputs(
         system,
         noise_members,
@@ -2212,6 +2213,7 @@ fn resolve_stage_data(
         noise_group_ids,
         scaling_report,
         resolved_generic_coefficients,
+        load_outputs,
     };
 
     Ok(ResolvedStageInputs {
@@ -2220,6 +2222,28 @@ fn resolve_stage_data(
         energy_conversion,
         transit_seed_arcs,
     })
+}
+
+/// [`LoadOutputSources::build`] over `system`'s loads and the noise members `noise_members`.
+fn build_load_outputs(
+    system: &System,
+    noise_members: &[EntityId],
+    load_centers: &EffectiveLoadMoments,
+    stages: &[Stage],
+) -> LoadOutputSources {
+    let loads = system.loads();
+    let load_ids: Vec<i32> = loads.iter().map(|load| load.id.0).collect();
+    let noise_member_loads: Vec<usize> = noise_members
+        .iter()
+        .filter_map(|id| loads.binary_search_by_key(id, |load| load.id).ok())
+        .collect();
+    let stage_block_counts: Vec<usize> = stages.iter().map(|s| s.blocks.len()).collect();
+    LoadOutputSources::build(
+        &load_ids,
+        &noise_member_loads,
+        load_centers,
+        &stage_block_counts,
+    )
 }
 
 /// The buses with a load, ascending: those serving a load with a source in `load_centers` and
@@ -3596,6 +3620,7 @@ mod transit_seed_round_trip_tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![],
             contracts: vec![],
             non_controllables: vec![],

@@ -6,6 +6,11 @@ class Bus:
     deficit_segments: Any
     excess_cost: Any
 
+class Load:
+    id: Any
+    name: str
+    bus_id: Any
+
 class Line:
     id: Any
     name: str
@@ -77,6 +82,7 @@ class System:
     n_stages: int
     n_thermals: int
     buses: list[Bus]
+    loads: list[Load]
     hydros: list[Hydro]
     lines: list[Line]
     thermals: list[Thermal]

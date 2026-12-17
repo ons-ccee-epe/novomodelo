@@ -19,8 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `constraints/generic_constraints.json`. `computed_spec` in
   `constraints/generic_parameters.json` adds `load_mean_mw`, `bus_load_mean_mw`
   and `system_load_mean_mw`; an unknown load or bus is refused.
+- `simulation/loads/` holds the load of each `load_id` per block (`load_mw`,
+  `load_mwh`); `simulation/buses` keeps the bus sum, deficit, excess and spot
+  price.
+- `novomodelo.model.System.loads` lists the loads (`id`, `name`, `bus_id`).
 
 ### Changed
+
+#### Case files
 
 - **BREAKING:** loads are declared in `system/loads.json` (`id`, `name`,
   `bus_id`); the deterministic load is `system/load_series.parquet`
@@ -35,8 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** the `load` ids in `scenarios/correlation.json` and the load
   order of `scenarios/noise_openings.parquet` now refer to loads (`load_id`),
   not buses.
+
+#### Results and outputs
+
 - **BREAKING:** the Python stochastic summary key `n_load_buses` is now
   `n_loads` (same value: the loads in the noise vector).
+- **BREAKING:** with `exports.stochastic`,
+  `stochastic/load_seasonal_stats.parquet` is keyed by `load_id` and holds the
+  load model the training used, with zero standard deviation for a series load.
+  Update readers of the file.
 
 ## [0.23.2] - 2026-12-08
 

@@ -308,6 +308,22 @@ pub struct SimulationBusResult {
     pub spot_price: f64,
 }
 
+/// Load result for one (stage, block, load) tuple.
+///
+/// The load's MW as the stage's solve realized it. Deficit, excess and spot price
+/// belong to the bus, in [`SimulationBusResult`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SimulationLoadResult {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Block index within the stage.
+    pub block_id: Option<u32>,
+    /// Load entity ID.
+    pub load_id: i32,
+    /// Realized load in MW.
+    pub load_mw: f64,
+}
+
 /// Pumping station result for one (stage, block, station) tuple.
 ///
 /// Corresponds to one row in the `pumping_stations` output schema
@@ -547,6 +563,8 @@ pub struct SimulationStageResult {
     pub exchanges: Vec<SimulationExchangeResult>,
     /// Bus results for this stage.
     pub buses: Vec<SimulationBusResult>,
+    /// Load results for this stage, one entry per (load, block).
+    pub loads: Vec<SimulationLoadResult>,
     /// Pumping station results for this stage.
     /// Empty if no pumping stations exist in the system.
     pub pumping_stations: Vec<SimulationPumpingResult>,
@@ -1119,6 +1137,7 @@ mod tests {
             thermals: vec![],
             exchanges: vec![],
             buses: vec![],
+            loads: vec![],
             pumping_stations: vec![],
             contracts: vec![],
             non_controllables: vec![],
@@ -1156,6 +1175,7 @@ mod tests {
                 thermals: vec![],
                 exchanges: vec![],
                 buses: vec![],
+                loads: vec![],
                 pumping_stations: vec![],
                 contracts: vec![],
                 non_controllables: vec![],
