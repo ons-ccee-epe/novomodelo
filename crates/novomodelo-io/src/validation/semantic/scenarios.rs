@@ -19,7 +19,7 @@ use crate::scenarios::estimation::estimation_samples;
 use crate::stage_resolve::StageResolveError;
 
 use super::super::{
-    ValidationContext,
+    EntityLocator, ValidationContext,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -1053,9 +1053,9 @@ pub(super) fn check_fpha_precomputed_plane_at_zero_turbining(
             v_min,
         } = *lowest;
         let label = hydro.label();
-        ctx.record(
+        ctx.record_at(
             "system/fpha_hyperplanes.parquet",
-            Some(label.to_string()),
+            label.clone().into(),
             ScenariosDiagnostic::FphaPlaneNegativeAtZeroTurbining {
                 hydro: label,
                 pair_count: n_pairs,
@@ -1103,9 +1103,9 @@ pub(super) fn check_scenario_models(data: &ParsedData, ctx: &mut ValidationConte
     for row in &data.inflow_seasonal_stats {
         if row.std_m3s == 0.0 {
             let label = hydro_label(&data.hydros, row.hydro_id);
-            ctx.record(
+            ctx.record_at(
                 "scenarios/inflow_seasonal_stats.parquet",
-                Some(label.to_string()),
+                label.clone().into(),
                 ScenariosDiagnostic::InflowStdZero {
                     hydro: label,
                     stage_id: row.stage_id,
@@ -1221,9 +1221,9 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
             .copied()
             .collect();
         if !unresolved.is_empty() {
-            ctx.record(
+            ctx.record_at(
                 "scenarios/inflow_ar_coefficients.parquet",
-                Some(label.to_string()),
+                label.clone().into(),
                 ScenariosDiagnostic::ArCoefficientSeasonUnresolved {
                     hydro: label,
                     stage_ids: unresolved,
@@ -1263,9 +1263,9 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
         };
 
         if let Err(rejection) = result {
-            ctx.record(
+            ctx.record_at(
                 "scenarios/inflow_ar_coefficients.parquet",
-                Some(label.to_string()),
+                label.clone().into(),
                 par_rejection_diagnostic(label, &rejection),
             );
         }
@@ -1517,9 +1517,12 @@ fn extract_class(
             !seen_keys.insert((stage_idx, scenario_id, entity_id))
         };
         if is_duplicate {
-            ctx.record(
+            ctx.record_at(
                 file,
-                Some(format!("{row_label}[{i}]")),
+                EntityLocator::Row {
+                    row_type: row_label,
+                    index: i,
+                },
                 ScenariosDiagnostic::ExternalDuplicateRow {
                     class: name.to_string(),
                     stage_id,
@@ -1559,9 +1562,13 @@ fn extract_class(
                 .collect();
             let missing: Vec<i32> = (0..c_i32).filter(|m| !es.contains(m)).collect();
             if !out_of_range.is_empty() || !missing.is_empty() {
-                ctx.record(
+                ctx.record_at(
                     file,
-                    Some(format!("{name} entity {e} stage {stage_id}")),
+                    EntityLocator::ExternalScenarioEntity {
+                        class: name,
+                        entity_id: e,
+                        stage_id,
+                    },
                     ScenariosDiagnostic::ExternalScenarioIdSetMismatch {
                         class: name.to_string(),
                         stage_id,
@@ -1601,9 +1608,12 @@ fn check_raw_c_agreement(
         for (t, (&bc, &oc)) in base.raw_c.iter().zip(other.raw_c.iter()).enumerate() {
             if bc != oc {
                 let stage_id = study_ids.get(t).copied().unwrap_or_default();
-                ctx.record(
+                ctx.record_at(
                     other.file,
-                    Some(format!("stage {stage_id}")),
+                    EntityLocator::Entity {
+                        entity_type: "stage",
+                        id: stage_id,
+                    },
                     ScenariosDiagnostic::ExternalColumnCountDisagreement {
                         first_class: base.name.to_string(),
                         second_class: other.name.to_string(),
@@ -1655,9 +1665,12 @@ fn check_prefix_coherence(
             walk.extend_to(class, cn, cm, sn);
             if let Some((s, e, va, vb)) = walk.disagreement.filter(|&(s, ..)| s <= sn) {
                 let stage_id = resolver.id_at(s).unwrap_or_default();
-                ctx.record(
+                ctx.record_at(
                     class.file,
-                    Some(format!("edge {}->{}", tr.source_id, tr.target_id)),
+                    EntityLocator::ScenarioTransition {
+                        source_id: tr.source_id,
+                        target_id: tr.target_id,
+                    },
                     ScenariosDiagnostic::ExternalPrefixIncoherent {
                         class: class.name.to_string(),
                         source_column: cn,
@@ -1749,9 +1762,12 @@ pub(super) fn check_load_factor_consistency(data: &ParsedData, ctx: &mut Validat
             if !valid_indices.contains(&block_idx) {
                 let mut sorted: Vec<usize> = valid_indices.iter().copied().collect();
                 sorted.sort_unstable();
-                ctx.record(
+                ctx.record_at(
                     "scenarios/load_factors.json",
-                    Some(format!("LoadFactorEntry[{i}]")),
+                    EntityLocator::Row {
+                        row_type: "LoadFactorEntry",
+                        index: i,
+                    },
                     ScenariosDiagnostic::LoadFactorBlockNotInStage {
                         entry_index: i,
                         block_id: bf.block_id,
@@ -1805,9 +1821,9 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
     missing_hydros.sort_unstable();
     for id in missing_hydros {
         let label = hydro_label(&data.hydros, EntityId(id));
-        ctx.record(
+        ctx.record_at(
             "scenarios/inflow_history.parquet",
-            Some(label.to_string()),
+            label.clone().into(),
             ScenariosDiagnostic::EstimationHydroWithoutHistory { hydro: label },
         );
     }
@@ -1845,9 +1861,9 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         violations.sort_unstable_by_key(|&(hid, sid, _)| (hid, sid));
         for (hid, sid, n) in violations {
             let label = hydro_label(&data.hydros, EntityId(hid));
-            ctx.record(
+            ctx.record_at(
                 "scenarios/inflow_history.parquet",
-                Some(label.to_string()),
+                label.clone().into(),
                 ScenariosDiagnostic::EstimationFewObservations {
                     hydro: label,
                     season_id: sid,
@@ -1990,9 +2006,9 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
 
         if capacity < required - tolerance {
             let label = hydro.label();
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(label.to_string()),
+                label.clone().into(),
                 ScenariosDiagnostic::FillingScheduleShortOfDeadVolume {
                     hydro: label,
                     entry_stage_id: entry,

@@ -2,9 +2,9 @@
 //!
 //! This module provides the [`ValidationContext`] collector that every validation layer
 //! reports into, the [`ErrorKind`] and [`Severity`] enums, and the [`rules`] table. A layer
-//! adds a finding only through [`ValidationContext::record`], with a typed
-//! [`diagnostic::Diagnostic`] whose rule, one of [`rules::RULES`], supplies the finding's kind
-//! and severity.
+//! adds a finding only through [`ValidationContext::record`] or [`ValidationContext::record_at`],
+//! with a typed [`diagnostic::Diagnostic`] whose rule, one of [`rules::RULES`], supplies the
+//! finding's kind and severity.
 //!
 //! ## Design
 //!
@@ -29,6 +29,7 @@
 
 pub mod diagnostic;
 pub mod dimensional;
+mod locator;
 pub mod productivity_resolution;
 pub mod referential;
 pub mod rules;
@@ -42,6 +43,8 @@ use std::path::PathBuf;
 use novomodelo_core::entity_label::EntityKind;
 
 use crate::{ConstraintReason, LoadError};
+
+pub use self::locator::{DataReadKind, EntityLocator};
 
 use self::diagnostic::Diagnostic;
 
@@ -113,6 +116,7 @@ pub struct ValidationEntry {
     pub file: PathBuf,
     /// Optional identifier of the entity involved (e.g., `"hydro_042"`).
     pub entity: Option<String>,
+    locator: Option<EntityLocator>,
     diagnostic: Diagnostic,
 }
 
@@ -141,29 +145,40 @@ impl ValidationEntry {
         &self.diagnostic
     }
 
-    /// The finding as one `[Kind] file (entity): text` line; `(entity)` is left out when the entity
-    /// is a plant or a bus that `text` already cites.
+    /// The typed locator the finding was recorded at, if any.
+    #[must_use]
+    pub fn locator(&self) -> Option<&EntityLocator> {
+        self.locator.as_ref()
+    }
+
+    /// The finding as one `[Kind] file (entity): text` line; `(entity)` is left out when the recorded
+    /// entity is a plant or a bus that the finding's English text already cites.
     #[must_use]
     pub fn line(&self, text: impl std::fmt::Display) -> String {
         self.line_at(self.entity.as_deref(), text)
     }
 
-    /// The finding's line with `entity` in place of the recorded entity.
+    /// The finding's line with `entity` and `text` in place of the recorded ones; `(entity)` is left out
+    /// when the recorded entity and the English text say so, whatever the language of `entity` and `text`.
     #[must_use]
     pub fn line_at(&self, entity: Option<&str>, text: impl std::fmt::Display) -> String {
+        let entity =
+            entity.filter(|_| !names_cited_entity(self.entity.as_deref(), &self.message()));
         let line = located_message(&self.file.display().to_string(), entity, &text.to_string());
         format!("[{:?}] {line}", self.kind())
     }
 }
 
-/// A diagnostic's `file (entity): message` text, without `(entity)` when the entity is a plant or
-/// a bus that the message already cites, so a line names it once.
+/// Whether `entity` is a plant or a bus that the English `message` already cites.
+pub(crate) fn names_cited_entity(entity: Option<&str>, message: &str) -> bool {
+    entity.is_some_and(|entity| is_plant_or_bus(entity) && cites(message, entity))
+}
+
+/// A diagnostic's `file (entity): message` text; `(entity)` is left out when `entity` is `None`.
 pub(crate) fn located_message(file: &str, entity: Option<&str>, message: &str) -> String {
     match entity {
-        Some(entity) if !(is_plant_or_bus(entity) && cites(message, entity)) => {
-            format!("{file} ({entity}): {message}")
-        }
-        _ => format!("{file}: {message}"),
+        Some(entity) => format!("{file} ({entity}): {message}"),
+        None => format!("{file}: {message}"),
     }
 }
 
@@ -224,10 +239,36 @@ impl ValidationContext {
         entity: Option<impl Into<String>>,
         diagnostic: impl Into<Diagnostic>,
     ) {
+        self.push(file.into(), entity.map(Into::into), None, diagnostic.into());
+    }
+
+    /// Adds a typed diagnostic at `locator`; the recorded entity is the locator's `Display`.
+    pub fn record_at(
+        &mut self,
+        file: impl Into<PathBuf>,
+        locator: EntityLocator,
+        diagnostic: impl Into<Diagnostic>,
+    ) {
+        self.push(
+            file.into(),
+            Some(locator.to_string()),
+            Some(locator),
+            diagnostic.into(),
+        );
+    }
+
+    fn push(
+        &mut self,
+        file: PathBuf,
+        entity: Option<String>,
+        locator: Option<EntityLocator>,
+        diagnostic: Diagnostic,
+    ) {
         self.entries.push(ValidationEntry {
-            file: file.into(),
-            entity: entity.map(Into::into),
-            diagnostic: diagnostic.into(),
+            file,
+            entity,
+            locator,
+            diagnostic,
         });
     }
 
@@ -318,6 +359,8 @@ impl ValidationContext {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::path::Path;
+
     use super::diagnostic::{
         DimensionalDiagnostic, ProductivityResolutionDiagnostic, ReferentialDiagnostic,
         SchemaDiagnostic, SobolDiagnostic, StructuralDiagnostic,
@@ -326,6 +369,50 @@ mod tests {
     use crate::schema_reason::common::CommonReason;
     use crate::{JsonSyntaxError, ParseDetail, SchemaReason};
     use novomodelo_core::{EntityId, EntityLabel};
+
+    #[test]
+    fn record_at_records_the_locator_and_its_display() {
+        let undeclared = |location| ReferentialDiagnostic::UndeclaredEntity {
+            location,
+            target_entity: "Bus",
+            id: 9,
+            field: "bus_id",
+        };
+        let hydro = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: 3,
+        };
+        let season = EntityLocator::Season { id: 2 };
+
+        let mut ctx = ValidationContext::new();
+        ctx.record_at(
+            "system/hydros.json",
+            hydro.clone(),
+            undeclared(hydro.clone()),
+        );
+        ctx.record_at(
+            "system/seasons.json",
+            season.clone(),
+            undeclared(season.clone()),
+        );
+        ctx.record(
+            "system/buses.json",
+            Some("x"),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+
+        let entries: Vec<_> = ctx.errors().into_iter().chain(ctx.warnings()).collect();
+        assert_eq!(entries[0].entity.as_deref(), Some("Hydro 3"));
+        assert_eq!(entries[0].locator(), Some(&hydro));
+        assert_eq!(entries[1].entity.as_deref(), Some("Season 2"));
+        assert_eq!(entries[1].locator(), Some(&season));
+        assert_eq!(entries[2].entity.as_deref(), Some("x"));
+        assert_eq!(entries[2].locator(), None);
+    }
 
     #[test]
     fn test_context_empty() {
@@ -534,6 +621,274 @@ mod tests {
         }
     }
 
+    // (file under `src`, whitespace-free entity expression, why its value is a literal token)
+    const LITERAL_TOKEN_ENTITY_EXPRESSIONS: &[(&str, &str, &str)] = &[
+        (
+            "validation/scalar_parameters.rs",
+            "param.name.as_str()",
+            "user-written name",
+        ),
+        (
+            "validation/semantic/constraints.rs",
+            "&constraint.name",
+            "user-written name",
+        ),
+        (
+            "validation/semantic/bus_deficit_overrides.rs",
+            "key_entity(first)",
+            "key=value row key",
+        ),
+        (
+            "validation/semantic/post_study_calendar.rs",
+            "key",
+            "input key string",
+        ),
+        (
+            "validation/semantic/post_study_format.rs",
+            "missing",
+            "input key string",
+        ),
+        (
+            "validation/semantic/post_study_format.rs",
+            "format.thermal_calendar_key()",
+            "file key",
+        ),
+        (
+            "validation/semantic/post_study_format.rs",
+            "format.water_calendar_key()",
+            "file key",
+        ),
+        (
+            "validation/semantic/thermal.rs",
+            "missing_commitments_entity(format,thermal_id)",
+            "JSON path",
+        ),
+        (
+            "validation/semantic/thermal.rs",
+            "unanticipated_commitments_entity(format,history.thermal_id)",
+            "JSON path",
+        ),
+    ];
+
+    fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir)
+            .map_err(|err| format!("{}: {err}", dir.display()))
+            .unwrap();
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn non_test_source(text: &str) -> String {
+        let lines: Vec<&str> = text.lines().collect();
+        let test_module = (0..lines.len()).find(|&i| {
+            lines[i].trim() == "#[cfg(test)]"
+                && lines[i + 1..]
+                    .iter()
+                    .find(|line| !line.trim_start().starts_with("#["))
+                    .is_some_and(|line| line.trim_start().starts_with("mod tests"))
+        });
+        lines[..test_module.unwrap_or(lines.len())]
+            .iter()
+            .map(|line| {
+                if line.trim_start().starts_with("//") {
+                    ""
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn without_whitespace(text: &str) -> String {
+        let (mut out, mut in_literal, mut chars) = (String::new(), false, text.chars());
+        while let Some(c) = chars.next() {
+            if in_literal {
+                out.push(c);
+                match c {
+                    '\\' => out.extend(chars.next()),
+                    '"' => in_literal = false,
+                    _ => {}
+                }
+            } else if c == '"' {
+                in_literal = true;
+                out.push(c);
+            } else if !c.is_whitespace() {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    fn top_level_parts(text: &str, from: usize, end: char) -> Vec<&str> {
+        let (mut parts, mut depth, mut start) = (Vec::new(), 0usize, from);
+        let mut chars = text[from..].char_indices().map(|(i, c)| (from + i, c));
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => {
+                    while let Some((_, quoted)) = chars.next() {
+                        match quoted {
+                            '\\' => {
+                                chars.next();
+                            }
+                            '"' => break,
+                            _ => {}
+                        }
+                    }
+                }
+                _ if c == end && depth == 0 => {
+                    parts.push(&text[start..i]);
+                    return parts;
+                }
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.checked_sub(1).unwrap(),
+                ',' if depth == 0 => {
+                    parts.push(&text[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        unreachable!("no `{end}` closes the text opened at byte {from}");
+    }
+
+    fn bound_expression(inner: &str, preceding: &str) -> String {
+        let name = inner.strip_prefix('&').unwrap_or(inner);
+        let name = name.strip_suffix(".clone()").unwrap_or(name);
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return inner.to_owned();
+        }
+        let binding = format!("let {name} =");
+        match preceding.rfind(&binding) {
+            Some(at) => without_whitespace(top_level_parts(preceding, at + binding.len(), ';')[0]),
+            None => inner.to_owned(),
+        }
+    }
+
+    fn leading_literal(expression: &str) -> Option<&str> {
+        let quoted = expression
+            .strip_prefix("format!(")
+            .unwrap_or(expression)
+            .strip_prefix('"')?;
+        let mut chars = quoted.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => return Some(&quoted[..i]),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn prose_rule(literal: &str) -> Option<&'static str> {
+        let (upper, lower) = (
+            |c: char| c.is_ascii_uppercase(),
+            |c: char| c.is_ascii_lowercase(),
+        );
+        let letters = literal.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let lowers = literal.trim_start_matches(lower);
+        if literal.starts_with(upper) && letters.starts_with(' ') {
+            return Some("P1");
+        }
+        if lowers.len() < literal.len() && (lowers.starts_with(" {") || lowers.starts_with(" '")) {
+            return Some("P2");
+        }
+        let after_group = literal
+            .strip_prefix('{')
+            .and_then(|rest| rest.split_once('}'))
+            .and_then(|(_, rest)| rest.strip_prefix(' '));
+        if after_group.is_some_and(|rest| {
+            let word_end = rest.trim_start_matches(lower);
+            rest.starts_with('{') || (word_end.len() < rest.len() && word_end.starts_with(' '))
+        }) {
+            return Some("P3");
+        }
+        (literal.contains("CorrelationEntity(") || literal.contains(" unit group ")).then_some("P4")
+    }
+
+    #[test]
+    fn prose_entities_are_recorded_with_a_locator() {
+        let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut files = Vec::new();
+        rust_sources(src, &mut files);
+        files.sort();
+
+        let (mut records, mut located) = (0, 0);
+        let mut offenders = Vec::new();
+        let mut allowlist_used = vec![false; LITERAL_TOKEN_ENTITY_EXPRESSIONS.len()];
+        for path in files {
+            let rel = path.strip_prefix(src).unwrap().to_str().unwrap();
+            let text = non_test_source(
+                &std::fs::read_to_string(&path)
+                    .map_err(|err| format!("{}: {err}", path.display()))
+                    .unwrap(),
+            );
+            located += text.matches(".record_at(").count();
+            for (at, call) in text.match_indices(".record(") {
+                records += 1;
+                let line = text[..at].matches('\n').count() + 1;
+                let args = top_level_parts(&text, at + call.len(), ')');
+                let entity = without_whitespace(args[1]);
+                if entity == "None" || entity.starts_with("None::<") {
+                    continue;
+                }
+                let inner = entity
+                    .strip_prefix("Some(")
+                    .and_then(|some| some.strip_suffix(')'))
+                    .unwrap_or(&entity);
+                let expression = bound_expression(inner, &text[..at]);
+                if let Some(literal) = leading_literal(&expression) {
+                    if let Some(rule) = prose_rule(literal) {
+                        offenders.push(format!("{rel}:{line}: {literal} ({rule})"));
+                    }
+                } else if let Some(i) = LITERAL_TOKEN_ENTITY_EXPRESSIONS
+                    .iter()
+                    .position(|(file, allowed, _)| *file == rel && *allowed == expression)
+                {
+                    allowlist_used[i] = true;
+                } else {
+                    offenders.push(format!(
+                        "{rel}:{line}: {expression} (unclassified expression)"
+                    ));
+                }
+            }
+        }
+
+        assert!(
+            records >= 80,
+            "scanned {records} `.record(` calls, expected at least 80"
+        );
+        assert!(
+            located >= 85,
+            "scanned {located} `.record_at(` calls, expected at least 85"
+        );
+        assert!(
+            offenders.is_empty(),
+            "entities recorded without a typed locator:\n{}",
+            offenders.join("\n")
+        );
+        let unused: Vec<_> = LITERAL_TOKEN_ENTITY_EXPRESSIONS
+            .iter()
+            .zip(allowlist_used)
+            .filter(|(_, used)| !used)
+            .map(|((file, expression, _), _)| format!("{file}: {expression}"))
+            .collect();
+        assert!(
+            unused.is_empty(),
+            "allowlisted entity expressions no longer recorded:\n{}",
+            unused.join("\n")
+        );
+    }
+
     #[test]
     fn located_message_names_a_plant_or_a_bus_once() {
         for (entity, message, expected) in [
@@ -558,7 +913,8 @@ mod tests {
                 r#"f.json: Hydro "FURNAS" (id=6) unit group 3: min_turbined_m3s (9) > max_turbined_m3s (6)"#,
             ),
         ] {
-            assert_eq!(located_message("f.json", Some(entity), message), expected);
+            let shown = Some(entity).filter(|_| !names_cited_entity(Some(entity), message));
+            assert_eq!(located_message("f.json", shown, message), expected);
         }
     }
 
@@ -592,8 +948,43 @@ mod tests {
             ),
             (None, "no stage is declared", "f.json: no stage is declared"),
         ] {
-            assert_eq!(located_message("f.json", entity, message), expected);
+            let shown = entity.filter(|_| !names_cited_entity(entity, message));
+            assert_eq!(located_message("f.json", shown, message), expected);
         }
+    }
+
+    #[test]
+    fn a_localized_line_follows_the_english_cited_decision() {
+        let furnas = EntityLabel::hydro("FURNAS", EntityId(5));
+        let mut ctx = ValidationContext::new();
+        ctx.record_at(
+            "system/fpha_hyperplanes.parquet",
+            furnas.clone().into(),
+            DimensionalDiagnostic::FphaHyperplanesMissing {
+                hydro: furnas.clone(),
+            },
+        );
+        ctx.record_at(
+            "constraints/ncs_bounds.parquet",
+            furnas.into(),
+            ReferentialDiagnostic::NcsBoundsInvalidStage {
+                row: 0,
+                stage_id: 9,
+            },
+        );
+        let entries = ctx.errors();
+        let uhe = r#"UHE "FURNAS" (id=5)"#;
+
+        assert_eq!(
+            entries[0].line_at(Some(uhe), format!("{uhe}: sem hiperplanos FPHA")),
+            format!(
+                "[DimensionMismatch] system/fpha_hyperplanes.parquet: {uhe}: sem hiperplanos FPHA"
+            )
+        );
+        assert_eq!(
+            entries[1].line_at(Some(uhe), "estagio invalido"),
+            format!("[InvalidReference] constraints/ncs_bounds.parquet ({uhe}): estagio invalido")
+        );
     }
 
     #[test]

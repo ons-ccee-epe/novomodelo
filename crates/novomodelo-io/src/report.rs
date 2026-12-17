@@ -37,11 +37,13 @@
 //! assert!(json.contains("error_count"));
 //! ```
 
+use std::fmt::Display;
+
 use serde::Serialize;
 
 use crate::LoadError;
 use crate::validation::diagnostic::Diagnostic;
-use crate::validation::{ValidationContext, located_message};
+use crate::validation::{EntityLocator, ValidationContext, located_message, names_cited_entity};
 
 // ── ReportEntry ───────────────────────────────────────────────────────────────
 
@@ -56,6 +58,9 @@ pub struct ReportEntry {
     pub entity: Option<String>,
     /// Human-readable description of the problem.
     pub message: String,
+    /// The typed locator behind `entity`; `None` when the finding was recorded without one.
+    #[serde(skip)]
+    pub locator: Option<EntityLocator>,
     /// The typed finding behind `message`; `None` for warnings not built from validation.
     #[serde(skip)]
     pub diagnostic: Option<Diagnostic>,
@@ -75,6 +80,7 @@ impl ReportEntry {
     ///     file: "system/hydros.json".to_string(),
     ///     entity: Some(r#"Hydro "FURNAS" (id=6)"#.to_string()),
     ///     message: r#"Hydro "FURNAS" (id=6): max_storage_hm3 is 0"#.to_string(),
+    ///     locator: None,
     ///     diagnostic: None,
     /// };
     /// assert_eq!(
@@ -84,7 +90,15 @@ impl ReportEntry {
     /// ```
     #[must_use]
     pub fn line(&self) -> String {
-        located_message(&self.file, self.entity.as_deref(), &self.message)
+        self.line_at(self.entity.as_deref(), &self.message)
+    }
+
+    /// The entry's line with `entity` and `text` in place of its own; `(entity)` is left out when
+    /// the entry's own entity and English message say so, whatever the language of the given ones.
+    #[must_use]
+    pub fn line_at(&self, entity: Option<&str>, text: impl Display) -> String {
+        let entity = entity.filter(|_| !names_cited_entity(self.entity.as_deref(), &self.message));
+        located_message(&self.file, entity, &text.to_string())
     }
 }
 
@@ -192,6 +206,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),
+            locator: entry.locator().cloned(),
             diagnostic: Some(entry.diagnostic().clone()),
         })
         .collect();
@@ -204,6 +219,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),
+            locator: entry.locator().cloned(),
             diagnostic: Some(entry.diagnostic().clone()),
         })
         .collect();
@@ -270,6 +286,36 @@ mod tests {
         assert_eq!(report.warning_count, 1);
         assert_eq!(report.errors.len(), 2);
         assert_eq!(report.warnings.len(), 1);
+    }
+
+    #[test]
+    fn report_entries_carry_the_locator() {
+        let locator = EntityLocator::Season { id: 2 };
+        let mut ctx = ValidationContext::new();
+        ctx.record_at(
+            "system/seasons.json",
+            locator.clone(),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+        ctx.record(
+            "system/thermals.json",
+            Some("T1"),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+
+        let report = generate_report(&ctx);
+        assert_eq!(report.warnings.len(), 2);
+        assert_eq!(report.warnings[0].locator, Some(locator));
+        assert_eq!(report.warnings[1].locator, None);
+        assert!(!report.to_json().unwrap().contains("locator"));
     }
 
     #[test]

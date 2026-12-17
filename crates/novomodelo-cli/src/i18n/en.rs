@@ -3,6 +3,7 @@
 use std::fmt::Display;
 
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::Diagnostic;
 use novomodelo_io::{LoadError, OutputError};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
@@ -1048,12 +1049,7 @@ impl DiagnosticText for En {
         diagnostic.to_string()
     }
 
-    fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String> {
-        if let Diagnostic::Referential(d) = diagnostic
-            && let Some(locator) = d.locator()
-        {
-            return Some(locator.to_string());
-        }
+    fn entity(&self, _locator: Option<&EntityLocator>, entity: Option<&str>) -> Option<String> {
         entity.map(str::to_owned)
     }
 

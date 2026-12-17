@@ -15,7 +15,7 @@ use novomodelo_core::entities::HydroGenerationModel;
 use novomodelo_core::{EntityId, EntityLabel, Hydro, hydro_label};
 
 use super::rules::ValidationRule;
-use super::{ValidationContext, rules, schema::ParsedData};
+use super::{EntityLocator, ValidationContext, rules, schema::ParsedData};
 use crate::extensions::ProductionModelConfig;
 
 // ── DimensionalDiagnostic ─────────────────────────────────────────────────────
@@ -246,9 +246,9 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 }
 
                 if !inflow_pairs.contains(&(hydro.id.0, stage_id)) {
-                    ctx.record(
+                    ctx.record_at(
                         "scenarios/inflow_seasonal_stats.parquet",
-                        Some(hydro.label().to_string()),
+                        hydro.label().into(),
                         DimensionalDiagnostic::InflowStatsMissing {
                             hydro: hydro.label(),
                             stage_id,
@@ -269,9 +269,9 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
         for bus in &data.buses {
             for &stage_id in &study_stage_ids {
                 if !load_pairs.contains(&(bus.id.0, stage_id)) {
-                    ctx.record(
+                    ctx.record_at(
                         "scenarios/load_seasonal_stats.parquet",
-                        Some(bus.label().to_string()),
+                        bus.label().into(),
                         DimensionalDiagnostic::LoadStatsMissing {
                             bus: bus.label(),
                             stage_id,
@@ -289,12 +289,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 let n_rows = group.matrix.len();
 
                 if n_rows != n_entities {
-                    ctx.record(
+                    ctx.record_at(
                         "scenarios/correlation.json",
-                        Some(format!(
-                            "group '{}' in profile '{}'",
-                            group.name, profile_name
-                        )),
+                        EntityLocator::CorrelationProfileGroup {
+                            group: group.name.clone(),
+                            profile: profile_name.clone(),
+                        },
                         DimensionalDiagnostic::CorrelationRowCountMismatch {
                             group: group.name.clone(),
                             profile: profile_name.clone(),
@@ -307,12 +307,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
 
                 for (i, row) in group.matrix.iter().enumerate() {
                     if row.len() != n_entities {
-                        ctx.record(
+                        ctx.record_at(
                             "scenarios/correlation.json",
-                            Some(format!(
-                                "group '{}' in profile '{}'",
-                                group.name, profile_name
-                            )),
+                            EntityLocator::CorrelationProfileGroup {
+                                group: group.name.clone(),
+                                profile: profile_name.clone(),
+                            },
                             DimensionalDiagnostic::CorrelationRowLengthMismatch {
                                 group: group.name.clone(),
                                 profile: profile_name.clone(),
@@ -360,9 +360,9 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
             }
             if !hydros_with_hyperplanes.contains(&hydro_id) {
                 let label = hydro_label(&data.hydros, EntityId(hydro_id));
-                ctx.record(
+                ctx.record_at(
                     "system/fpha_hyperplanes.parquet",
-                    Some(label.to_string()),
+                    label.clone().into(),
                     DimensionalDiagnostic::FphaHyperplanesMissing { hydro: label },
                 );
             }
@@ -380,9 +380,9 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
         for &hydro_id in &fpha_hydro_ids {
             if !geometry_row_counts.contains_key(&hydro_id) {
                 let label = hydro_label(&data.hydros, EntityId(hydro_id));
-                ctx.record(
+                ctx.record_at(
                     "system/hydro_geometry.parquet",
-                    Some(label.to_string()),
+                    label.clone().into(),
                     DimensionalDiagnostic::GeometryRowsMissing { hydro: label },
                 );
             }

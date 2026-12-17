@@ -12,8 +12,8 @@ Política de fronteira
   Reconciliação:     2184 copiados, 7 mapeados por data, 3 preenchidos a partir do armazenamento, 5 definidos como 0.0 por padrão
   Descartados:       2 slots da origem precificam entidades que este estudo não modela (transit-bucket: 2)
   a ordem do modelo PAR difere da origem em 2 pares UHE-período sazonal; cortes carregados sem alteração (esquema de afluência do destino: out_of_sample)
-    Hydro (id=1) período sazonal 0: ordem na origem 4, ordem no destino 2
-    Hydro (id=3) período sazonal 1: ordem na origem 3, ordem no destino 1
+    UHE (id=1) período sazonal 0: ordem na origem 4, ordem no destino 2
+    UHE (id=3) período sazonal 1: ordem na origem 3, ordem no destino 1
 
 # case: dimension-only
 Política de fronteira

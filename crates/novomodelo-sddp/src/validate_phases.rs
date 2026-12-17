@@ -159,6 +159,7 @@ impl StudyWarning {
             file,
             entity: None,
             message,
+            locator: None,
             diagnostic: None,
         }
     }

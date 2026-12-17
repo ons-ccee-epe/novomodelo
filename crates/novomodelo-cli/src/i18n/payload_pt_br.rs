@@ -52,7 +52,7 @@ use novomodelo_stochastic::{
     UnsupportedNoiseMethodReason,
 };
 
-use super::pt_br::{PtBr, join_ids, plural};
+use super::pt_br::{PtBr, cite, cite_all, entity_type_label, join_ids, plural};
 use super::{DiagnosticText, ErrorText, PayloadText};
 
 impl PayloadText for PtBr {
@@ -85,7 +85,11 @@ impl PayloadText for PtBr {
             SchemaReason::Stages(reason) => stages_reason(reason),
             SchemaReason::System(reason) => system_reason(reason),
             SchemaReason::Cited { entity, reason } => {
-                format!("{entity}: {}", self.schema_reason(reason))
+                format!(
+                    "{entity}: {}",
+                    self.schema_reason(reason),
+                    entity = cite(entity)
+                )
             }
             SchemaReason::StageResolve(error) => stage_resolve_error(error),
             SchemaReason::Deserializer(error) => json_syntax(error),
@@ -106,18 +110,17 @@ impl PayloadText for PtBr {
                     .into_iter()
                     .find(|kind| kind.word() == *source_entity_type)
                     .map_or_else(
-                        || format!("{source_entity_type} com id {source_id}"),
-                        |kind| {
-                            EntityLabel::new(kind, source_name.as_deref(), *source_id).to_string()
-                        },
+                        || format!("{} {source_id}", entity_type_label(source_entity_type)),
+                        |kind| cite(&EntityLabel::new(kind, source_name.as_deref(), *source_id)),
                     );
                 format!(
-                    "{source} tem referência inválida no campo '{field_name}': o id \
-                     {referenced_id} de {expected_type} não existe"
+                    "{source} tem referência inválida no campo '{field_name}': não existe {} com \
+                     id {referenced_id}",
+                    entity_type_label(expected_type)
                 )
             }
             ValidationError::DuplicateId { entity_type, id } => {
-                format!("id de {entity_type} duplicado: {id}")
+                format!("id de {} duplicado: {id}", entity_type_label(entity_type))
             }
             ValidationError::CascadeCycle { cycle_ids } => {
                 let ids = join_ids(cycle_ids);
@@ -129,7 +132,7 @@ impl PayloadText for PtBr {
                 reason,
             } => format!(
                 "{} tem configuração de filling inválida: {reason}",
-                EntityLabel::hydro(hydro_name, *hydro_id)
+                cite(&EntityLabel::hydro(hydro_name, *hydro_id))
             ),
             ValidationError::MissingUnitGroups {
                 hydro_id,
@@ -137,7 +140,7 @@ impl PayloadText for PtBr {
             } => format!(
                 "{} não declara grupos de unidades geradoras: é exigido ao menos um grupo de \
                  unidades geradoras",
-                EntityLabel::hydro(hydro_name, *hydro_id)
+                cite(&EntityLabel::hydro(hydro_name, *hydro_id))
             ),
             ValidationError::UnsortedModelTable { table, position } => format!(
                 "a tabela {table} não está ordenada pela chave documentada (id, stage_id): a \
@@ -152,7 +155,7 @@ impl PayloadText for PtBr {
                 .iter()
                 .map(|entry| {
                     entry.line_at(
-                        self.entity(entry.diagnostic(), entry.entity.as_deref())
+                        self.entity(entry.locator(), entry.entity.as_deref())
                             .as_deref(),
                         self.diagnostic(entry.diagnostic()),
                     )
@@ -235,7 +238,10 @@ impl PayloadText for PtBr {
         lines.extend(detail.shown.iter().map(|(hydro, difference)| {
             format!(
                 "  {hydro} período sazonal {}: ordem na origem {}, ordem no destino {}",
-                difference.season, difference.source_order, difference.destination_order
+                difference.season,
+                difference.source_order,
+                difference.destination_order,
+                hydro = cite(hydro)
             )
         }));
         if detail.more > 0 {
@@ -534,7 +540,7 @@ fn inflow_residual_warning(warning: &InflowResidualWarning) -> String {
                         format!("{kind} {}", ranges(list))
                     })
                     .collect();
-                    format!("{} ({})", item.hydro, periods.join("; "))
+                    format!("{} ({})", cite(&item.hydro), periods.join("; "))
                 })
                 .collect();
             if *unnamed > 0 {
@@ -829,7 +835,8 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
              sazonal/ordem do modelo PAR para a afluência modelada, mas nenhum na origem da \
              fronteira (a fronteira foi ajustada com um conjunto diferente de processos de \
              afluência)",
-            path.display()
+            path.display(),
+            hydro = cite(hydro)
         ),
         PolicyLoadReason::ParOrderCountMismatch {
             path,
@@ -840,23 +847,25 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
             "política de fronteira em {}: {hydro} traz {study} {} no estudo atual, mas \
              {source} na origem da fronteira",
             path.display(),
-            plural(*study, "ordem do modelo PAR", "ordens do modelo PAR")
+            plural(*study, "ordem do modelo PAR", "ordens do modelo PAR"),
+            hydro = cite(hydro)
         ),
         PolicyLoadReason::BoundaryPlantsNotPriced { hydros } => {
-            let names = hydros
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
             format!(
                 "a política de fronteira não precifica {names}; ela foi treinada com um \
-                 conjunto diferente de usinas"
+                 conjunto diferente de usinas",
+                names = cite_all(hydros)
             )
         }
         PolicyLoadReason::BoundaryLagCoefficientsMissing { missing } => {
             let names = missing
                 .iter()
-                .map(|(hydro, depth)| format!("{hydro} na profundidade de defasagem {depth}"))
+                .map(|(hydro, depth)| {
+                    format!(
+                        "{hydro} na profundidade de defasagem {depth}",
+                        hydro = cite(hydro)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
@@ -1002,23 +1011,28 @@ fn reconcile_reason(reason: &ReconcileReason) -> String {
              interval_start={interval_start}, interval_end={interval_end}"
         ),
         ReconcileReason::StoragePlantNotPriced { hydro } => format!(
-            "a política de fronteira não precifica {hydro}; ela foi treinada com um conjunto \
-             diferente de usinas"
+            "a política de fronteira não precifica a {hydro}; ela foi treinada com um conjunto \
+             diferente de usinas",
+            hydro = cite(hydro)
         ),
-        ReconcileReason::LagCoefficientMissing { hydro, depth } => format!(
-            "a política de fronteira não tem coeficiente de defasagem de afluência para {hydro} \
+        ReconcileReason::LagCoefficientMissing { hydro, depth } => {
+            format!(
+                "a política de fronteira não tem coeficiente de defasagem de afluência para a {hydro} \
              na profundidade de defasagem {depth}: a fronteira é incompatível com a profundidade \
-             de defasagem do estudo atual"
-        ),
+             de defasagem do estudo atual",
+                hydro = cite(hydro)
+            )
+        }
         ReconcileReason::LagReferenceDateDiffers {
             hydro,
             depth,
             boundary,
             current,
         } => format!(
-            "o coeficiente de defasagem de afluência da política de fronteira para {hydro} na \
+            "o coeficiente de defasagem de afluência da política de fronteira para a {hydro} na \
              profundidade de defasagem {depth} referencia um passado diferente daquele do \
-             estudo atual: fronteira {boundary}, atual {current}"
+             estudo atual: fronteira {boundary}, atual {current}",
+            hydro = cite(hydro)
         ),
         ReconcileReason::TargetIntervalStartUndecodable {
             entity_id,
@@ -1158,7 +1172,8 @@ fn production_model_reason(reason: &ProductionModelReason) -> String {
     match reason {
         ProductionModelReason::ComputedStageUncovered { hydro, stage } => format!(
             "{hydro} tem source: \"computed\", mas nenhum \
-             FphaColumnLayout cobre o estágio {stage} em hydro_production_models.json"
+             FphaColumnLayout cobre o estágio {stage} em hydro_production_models.json",
+            hydro = cite(hydro)
         ),
         ProductionModelReason::ComputedPrerequisiteMissing { hydro, missing } => {
             let missing = match missing {
@@ -1170,22 +1185,26 @@ fn production_model_reason(reason: &ProductionModelReason) -> String {
             format!(
                 "{hydro} tem source: \"computed\", mas não tem \
                  {missing}. O ajuste da FPHA com source: \"computed\" exige tailrace, \
-                 hydraulic_losses, efficiency e dados de geometria do reservatório."
+                 hydraulic_losses, efficiency e dados de geometria do reservatório.",
+                hydro = cite(hydro)
             )
         }
         ProductionModelReason::FphaWithoutConfigEntry { hydro } => format!(
             "{hydro} tem generation_model: \"fpha\" em hydros.json, \
              mas não tem nenhum item em hydro_production_models.json. Adicione um item com \
-             source: \"precomputed\" para especificar a origem dos hiperplanos."
+             source: \"precomputed\" para especificar a origem dos hiperplanos.",
+            hydro = cite(hydro)
         ),
         ProductionModelReason::NoHyperplaneRowsForStage { hydro, stage } => format!(
             "{hydro} está configurada como FPHA, mas não tem linhas \
              de hiperplanos em fpha_hyperplanes.parquet para o estágio {stage} (nem linhas \
-             globais para todos os estágios)."
+             globais para todos os estágios).",
+            hydro = cite(hydro)
         ),
         ProductionModelReason::NoPositiveTurbinedCoefficient { hydro, stage } => format!(
             "{hydro}, estágio {stage}: nenhum hiperplano tem \
-             gamma_q > 0, então a geração não dependeria da vazão turbinada"
+             gamma_q > 0, então a geração não dependeria da vazão turbinada",
+            hydro = cite(hydro)
         ),
         ProductionModelReason::TurbinedCoefficientNegative {
             hydro,
@@ -1195,7 +1214,8 @@ fn production_model_reason(reason: &ProductionModelReason) -> String {
         } => format!(
             "{hydro}, plano {plane}, estágio {stage}: gamma_q deve \
              ser >= 0 (mais vazão turbinada não pode diminuir a geração); recebido gamma_q = \
-             {gamma_q}"
+             {gamma_q}",
+            hydro = cite(hydro)
         ),
         ProductionModelReason::CorrectionFactorOutOfRange {
             hydro,
@@ -1204,14 +1224,16 @@ fn production_model_reason(reason: &ProductionModelReason) -> String {
             kappa,
         } => format!(
             "{hydro}, plano {plane}, estágio {stage}: kappa deve \
-             estar em (0, 1] (faixa do fator de correção); recebido kappa = {kappa}"
+             estar em (0, 1] (faixa do fator de correção); recebido kappa = {kappa}",
+            hydro = cite(hydro)
         ),
         ProductionModelReason::ProductivityOverride(source) => PtBr.load_error(source),
         ProductionModelReason::FphaFitting(source) => fpha_fitting_error(source),
         ProductionModelReason::DownstreamForebayUnreadable { hydro, source } => format!(
             "{hydro} não consegue ler a tabela de nível de montante \
              da UHE a jusante: {}",
-            fpha_fitting_error(source)
+            fpha_fitting_error(source),
+            hydro = cite(hydro)
         ),
     }
 }
@@ -1228,7 +1250,8 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
             v_max,
         } => format!(
             "{hydro}: a janela de ajuste fica vazia depois de resolvida: \
-             v_min={v_min} >= v_max={v_max}"
+             v_min={v_min} >= v_max={v_max}",
+            hydro = cite(hydro)
         ),
         FphaFittingError::InsufficientDiscretization {
             hydro,
@@ -1236,19 +1259,23 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
             value,
         } => format!(
             "{hydro}: o número de pontos de discretização de '{dimension}' é {value}, \
-             abaixo do mínimo exigido"
+             abaixo do mínimo exigido",
+            hydro = cite(hydro)
         ),
         FphaFittingError::NonPositiveAlpha { hydro, alpha } => format!(
             "{hydro}: o alpha_FPHA de mínimos quadrados {alpha} não é estritamente \
-             positivo; alpha_FPHA deve ser > 0"
+             positivo; alpha_FPHA deve ser > 0",
+            hydro = cite(hydro)
         ),
         FphaFittingError::NoHyperplanesProduced { hydro } => format!(
             "{hydro}: o ajuste da FPHA não produziu nenhum hiperplano válido; \
-             verifique se a queda líquida é positiva em toda a grade de ajuste"
+             verifique se a queda líquida é positiva em toda a grade de ajuste",
+            hydro = cite(hydro)
         ),
         FphaFittingError::DegenerateProductionCloud { hydro } => format!(
             "{hydro}: a nuvem de produção é degenerada (colinear ou coplanar); uma \
-             envoltória convexa 3-D exige pelo menos 4 pontos afinamente independentes"
+             envoltória convexa 3-D exige pelo menos 4 pontos afinamente independentes",
+            hydro = cite(hydro)
         ),
         FphaFittingError::InvalidCoefficient {
             hydro,
@@ -1270,7 +1297,8 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
             };
             format!(
                 "{hydro}: o hiperplano {plane_index} tem um coeficiente inválido: \
-                 {rule}"
+                 {rule}",
+                hydro = cite(hydro)
             )
         }
         FphaFittingError::TailraceGap {
@@ -1280,7 +1308,8 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
         } => format!(
             "{hydro}: os segmentos do canal de fuga deixam uma lacuna ou sobreposição \
              na junção entre segmentos: o outflow_max={outflow_max_prev} anterior não coincide \
-             com o outflow_min={outflow_min_curr} seguinte"
+             com o outflow_min={outflow_min_curr} seguinte",
+            hydro = cite(hydro)
         ),
         FphaFittingError::TailraceDiscontinuity {
             hydro,
@@ -1289,7 +1318,8 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
             h_right,
         } => format!(
             "{hydro}: os segmentos do canal de fuga são descontínuos em q={boundary}: \
-             tailrace_level={h_left} à esquerda != tailrace_level={h_right} à direita"
+             tailrace_level={h_left} à esquerda != tailrace_level={h_right} à direita",
+            hydro = cite(hydro)
         ),
         FphaFittingError::TailraceFamilyKeyMissing {
             hydro,
@@ -1298,7 +1328,8 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
             "{hydro}: a tabela do canal de fuga tem {family_count} famílias, mas pelo \
              menos uma não informa nível de referência de jusante \
              (downstream_reference_level_m); uma família sem chave só é válida para uma usina \
-             com uma única família"
+             com uma única família",
+            hydro = cite(hydro)
         ),
     }
 }
@@ -1369,7 +1400,8 @@ fn evaporation_reason(reason: &EvaporationReason) -> String {
             "{hydro}, estágio {stage}: o \
              volume_slope_m3s_per_hm3 calculado ({volume_slope_m3s_per_hm3}) não é finito. \
              Verifique se os dados de geometria do reservatório têm pontos degenerados na curva \
-             área-volume."
+             área-volume.",
+            hydro = cite(hydro)
         ),
         EvaporationReason::InterceptNotFinite {
             hydro,
@@ -1378,7 +1410,8 @@ fn evaporation_reason(reason: &EvaporationReason) -> String {
         } => format!(
             "{hydro}, estágio {stage}: o intercept_m3s calculado \
              ({intercept_m3s}) não é finito. Verifique se os dados de geometria do reservatório \
-             têm pontos degenerados na curva área-volume."
+             têm pontos degenerados na curva área-volume.",
+            hydro = cite(hydro)
         ),
     }
 }
@@ -1468,9 +1501,10 @@ fn setup_reason(reason: &SetupReason) -> String {
             )
         }
         SetupReason::AnticipatedLeadTimeFanOut { thermal } => format!(
-            "usina termelétrica com despacho antecipado {thermal}: fan-out de LeadTime (um \
+            "{thermal} com despacho antecipado: fan-out de LeadTime (um \
              estágio de decisão grosseiro que ancora vários estágios de entrega) — a saída de \
-             simulação com fan-out por estágio de entrega ainda não é suportada"
+             simulação com fan-out por estágio de entrega ainda não é suportada",
+            thermal = cite(thermal)
         ),
         SetupReason::ExternalLibraryWidthMismatch {
             class,
@@ -1620,7 +1654,11 @@ fn resolved_generic_coefficients_error(err: &ResolvedGenericCoefficientsError) -
             } => format!(
                 "{} não tem grupo de unidades geradoras, portanto sua disponibilidade no \
                  estágio {stage_id} não tem capacidade a somar",
-                EntityLabel::new(EntityKind::Hydro, hydro_name.as_deref(), *hydro_id)
+                cite(&EntityLabel::new(
+                    EntityKind::Hydro,
+                    hydro_name.as_deref(),
+                    *hydro_id
+                ))
             ),
             AvailabilityError::NonFinite {
                 hydro_id,
@@ -1631,7 +1669,7 @@ fn resolved_generic_coefficients_error(err: &ResolvedGenericCoefficientsError) -
             } => format!(
                 "{} tem a disponibilidade não finita {value} no estágio {stage_id}, patamar \
                  {block}",
-                EntityLabel::hydro(hydro_name, *hydro_id)
+                cite(&EntityLabel::hydro(hydro_name, *hydro_id))
             ),
         },
         ResolvedGenericCoefficientsError::AvailabilityBlockOutOfRange {
@@ -1640,8 +1678,12 @@ fn resolved_generic_coefficients_error(err: &ResolvedGenericCoefficientsError) -
             block,
             stage_id,
         } => format!(
-            "a capacidade de {} lê o patamar {block}, que o estágio {stage_id} não tem",
-            EntityLabel::new(EntityKind::Hydro, hydro_name.as_deref(), *hydro_id)
+            "a capacidade da {} lê o patamar {block}, que o estágio {stage_id} não tem",
+            cite(&EntityLabel::new(
+                EntityKind::Hydro,
+                hydro_name.as_deref(),
+                *hydro_id
+            ))
         ),
         ResolvedGenericCoefficientsError::UnresolvedParameter {
             constraint_id,
@@ -1664,11 +1706,17 @@ fn resolved_generic_coefficients_error(err: &ResolvedGenericCoefficientsError) -
             constraint_name,
             bus_id,
             bus_name,
-        } => format!(
-            "a restrição genérica {constraint_id} '{constraint_name}' lê a carga de {}, que não \
+        } => {
+            format!(
+                "a restrição genérica {constraint_id} '{constraint_name}' lê a carga do {}, que não \
              tem carga",
-            EntityLabel::new(EntityKind::Bus, bus_name.as_deref(), *bus_id)
-        ),
+                cite(&EntityLabel::new(
+                    EntityKind::Bus,
+                    bus_name.as_deref(),
+                    *bus_id
+                ))
+            )
+        }
         ResolvedGenericCoefficientsError::LoadBlockOutOfRange {
             constraint_id,
             constraint_name,
@@ -1732,8 +1780,8 @@ fn resolved_parameters_error(err: &ResolvedParametersError) -> String {
             hydro_id,
             hydro_name,
         } => format!(
-            "parâmetro '{name}': nenhuma produtibilidade específica (`ρ_esp`) disponível para {}",
-            EntityLabel::hydro(hydro_name, *hydro_id)
+            "parâmetro '{name}': nenhuma produtibilidade específica (`ρ_esp`) disponível para a {}",
+            cite(&EntityLabel::hydro(hydro_name, *hydro_id))
         ),
         ResolvedParametersError::PerStageBlockCoverage {
             name,
@@ -1791,7 +1839,7 @@ fn energy_conversion_error(err: &EnergyConversionError) -> String {
         } => format!(
             "{} tem faixa de armazenamento inválida: max_storage_hm3={v_max} < \
              min_storage_hm3={v_min}",
-            EntityLabel::hydro(hydro_name, *hydro_id)
+            cite(&EntityLabel::hydro(hydro_name, *hydro_id))
         ),
         EnergyConversionError::NegativeMaxTurbined {
             hydro_id,
@@ -1799,7 +1847,7 @@ fn energy_conversion_error(err: &EnergyConversionError) -> String {
             q_max,
         } => format!(
             "{}: max_turbined_m3s deve ser >= 0; recebido {q_max}",
-            EntityLabel::hydro(hydro_name, *hydro_id)
+            cite(&EntityLabel::hydro(hydro_name, *hydro_id))
         ),
         EnergyConversionError::NonPositiveEquivalentHead {
             hydro_id,
@@ -1807,7 +1855,7 @@ fn energy_conversion_error(err: &EnergyConversionError) -> String {
             h_eq,
         } => format!(
             "{} tem queda equivalente não positiva h_eq={h_eq}",
-            EntityLabel::hydro(hydro_name, *hydro_id)
+            cite(&EntityLabel::hydro(hydro_name, *hydro_id))
         ),
         EnergyConversionError::NonPositiveMeanEquivalentHead {
             hydro_id,
@@ -1818,7 +1866,7 @@ fn energy_conversion_error(err: &EnergyConversionError) -> String {
              corrija sua geometria ou o canal de fuga, ou forneça \
              integrated_equivalent_productivity_mw_per_m3s em \
              system/hydro_energy_productivity.parquet",
-            EntityLabel::hydro(hydro_name, *hydro_id)
+            cite(&EntityLabel::hydro(hydro_name, *hydro_id))
         ),
         EnergyConversionError::ForebayTableInvalid { message, .. } => {
             format!("falha ao construir a tabela de nível de montante: {message}")
@@ -1839,12 +1887,12 @@ fn energy_conversion_error(err: &EnergyConversionError) -> String {
             hydro_name,
             stage,
         } => format!(
-            "não é possível derivar ρ_eq de {}, com modelo FPHA, para o estágio {stage}: não há \
+            "não é possível derivar ρ_eq da {}, com modelo FPHA, para o estágio {stage}: não há \
              um par de geometria VHA + ρ_esp e não existe linha de substituição. Correção: (1) \
              forneça linhas de geometria do reservatório (VHA) e specific_productivity (ρ_esp) \
              para esta UHE, (2) adicione uma linha em system/hydro_energy_productivity.parquet \
              ou (3) altere o generation_model da UHE para outro modelo que não seja FPHA.",
-            EntityLabel::hydro(hydro_name, *hydro_id)
+            cite(&EntityLabel::hydro(hydro_name, *hydro_id))
         ),
     }
 }
@@ -1876,15 +1924,20 @@ fn residual_derivation_reason(reason: &ResidualDerivationReason) -> String {
     match reason {
         ResidualDerivationReason::NoResolvableSeason { hydro, stage_id } => format!(
             "{hydro} stage_id={stage_id} tem ordem do modelo AR > 0 ou componente anual, mas \
-             nenhum período sazonal resolvível; não é possível derivar residual_std_ratio"
+             nenhum período sazonal resolvível; não é possível derivar residual_std_ratio",
+            hydro = cite(hydro)
         ),
         ResidualDerivationReason::SingularClosure { hydro } => {
-            format!("o fechamento de residual_std_ratio é singular para {hydro}")
+            format!(
+                "o fechamento de residual_std_ratio é singular para a {hydro}",
+                hydro = cite(hydro)
+            )
         }
         ResidualDerivationReason::NonFiniteResidualRatio { hydro, season } => format!(
-            "o residual_std_ratio derivado não é finito para {hydro} season={season}: os \
+            "o residual_std_ratio derivado não é finito para a {hydro} season={season}: os \
              coeficientes implicam um processo não estacionário (a variância residual implícita \
-             1 - sum(psi*rho) é negativa)"
+             1 - sum(psi*rho) é negativa)",
+            hydro = cite(hydro)
         ),
     }
 }
@@ -2440,7 +2493,7 @@ fn hydros_reason(reason: &HydrosReason) -> String {
             format!("{name} deve ser finito e >= 0; recebido {value}")
         }
         HydrosReason::InfluenceListedTwice { hydro, list } => {
-            format!("{hydro} está listada mais de uma vez em {list}")
+            format!("{hydro} está listada mais de uma vez em {list}", hydro = cite(hydro))
         }
         HydrosReason::InfluenceListsItself => "a UHE lista a si mesma em outflow_influences; a vazão \
              defluente da própria UHE é definida por own_outflow_factor, e não por ela listar a si mesma"
@@ -2517,7 +2570,7 @@ fn penalties_reason(reason: &PenaltiesReason) -> String {
             defect,
         } => format!(
             "{}, estágio {stage_id}: {}",
-            EntityLabel::new(*kind, None, *id),
+            cite(&EntityLabel::new(*kind, None, *id)),
             penalty_defect(*defect)
         ),
         PenaltiesReason::DeficitCurve { defect } => deficit_curve_defect(defect),
