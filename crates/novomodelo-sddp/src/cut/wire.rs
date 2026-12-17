@@ -44,6 +44,7 @@
 //! payload before it deserializes.
 
 use crate::SddpError;
+use crate::validation_reason::ValidationReason;
 
 // ---------------------------------------------------------------------------
 // Wire version and record-tag constants
@@ -174,16 +175,16 @@ pub fn deserialize_cut(buf: &[u8], n_state: usize) -> Result<(CutWireHeader, Vec
 
     let version = buf[0];
     if version != CUT_WIRE_FORMAT_TAG {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "cut_wire: unsupported version {version}"
-        )));
+        ))));
     }
 
     let record_tag = buf[13];
     if record_tag != RECORD_TAG_CUT {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "cut_wire: expected cut record (tag {RECORD_TAG_CUT}), got tag {record_tag}"
-        )));
+        ))));
     }
 
     let slot_index = u32::from_ne_bytes([buf[1], buf[2], buf[3], buf[4]]);
@@ -756,7 +757,7 @@ mod tests {
         match result {
             Err(SddpError::Validation(msg)) => {
                 assert!(
-                    msg.contains("unsupported version"),
+                    msg.to_string().contains("unsupported version"),
                     "error message must contain 'unsupported version', got: {msg}"
                 );
             }
@@ -805,6 +806,7 @@ mod tests {
         let result = deserialize_cut(&buf, n_state);
         match result {
             Err(SddpError::Validation(msg)) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("wire") || msg.contains("version") || msg.contains("unsupported"),
                     "error message must describe a wire version problem, got: {msg}"

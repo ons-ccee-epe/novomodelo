@@ -182,6 +182,7 @@ mod tests {
         reconcile_result_with_max,
     };
     use crate::SddpError;
+    use crate::ValidationReason;
     use crate::config::ShutdownSource;
     use crate::convergence::convergence::ConvergenceMonitor;
     use crate::forward::{ForwardResult, SyncResult};
@@ -375,7 +376,9 @@ mod tests {
         };
         let mut scratch = [0_i32];
         let out = reconcile_error_flag(
-            Err(SddpError::Validation("local".to_string())),
+            Err(SddpError::Validation(ValidationReason::Internal(
+                "local".to_owned(),
+            ))),
             &comm,
             &mut scratch,
         );
@@ -429,7 +432,12 @@ mod tests {
     fn lockstep_agreement_every_rank_gets_err_when_one_fails() {
         let ranks: [(Result<(), SddpError>, i32); 3] = [
             (Ok(()), 1),
-            (Err(SddpError::Validation("rank1 failed".to_string())), 0),
+            (
+                Err(SddpError::Validation(ValidationReason::Internal(
+                    "rank1 failed".to_owned(),
+                ))),
+                0,
+            ),
             (Ok(()), 1),
         ];
         for (local_ok, peer_flag) in ranks {
@@ -552,7 +560,9 @@ mod tests {
         let mut scratch = [0_i32];
         assert!(matches!(
             reconcile_error_flag(
-                Err(SddpError::Validation("boom".to_string())),
+                Err(SddpError::Validation(ValidationReason::Internal(
+                    "boom".to_owned()
+                ))),
                 &erroring,
                 &mut scratch,
             ),
@@ -835,7 +845,9 @@ mod tests {
         let out = reconcile_result_with_max(Ok(7_usize), 12.5, &comm);
         assert_eq!(out.ok(), Some((7, 12.5)));
         let err = reconcile_result_with_max::<usize, _>(
-            Err(SddpError::Validation("local".to_string())),
+            Err(SddpError::Validation(ValidationReason::Internal(
+                "local".to_owned(),
+            ))),
             12.5,
             &comm,
         );

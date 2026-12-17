@@ -1,0 +1,2 @@
+error: I/O error in /nonexistent/novomodelo-golden-case: case directory does not exist
+  -> check that the path exists and you have read/write permissions

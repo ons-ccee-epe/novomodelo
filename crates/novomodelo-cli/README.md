@@ -67,6 +67,63 @@ schedulers by inspecting the process exit code. `CliError` also carries the
 - **`novomodelo validate --json`** prints a single JSON object to stdout — stdout is
   reserved for machine-readable output.
 
+## Portuguese (pt-BR) build
+
+```bash
+cargo build -p novomodelo-cli --release --features pt-br
+```
+
+The resulting binary prints progress, summaries, run messages, `init`, `validate`,
+`schema` and `version` text, validation findings, library error messages,
+library warnings, `--help` text and command-line parse errors in Brazilian
+Portuguese.
+
+Nothing else changes. Files written to disk, `validate --json` stdout, and the
+case files `init` generates are identical to the English build. There is no
+runtime language switch: the language is fixed when the binary is compiled.
+Published release binaries are English.
+
+### Text that stays in English
+
+- Internal invariant text that only a software defect can trigger, printed as
+  received inside the translated error message.
+- The text of a hydro production-function (FPHA) fitting error that input
+  validation rules out before fitting, printed inside the translated message.
+- Text from the JSON reader (serde) inside a parse or schema error, printed
+  after the Portuguese position (for example `dado inválido na linha 30, coluna
+  23: unknown variant ...`).
+- Text from the Arrow and Parquet reader inside a parse error.
+- Free-form details that some errors carry, printed as received inside a
+  translated frame: the reason of an invalid reservoir-filling setting, the
+  detail of a violated file constraint, the reason of a missing scenario
+  source, the message of an invalid forebay table, and the operation named by
+  an oversized MPI payload.
+- The entity names that open a block-bounds finding: `Thermal`, `Hydro` (also
+  the name of a hydro unit group), `Line`, `Pumping`, `Contract`, `Bus`,
+  `NonControllableSource` and `GenericConstraint`.
+- The state-family names of the boundary reconciliation report, printed as the
+  report's tokens: `storage`, `inflow-lag`, `transit-bucket`, `anticipated` and
+  `other-identity`.
+- The details of an error while writing output files or reading a policy
+  checkpoint (the message and the operating-system cause), printed after a
+  Portuguese sentence that names the file or entity; for example
+  `unsupported checkpoint manifest format_version ...`.
+- Warnings from the stochastic-model export step, printed after the
+  translated label.
+- The `HistoricalResiduals` token in the warning about a scenario tree with
+  fewer historical windows than the branching factor.
+- The stock English text of the partially-resolved-groups warning, printed
+  only when the build cannot decode the groups it carries.
+- Library `info` and `debug` events.
+- Tracing field names, and the `INFO`, `DEBUG` and `TRACE` level labels.
+- Solver, serde, postcard, MPI and operating-system messages.
+- Rust panic messages.
+- A command-line parse error whose shape the build does not translate, printed
+  whole in English.
+- Identifiers: command and flag names, usage syntax (`[OPTIONS]`, `<COMMAND>`,
+  `<CASE_DIR>`), possible-value names, file and directory paths, JSON keys and
+  values, rule IDs, and `termination_reason` values.
+
 ## `novomodelo init`
 
 Scaffolds a new case directory from a built-in template. This is the recommended

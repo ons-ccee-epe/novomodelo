@@ -21,7 +21,11 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod common;
-use common::{case_dir, copy_dir_recursive, novomodelo, restamp_policy_version};
+use common::golden::{Rule, assert_golden, normalize, render_cases};
+use common::i18n::{Active as T, ErrorText};
+use common::{
+    case_dir, copy_dir_recursive, novomodelo, novomodelo_scrubbed, restamp_policy_version,
+};
 
 enum Outcome {
     BracketedRefusal { kind: &'static str },
@@ -46,10 +50,14 @@ impl Outcome {
 
     fn marker(&self) -> Option<&'static str> {
         match self {
-            Outcome::Warning => Some("warning:"),
+            Outcome::Warning => Some(T::WARNING_LABEL),
             Outcome::BracketedRefusal { .. } | Outcome::PlainRefusal => None,
         }
     }
+}
+
+const fn by_locale(en: &'static str, pt: &'static str) -> &'static str {
+    if cfg!(feature = "pt-br") { pt } else { en }
 }
 
 struct ParityRow {
@@ -68,7 +76,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "InvalidValue",
         },
-        fragment: "travel_time_hours must be finite and >= 0.0",
+        fragment: by_locale(
+            "travel_time_hours must be finite and >= 0.0",
+            "travel_time_hours deve ser finito e >= 0.0",
+        ),
     },
     ParityRow {
         name: "travel_time_release_before_downstream_entry",
@@ -77,7 +88,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "has not reached Operating status there",
+        fragment: by_locale(
+            "has not reached Operating status there",
+            "ainda não entrou em operação (Operating) nesse estágio",
+        ),
     },
     ParityRow {
         name: "pumping_station_active_after_endpoint_exit",
@@ -86,7 +100,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "is not Operating there",
+        fragment: by_locale(
+            "is not Operating there",
+            "não está em operação nesse estágio",
+        ),
     },
     ParityRow {
         name: "season_overlap_within_one_level",
@@ -95,7 +112,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "overlap within one resolution level",
+        fragment: by_locale(
+            "overlap within one resolution level",
+            "se sobrepõem dentro de um mesmo nível de resolução",
+        ),
     },
     ParityRow {
         name: "generic_constraint_repeated_block_argument",
@@ -104,7 +124,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "repeated block argument in variable",
+        fragment: by_locale(
+            "repeated block argument in variable",
+            "argumento de patamar repetido na variável",
+        ),
     },
     ParityRow {
         name: "stage_volume_term_with_a_block_argument",
@@ -113,7 +136,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "does not accept a block argument",
+        fragment: by_locale(
+            "does not accept a block argument",
+            "não aceita argumento de patamar",
+        ),
     },
     ParityRow {
         name: "stage_volume_term_beside_a_per_block_term",
@@ -122,7 +148,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "cannot appear beside a stage-volume term",
+        fragment: by_locale(
+            "cannot appear beside a stage-volume term",
+            "não pode aparecer junto de um termo de volume do estágio",
+        ),
     },
     ParityRow {
         name: "stage_volume_constraint_with_a_per_block_parameter",
@@ -131,7 +160,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "takes no coefficient or bound that varies by block",
+        fragment: by_locale(
+            "takes no coefficient or bound that varies by block",
+            "não aceita coeficiente nem limite que varie por patamar",
+        ),
     },
     ParityRow {
         name: "stage_volume_constraint_with_a_block_bounds_row",
@@ -140,7 +172,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "takes one row per stage with a null block_id",
+        fragment: by_locale(
+            "takes one row per stage with a null block_id",
+            "aceita uma linha por estágio com block_id nulo",
+        ),
     },
     ParityRow {
         name: "stage_volume_constraint_reading_hydro_availability",
@@ -149,7 +184,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "`hydro_availability(0)` cannot appear beside a stage-volume term",
+        fragment: by_locale(
+            "`hydro_availability(0)` cannot appear beside a stage-volume term",
+            "`hydro_availability(0)` não pode aparecer junto de um termo de volume do estágio",
+        ),
     },
     ParityRow {
         name: "stage_volume_constraint_reading_a_bus_load_without_a_block",
@@ -158,7 +196,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "`bus_load_value(0)` cannot appear beside a stage-volume term",
+        fragment: by_locale(
+            "`bus_load_value(0)` cannot appear beside a stage-volume term",
+            "`bus_load_value(0)` não pode aparecer junto de um termo de volume do estágio",
+        ),
     },
     ParityRow {
         name: "input_parquet_with_a_misspelled_column",
@@ -167,7 +208,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "unknown column \"max_turbined_m3\"; did you mean \"max_turbined_m3s\"?",
+        fragment: by_locale(
+            "unknown column \"max_turbined_m3\"; did you mean \"max_turbined_m3s\"?",
+            "coluna desconhecida \"max_turbined_m3\"; você quis dizer \"max_turbined_m3s\"?",
+        ),
     },
     ParityRow {
         name: "bus_deficit_override_incomplete_key",
@@ -176,7 +220,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "lists segment_index [0] but bus 0 has 2 deficit segment(s)",
+        fragment: by_locale(
+            "lists segment_index [0] but the bus has 2 deficit segment(s)",
+            "lista segment_index [0], mas o barramento tem 2 segmentos de déficit",
+        ),
     },
     ParityRow {
         name: "policy_path_empty",
@@ -185,7 +232,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "indica o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_path_current_directory",
@@ -194,7 +244,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "indica o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_path_parent_directory",
@@ -203,63 +256,90 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "indica o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_path_naming_the_output_directory",
         base_case: "1dtoy",
         mutate: output_directory_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "indica o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_path_climbing_back_into_the_output_directory",
         base_case: "1dtoy",
         mutate: climbing_back_into_the_output_directory_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "indica o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_directory_holding_an_unrecognized_file",
         base_case: "1dtoy",
         mutate: unrecognized_file_in_the_policy_directory,
         outcome: Outcome::PlainRefusal,
-        fragment: "is not part of a checkpoint",
+        fragment: by_locale(
+            "is not part of a checkpoint",
+            "não faz parte de um checkpoint",
+        ),
     },
     ParityRow {
         name: "policy_path_inside_a_simulation_family_directory",
         base_case: "1dtoy",
         mutate: simulation_family_child_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "lies inside simulation/costs, which a run removes whole",
+        fragment: by_locale(
+            "lies inside simulation/costs, which a run removes whole",
+            "fica dentro de simulation/costs, que uma execução remove por inteiro",
+        ),
     },
     ParityRow {
         name: "policy_path_naming_the_simulation_solver_directory",
         base_case: "1dtoy",
         mutate: simulation_solver_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "names simulation/solver, which holds files a run writes",
+        fragment: by_locale(
+            "names simulation/solver, which holds files a run writes",
+            "indica simulation/solver, que contém arquivos que uma execução grava",
+        ),
     },
     ParityRow {
         name: "policy_path_containing_a_cleared_directory",
         base_case: "1dtoy",
         mutate: simulation_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "contains simulation/costs, which a run removes whole",
+        fragment: by_locale(
+            "contains simulation/costs, which a run removes whole",
+            "contém simulation/costs, que uma execução remove por inteiro",
+        ),
     },
     ParityRow {
         name: "policy_path_containing_the_training_solver_directory",
         base_case: "1dtoy",
         mutate: training_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "contains training/solver, which holds files a run writes",
+        fragment: by_locale(
+            "contains training/solver, which holds files a run writes",
+            "contém training/solver, que contém arquivos que uma execução grava",
+        ),
     },
     ParityRow {
         name: "historical_forward_scheme_without_inflow_history",
         base_case: "1dtoy",
         mutate: historical_forward_scheme,
         outcome: Outcome::PlainRefusal,
-        fragment: "no valid historical windows found",
+        fragment: by_locale(
+            "no valid historical windows found",
+            "nenhuma janela histórica válida encontrada",
+        ),
     },
     ParityRow {
         name: "stopping_rules_without_iteration_limit_rule",
@@ -268,7 +348,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "field training.stopping_rules: must contain an iteration_limit rule",
+        fragment: by_locale(
+            "field training.stopping_rules: must contain an iteration_limit rule",
+            "campo training.stopping_rules: deve conter um critério de parada iteration_limit",
+        ),
     },
     ParityRow {
         name: "empty_stopping_rules",
@@ -277,65 +360,82 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "field training.stopping_rules: must contain an iteration_limit rule",
+        fragment: by_locale(
+            "field training.stopping_rules: must contain an iteration_limit rule",
+            "campo training.stopping_rules: deve conter um critério de parada iteration_limit",
+        ),
     },
     ParityRow {
         name: "warm_start_policy_from_another_version",
         base_case: "1dtoy",
         mutate: warm_start_policy_from_another_version,
         outcome: Outcome::PlainRefusal,
-        fragment: "policy was written by",
+        fragment: by_locale("policy was written by", "a política foi gravada por"),
     },
     ParityRow {
         name: "resume_policy_from_another_version",
         base_case: "1dtoy",
         mutate: resume_policy_from_another_version,
         outcome: Outcome::PlainRefusal,
-        fragment: "policy was written by",
+        fragment: by_locale("policy was written by", "a política foi gravada por"),
     },
     ParityRow {
         name: "resume_without_the_trial_state_history",
         base_case: "1dtoy",
         mutate: resume_without_the_trial_state_history,
         outcome: Outcome::PlainRefusal,
-        fragment: "resume needs the trial-state history of \
-                   training.cut_selection.selection.method = level1",
+        fragment: by_locale(
+            "resume needs the trial-state history of \
+             training.cut_selection.selection.method = level1",
+            "a retomada exige o histórico de estados visitados de \
+             training.cut_selection.selection.method = level1",
+        ),
     },
     ParityRow {
         name: "resume_from_a_partial_policy",
         base_case: "deterministic/d13-generic-constraint",
         mutate: resume_from_a_partial_policy,
         outcome: Outcome::PlainRefusal,
-        fragment: "resume needs a whole checkpoint",
+        fragment: by_locale(
+            "resume needs a whole checkpoint",
+            "a retomada exige um checkpoint completo",
+        ),
     },
     ParityRow {
         name: "resume_over_a_changed_boundary",
         base_case: "1dtoy",
         mutate: resume_over_a_changed_boundary,
         outcome: Outcome::PlainRefusal,
-        fragment: "resume needs the policy.boundary and modeling.cost_scale_factor the \
-                   interrupted run used",
+        fragment: by_locale(
+            "resume needs the policy.boundary and modeling.cost_scale_factor the \
+             interrupted run used",
+            "a retomada exige a policy.boundary e o modeling.cost_scale_factor usados pela \
+             execução interrompida",
+        ),
     },
     ParityRow {
         name: "simulation_only_policy_from_another_version",
         base_case: "1dtoy",
         mutate: simulation_only_policy_from_another_version,
         outcome: Outcome::PlainRefusal,
-        fragment: "policy was written by",
+        fragment: by_locale("policy was written by", "a política foi gravada por"),
     },
     ParityRow {
         name: "warm_start_without_a_policy_directory",
         base_case: "1dtoy",
         mutate: warm_start_without_a_policy_directory,
         outcome: Outcome::PlainRefusal,
-        fragment: "Policy directory not found",
+        fragment: by_locale(
+            "Policy directory not found",
+            "Diretório da política não encontrado",
+        ),
     },
     ParityRow {
         name: "simulation_only_policy_with_unused_stored_bases",
         base_case: "1dtoy",
         mutate: simulation_only_policy_with_unused_stored_bases,
         outcome: Outcome::Warning,
-        fragment: "stored bases not used",
+        fragment: by_locale("stored bases not used", "bases armazenadas não usadas"),
     },
     ParityRow {
         name: "removed_selection_method_lml1",
@@ -373,45 +473,70 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: lookback_window_below_the_check_frequency,
         outcome: Outcome::PlainRefusal,
-        fragment: "cut_selection config error: cut_selection.lookback_iterations (1) \
-                   must be >= cut_selection.check_frequency (2)",
+        fragment: by_locale(
+            "cut_selection config error: cut_selection.lookback_iterations (1) \
+             must be >= cut_selection.check_frequency (2)",
+            "erro na configuração de cut_selection: cut_selection.lookback_iterations (1) \
+             deve ser >= cut_selection.check_frequency (2)",
+        ),
     },
     ParityRow {
         name: "negative_row_activity_tolerance",
         base_case: "1dtoy",
         mutate: negative_row_activity_tolerance,
         outcome: Outcome::PlainRefusal,
-        fragment: "cut_selection config error: cut_selection.row_activity_tolerance \
-                   must be finite and >= 0 (got -1)",
+        fragment: by_locale(
+            "cut_selection config error: cut_selection.row_activity_tolerance \
+             must be finite and >= 0 (got -1)",
+            "erro na configuração de cut_selection: cut_selection.row_activity_tolerance \
+             deve ser finito e >= 0; recebido -1",
+        ),
     },
     ParityRow {
         name: "violation_tolerance_below_the_solver_tolerance",
         base_case: "1dtoy",
         mutate: violation_tolerance_below_the_solver_tolerance,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.selection.violation_tolerance (0.0000000001) is a \
-                   relative factor and must be at least the primal feasibility tolerance of \
-                   the backward solver profile",
+        fragment: by_locale(
+            "training.cut_selection.selection.violation_tolerance (0.0000000001) is a \
+             relative factor and must be at least the primal feasibility tolerance of \
+             the backward solver profile",
+            "training.cut_selection.selection.violation_tolerance (0.0000000001) é um fator \
+             relativo e deve ser no mínimo igual à tolerância de viabilidade primal do perfil \
+             do solver da fase backward",
+        ),
     },
     ParityRow {
         name: "active_row_cap_with_dynamic_selection",
         base_case: "1dtoy",
         mutate: active_row_cap_with_dynamic_selection,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.max_active_per_stage is inadmissible with the \
-                   dynamic cut selection method; a lazy solve takes its candidates from the \
-                   active rows and dynamic runs no selection pass, so an evicted row never \
-                   returns — remove the cap, or use the `level1` method",
+        fragment: by_locale(
+            "training.cut_selection.max_active_per_stage is inadmissible with the \
+             dynamic cut selection method; a lazy solve takes its candidates from the \
+             active rows and dynamic runs no selection pass, so an evicted row never \
+             returns — remove the cap, or use the `level1` method",
+            "training.cut_selection.max_active_per_stage é inadmissível com o método de \
+             seleção de cortes dynamic; uma resolução preguiçosa (lazy) obtém seus candidatos \
+             das linhas ativas e o dynamic não executa a seleção, então uma linha removida \
+             nunca retorna — remova o limite ou use o método `level1`",
+        ),
     },
     ParityRow {
         name: "active_row_cap_with_enumerated_training",
         base_case: "1dtoy",
         mutate: active_row_cap_with_enumerated_training,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.max_active_per_stage is inadmissible under \
-                   enumerated forward traversal; enumerated traversal records no binding \
-                   activity, so the cap would evict by generation order alone — remove the \
-                   cap, or use sampled forward selection",
+        fragment: by_locale(
+            "training.cut_selection.max_active_per_stage is inadmissible under \
+             enumerated forward traversal; enumerated traversal records no binding \
+             activity, so the cap would evict by generation order alone — remove the \
+             cap, or use sampled forward selection",
+            "training.cut_selection.max_active_per_stage é inadmissível sob a travessia \
+             forward enumerada; a travessia enumerada não registra a atividade na solução dos \
+             cortes, então o limite removeria apenas pela ordem de geração — remova o limite \
+             ou use a seleção forward amostrada",
+        ),
     },
     ParityRow {
         name: "lognormal_3p_with_an_external_training_scheme",
@@ -432,7 +557,10 @@ const ROWS: &[ParityRow] = &[
         base_case: "deterministic/d26-estimated-par2",
         mutate: lognormal_3p_with_a_historical_residuals_stage,
         outcome: Outcome::PlainRefusal,
-        fragment: "stages[].sampling_method = \"historical_residuals\" (stage 0)",
+        fragment: by_locale(
+            "stages[].sampling_method = \"historical_residuals\" (stage 0)",
+            "stages[].sampling_method = \"historical_residuals\" (estágio 0)",
+        ),
     },
     ParityRow {
         name: "lognormal_3p_with_enumerated_training",
@@ -453,16 +581,25 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: dynamic_simulation_over_deactivated_cuts,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.selection.method = dynamic cannot simulate \
-                   simulation.cut_set = all over this policy: pool",
+        fragment: by_locale(
+            "training.cut_selection.selection.method = dynamic cannot simulate \
+             simulation.cut_set = all over this policy: pool",
+            "training.cut_selection.selection.method = dynamic não pode simular \
+             simulation.cut_set = all sobre esta política: o conjunto",
+        ),
     },
     ParityRow {
         name: "dynamic_simulation_over_deactivated_boundary_cuts",
         base_case: "1dtoy",
         mutate: dynamic_simulation_over_deactivated_boundary_cuts,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.selection.method = dynamic cannot simulate \
-                   simulation.cut_set = all over this policy: the policy.boundary pool holds",
+        fragment: by_locale(
+            "training.cut_selection.selection.method = dynamic cannot simulate \
+             simulation.cut_set = all over this policy: the policy.boundary pool holds",
+            "training.cut_selection.selection.method = dynamic não pode simular \
+             simulation.cut_set = all sobre esta política: o conjunto da policy.boundary \
+             contém",
+        ),
     },
     ParityRow {
         name: "unknown_simulation_cut_set",
@@ -479,10 +616,16 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: violation_tolerance_below_the_simulation_solver_tolerance,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.selection.violation_tolerance (0.00000001) is a \
-                   relative factor and must be at least the primal feasibility tolerance of \
-                   the simulation solver profile (0.0000001); raise it, or omit it to use \
-                   each phase's solver tolerance",
+        fragment: by_locale(
+            "training.cut_selection.selection.violation_tolerance (0.00000001) is a \
+             relative factor and must be at least the primal feasibility tolerance of \
+             the simulation solver profile (0.0000001); raise it, or omit it to use \
+             each phase's solver tolerance",
+            "training.cut_selection.selection.violation_tolerance (0.00000001) é um fator \
+             relativo e deve ser no mínimo igual à tolerância de viabilidade primal do perfil \
+             do solver da fase simulação (0.0000001); aumente-o, ou omita-o para usar a \
+             tolerância do solver de cada fase",
+        ),
     },
     ParityRow {
         name: "null_row_activity_tolerance",
@@ -498,7 +641,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "does not cover its storage range",
+        fragment: by_locale(
+            "does not cover its storage range",
+            "não cobre seu intervalo de armazenamento",
+        ),
     },
     ParityRow {
         name: "boundary_file_missing",
@@ -507,7 +653,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "FileNotFound",
         },
-        fragment: "not found in case directory",
+        fragment: by_locale(
+            "not found in case directory",
+            "não encontrado no diretório do caso",
+        ),
     },
     ParityRow {
         name: "boundary_file_sets_mixed",
@@ -516,7 +665,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "is present together with the deprecated",
+        fragment: by_locale(
+            "is present together with the deprecated",
+            "está presente junto com",
+        ),
     },
     ParityRow {
         name: "post_study_calendars_with_legacy_files",
@@ -525,8 +677,12 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "declares a post_study_* list, but the case reads its boundary data from \
-                   the deprecated",
+        fragment: by_locale(
+            "declares a post_study_* list, but the case reads its boundary data from the \
+             deprecated",
+            "declara uma lista post_study_*, mas o caso lê suas condições de contorno do \
+             conjunto de arquivos obsoleto",
+        ),
     },
     ParityRow {
         name: "boundary_conditions_unknown_field",
@@ -534,6 +690,58 @@ const ROWS: &[ParityRow] = &[
         mutate: boundary_conditions_unknown_field,
         outcome: Outcome::BracketedRefusal { kind: "ParseError" },
         fragment: "unknown field",
+    },
+];
+
+struct Probe {
+    name: &'static str,
+    base_case: &'static str,
+    mutate: fn(&Path),
+    exit_code: i32,
+}
+
+const PROBES: &[Probe] = &[
+    Probe {
+        name: "negative-storage",
+        base_case: "1dtoy",
+        mutate: negative_max_storage,
+        exit_code: 1,
+    },
+    Probe {
+        name: "unknown-enum-value",
+        base_case: "1dtoy",
+        mutate: unknown_selection_method,
+        exit_code: 1,
+    },
+    Probe {
+        name: "empty-stopping-rules",
+        base_case: "deterministic/d01-thermal-dispatch",
+        mutate: empty_stopping_rules,
+        exit_code: 1,
+    },
+    Probe {
+        name: "truncated-json",
+        base_case: "1dtoy",
+        mutate: truncated_hydros_json,
+        exit_code: 1,
+    },
+    Probe {
+        name: "setup-refusal",
+        base_case: "1dtoy",
+        mutate: lognormal_3p_with_enumerated_training,
+        exit_code: 1,
+    },
+    Probe {
+        name: "stochastic-error",
+        base_case: "1dtoy",
+        mutate: historical_forward_scheme,
+        exit_code: 1,
+    },
+    Probe {
+        name: "policy-load-warning",
+        base_case: "1dtoy",
+        mutate: simulation_only_policy_with_unused_stored_bases,
+        exit_code: 0,
     },
 ];
 
@@ -1122,6 +1330,24 @@ fn boundary_conditions_unknown_field(case: &Path) {
     });
 }
 
+fn negative_max_storage(case: &Path) {
+    edit_json(&case.join("system/hydros.json"), |hydros| {
+        hydros["hydros"][0]["reservoir"]["max_storage_hm3"] = json!(-5);
+    });
+}
+
+fn unknown_selection_method(case: &Path) {
+    edit_json(&case.join("config.json"), |config| {
+        config["training"]["selection"]["method"] = json!("bogus");
+    });
+}
+
+fn truncated_hydros_json(case: &Path) {
+    let hydros = case.join("system/hydros.json");
+    let bytes = fs::read(&hydros).unwrap();
+    fs::write(hydros, &bytes[..40]).unwrap();
+}
+
 struct Observed<'a> {
     code: Option<i32>,
     text: &'a str,
@@ -1159,7 +1385,7 @@ fn parity_violations(
         violations.push(format!("run exited {:?}, expected {expected}", run.code));
     }
     for (command, observed) in [("validate", validate), ("run", run)] {
-        if observed.text.contains("report this at") {
+        if observed.text.contains(T::REPORT_HINT) {
             violations.push(format!("{command} printed bug-report text"));
         }
     }
@@ -1177,8 +1403,7 @@ fn parity_violations(
         )),
         _ => {}
     }
-    if run.text.contains("run `novomodelo validate")
-        && (validate.code != Some(1) || validate_tail.is_none())
+    if run.text.contains(T::VALIDATE_HINT) && (validate.code != Some(1) || validate_tail.is_none())
     {
         violations.push(
             "run printed the validate hint but validate does not reproduce the refusal".into(),
@@ -1256,6 +1481,38 @@ fn a_resume_over_the_boundary_it_was_interrupted_over_validates() {
 }
 
 #[test]
+fn payload_probes_match_golden() {
+    let cases: Vec<(&str, Vec<String>)> = PROBES
+        .iter()
+        .map(|probe| {
+            let dir = TempDir::new().unwrap();
+            copy_dir_recursive(&case_dir(probe.base_case), dir.path());
+            (probe.mutate)(dir.path());
+            let output = novomodelo_scrubbed()
+                .arg("validate")
+                .arg(dir.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(probe.exit_code),
+                "{}: {stdout}",
+                probe.name
+            );
+            let mask = Rule::Substitute {
+                expected: dir.path().display().to_string(),
+                placeholder: "<CASE>",
+            };
+            let masked = normalize(&stdout, &[mask]);
+            (probe.name, masked.lines().map(str::to_owned).collect())
+        })
+        .collect();
+
+    assert_golden("e2e/payload-probes.stdout", &render_cases(&cases));
+}
+
+#[test]
 fn parity_check_flags_a_refusal_validate_does_not_reproduce() {
     let row = &ROWS[0];
     let mutated = mutated_case(row);
@@ -1270,7 +1527,10 @@ fn parity_check_flags_a_refusal_validate_does_not_reproduce() {
     );
 }
 
-const HINT: &str = "  -> run `novomodelo validate <CASE_DIR>` for a full diagnostic report\n";
+fn hint_line() -> String {
+    format!("  -> {}\n", T::VALIDATE_HINT)
+}
+
 const BRACKETED_FRAGMENT: &str = "travel_time_hours must be finite";
 const PLAIN_FRAGMENT: &str = "V2.1: seasonless historical stage";
 const WARNING_FRAGMENT: &str = "stored basis is stale";
@@ -1305,13 +1565,14 @@ fn parity_check_holds_for_each_outcome_shape() {
         (
             1,
             "Validation: 1 errors, 0 warnings in /case\n\
-             error: [InvalidValue] system/hydros.json (Hydro 0): Hydro 0: travel_time_hours must be finite and >= 0.0, got -1\n",
+             error: [InvalidValue] system/hydros.json: Hydro \"UHE1\" (id=0): travel_time_hours must be finite and >= 0.0, got -1\n",
         ),
         (
             1,
             &format!(
                 "Loading case: /case\n\
-                 error: constraint violation: [InvalidValue] system/hydros.json (Hydro 0): Hydro 0: travel_time_hours must be finite and >= 0.0, got -1\n{HINT}"
+                 error: constraint violation: [InvalidValue] system/hydros.json: Hydro \"UHE1\" (id=0): travel_time_hours must be finite and >= 0.0, got -1\n{}",
+                hint_line()
             ),
         ),
     );
@@ -1329,7 +1590,8 @@ fn parity_check_holds_for_each_outcome_shape() {
             1,
             &format!(
                 "Loading case: /case\n\
-                 error: stochastic error: insufficient data: V2.1: seasonless historical stages for hydro 3\n{HINT}"
+                 error: stochastic error: insufficient data: V2.1: seasonless historical stages for hydro 3\n{}",
+                hint_line()
             ),
         ),
     );
@@ -1340,10 +1602,19 @@ fn parity_check_holds_for_each_outcome_shape() {
         WARNING_FRAGMENT,
         (
             0,
-            "Validation: 0 errors, 1 warnings in /case\n\
-             warning: policy/manifest.bin (basis 2): stored basis is stale\n",
+            &format!(
+                "Validation: 0 errors, 1 warnings in /case\n\
+                 {} policy/manifest.bin (basis 2): stored basis is stale\n",
+                T::WARNING_LABEL
+            ),
         ),
-        (0, "Loading case: /case\nwarning: stored basis is stale\n"),
+        (
+            0,
+            &format!(
+                "Loading case: /case\n{} stored basis is stale\n",
+                T::WARNING_LABEL
+            ),
+        ),
     );
     assert!(warning.is_empty(), "warning: {warning:?}");
 }
@@ -1357,12 +1628,13 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
         BRACKETED_FRAGMENT,
         (
             1,
-            "error: [InvalidValue] system/hydros.json (Hydro 0): Hydro 0: travel_time_hours must be finite\n",
+            "error: [InvalidValue] system/hydros.json: Hydro \"UHE1\" (id=0): travel_time_hours must be finite\n",
         ),
         (
             1,
             &format!(
-                "error: constraint violation: Hydro 0: travel_time_hours must be finite\n{HINT}"
+                "error: constraint violation: Hydro \"UHE1\" (id=0): travel_time_hours must be finite\n{}",
+                hint_line()
             ),
         ),
     );
@@ -1383,7 +1655,8 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
         (
             1,
             &format!(
-                "error: stochastic error: insufficient data: V2.1: seasonless historical stages for hydro 4\n{HINT}"
+                "error: stochastic error: insufficient data: V2.1: seasonless historical stages for hydro 4\n{}",
+                hint_line()
             ),
         ),
     );
@@ -1399,9 +1672,12 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
         WARNING_FRAGMENT,
         (
             0,
-            "warning: policy/manifest.bin (basis 2): stored basis is stale\n",
+            &format!(
+                "{} policy/manifest.bin (basis 2): stored basis is stale\n",
+                T::WARNING_LABEL
+            ),
         ),
-        (1, "warning: stored basis is stale\n"),
+        (1, &format!("{} stored basis is stale\n", T::WARNING_LABEL)),
     );
     assert!(
         warning_run_fails.iter().any(|v| v.contains("run exited")),
@@ -1415,7 +1691,7 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
             0,
             "Validation: 0 errors, 0 warnings in /case\nnote: stored basis is stale\n",
         ),
-        (0, "warning: stored basis is stale\n"),
+        (0, &format!("{} stored basis is stale\n", T::WARNING_LABEL)),
     );
     assert!(
         warning_absent_from_validate

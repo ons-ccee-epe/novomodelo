@@ -64,6 +64,8 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// Root object of `energy_contracts.json`.
 #[derive(Deserialize)]
@@ -162,7 +164,7 @@ pub fn parse_energy_contracts(path: &Path) -> Result<Vec<EnergyContract>, LoadEr
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawContractFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw_contracts(&raw, path)?;
 
@@ -187,7 +189,10 @@ fn validate_no_duplicate_contract_ids(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("contracts[{i}].id"),
-                message: format!("duplicate id {} in contracts array", contract.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: contract.id,
+                    array: "contracts",
+                })),
             });
         }
     }
@@ -203,24 +208,32 @@ fn validate_contract_limits(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("contracts[{contract_index}].limits.min_mw"),
-            message: format!("limits.min_mw must be >= 0.0, got {}", limits.min_mw),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "limits.min_mw".to_owned(),
+                value: limits.min_mw,
+            })),
         });
     }
     if limits.max_mw < 0.0 {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("contracts[{contract_index}].limits.max_mw"),
-            message: format!("limits.max_mw must be >= 0.0, got {}", limits.max_mw),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "limits.max_mw".to_owned(),
+                value: limits.max_mw,
+            })),
         });
     }
     if limits.max_mw < limits.min_mw {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("contracts[{contract_index}].limits.max_mw"),
-            message: format!(
-                "limits.max_mw ({}) must be >= limits.min_mw ({})",
-                limits.max_mw, limits.min_mw
-            ),
+            reason: SchemaReason::Common(Box::new(CommonReason::UpperBelowLower {
+                upper: "limits.max_mw",
+                upper_value: limits.max_mw,
+                lower: "limits.min_mw",
+                lower_value: limits.min_mw,
+            })),
         });
     }
     Ok(())
@@ -379,14 +392,14 @@ mod tests {
         let f = write_json(json);
         let err = parse_energy_contracts(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("contracts[1].id"),
                     "field should contain 'contracts[1].id', got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "duplicate id 4 in contracts array"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -411,14 +424,44 @@ mod tests {
         let f = write_json(json);
         let err = parse_energy_contracts(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("limits.min_mw"),
                     "field should contain 'limits.min_mw', got: {field}"
                 );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "limits.min_mw must be >= 0.0, got -10"
+                );
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    /// Negative `limits.max_mw` → `SchemaError`.
+    #[test]
+    fn test_negative_limits_max_mw() {
+        let json = r#"{
+          "contracts": [
+            {
+              "id": 0, "name": "Bad", "operational_start_date": "2024-01-01", "bus_id": 0,
+              "type": "import",
+              "price_per_mwh": 100.0,
+              "limits": { "min_mw": 0.0, "max_mw": -20.0 }
+            }
+          ]
+        }"#;
+        let f = write_json(json);
+        let err = parse_energy_contracts(f.path()).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
-                    message.contains(">= 0.0"),
-                    "message should mention >= 0.0, got: {message}"
+                    field.contains("contracts[0].limits.max_mw"),
+                    "field should contain 'contracts[0].limits.max_mw', got: {field}"
+                );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "limits.max_mw must be >= 0.0, got -20"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -441,14 +484,14 @@ mod tests {
         let f = write_json(json);
         let err = parse_energy_contracts(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("limits.max_mw"),
                     "field should contain 'limits.max_mw', got: {field}"
                 );
-                assert!(
-                    message.contains("min_mw"),
-                    "message should mention min_mw, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "limits.max_mw (100) must be >= limits.min_mw (500)"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),

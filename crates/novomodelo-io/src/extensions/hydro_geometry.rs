@@ -35,6 +35,8 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// One point on the Volume-Height-Area (VHA) curve for a hydro plant; a complete
 /// curve is multiple same-`hydro_id` rows sorted by ascending `volume_hm3`. All
@@ -151,7 +153,9 @@ fn validate_non_negative(
         Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydro_geometry[{row_idx}].{column}"),
-            message: format!("value must be non-negative and finite, got {value}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::ValueNotNonNegativeFinite {
+                value,
+            })),
         })
     }
 }
@@ -276,8 +280,9 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_hydro_geometry(tmp.path()).unwrap_err();
 
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(
                     field, "area_km2",
                     "field should be 'area_km2', got: {field}"
@@ -311,10 +316,14 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_hydro_geometry(tmp.path()).unwrap_err();
 
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
                 assert_eq!(field, "hydro_id");
-                assert!(message.contains("missing required column"));
+                assert!(
+                    err.schema_message()
+                        .unwrap()
+                        .contains("missing required column")
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -366,11 +375,15 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_hydro_geometry(tmp.path()).unwrap_err();
 
-        match err {
+        match &err {
             LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("volume_hm3"),
                     "field should contain 'volume_hm3', got: {field}"
+                );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value must be non-negative and finite, got -50"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),

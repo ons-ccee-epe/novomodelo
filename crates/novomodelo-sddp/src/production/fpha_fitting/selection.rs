@@ -1,6 +1,8 @@
 //! Coefficient-sign and `α_FPHA > 0` validation of the fitted plane set.
 
-use super::error::FphaFittingError;
+use novomodelo_core::EntityLabel;
+
+use super::error::{FphaCoefficient, FphaFittingError};
 use super::hull_fit::RawPlane;
 
 /// Validate a fitted plane set and its `α_FPHA` correction factor — the physical
@@ -19,50 +21,39 @@ use super::hull_fit::RawPlane;
 pub(crate) fn validate_fitted_planes(
     planes: &[RawPlane],
     alpha: f64,
-    hydro_name: &str,
+    hydro: EntityLabel,
 ) -> Result<(), FphaFittingError> {
     if planes.is_empty() {
-        return Err(FphaFittingError::NoHyperplanesProduced {
-            hydro_name: hydro_name.to_owned(),
-        });
+        return Err(FphaFittingError::NoHyperplanesProduced { hydro });
     }
 
     if alpha <= 0.0 {
-        return Err(FphaFittingError::NonPositiveAlpha {
-            hydro_name: hydro_name.to_owned(),
-            alpha,
-        });
+        return Err(FphaFittingError::NonPositiveAlpha { hydro, alpha });
     }
 
     for (idx, plane) in planes.iter().enumerate() {
         if plane.gamma_v < -1e-10 {
             return Err(FphaFittingError::InvalidCoefficient {
-                hydro_name: hydro_name.to_owned(),
+                hydro,
                 plane_index: idx,
-                detail: format!(
-                    "gamma_v={:.6e} must be >= 0 (more storage should increase production)",
-                    plane.gamma_v
-                ),
+                coefficient: FphaCoefficient::GammaV,
+                value: plane.gamma_v,
             });
         }
         if plane.gamma_q < -1e-10 {
             return Err(FphaFittingError::InvalidCoefficient {
-                hydro_name: hydro_name.to_owned(),
+                hydro,
                 plane_index: idx,
-                detail: format!(
-                    "gamma_q={:.6e} must be >= 0 (turbined flow should produce power)",
-                    plane.gamma_q
-                ),
+                coefficient: FphaCoefficient::GammaQ,
+                value: plane.gamma_q,
             });
         }
         if plane.gamma_s > 1e-10 {
             return Err(FphaFittingError::InvalidCoefficient {
-                hydro_name: hydro_name.to_owned(),
+                hydro,
                 plane_index: idx,
-                detail: format!(
-                    "gamma_s={:.6e} must be <= 0 (spillage should not increase production)",
-                    plane.gamma_s
-                ),
+                coefficient: FphaCoefficient::GammaS,
+                value: plane.gamma_s,
             });
         }
     }

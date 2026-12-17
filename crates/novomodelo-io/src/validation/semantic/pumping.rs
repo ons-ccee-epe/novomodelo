@@ -6,10 +6,110 @@
 //! active only at stages where both endpoint hydros are `Operating`
 //! ([`rules::SEMANTIC_PUMPING_ENDPOINT_NOT_OPERATING`]).
 
-use novomodelo_core::commissioning::{commissioning_active, hydro_operating_active};
-use novomodelo_core::{Hydro, PumpingStation};
+use std::fmt;
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+#[cfg(any(test, feature = "test-support"))]
+use novomodelo_core::EntityId;
+use novomodelo_core::commissioning::{commissioning_active, hydro_operating_active};
+use novomodelo_core::{EntityLabel, Hydro, PumpingStation};
+
+use super::super::{
+    ValidationContext,
+    rules::{self, ValidationRule},
+    schema::ParsedData,
+};
+
+/// A finding of the pumping-station semantic checks; the variants carry the values its
+/// message is built from, and the `Display` text is the English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PumpingDiagnostic {
+    /// A pumping station's source and destination hydros are the same.
+    SameEndpoints {
+        /// Pumping station id.
+        station_id: i32,
+        /// The shared `source_hydro_id` and `destination_hydro_id`.
+        hydro_id: i32,
+    },
+    /// A pumping station is active at a study stage where one of its endpoint hydros is not
+    /// operating.
+    EndpointNotOperating {
+        /// Pumping station id.
+        station_id: i32,
+        /// First study stage at which the station is active and the hydro is not operating.
+        stage_id: i32,
+        /// Whether the hydro is the station's destination; otherwise its source.
+        destination: bool,
+        /// The endpoint hydro.
+        hydro: EntityLabel,
+    },
+}
+
+impl PumpingDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::SameEndpoints { .. } => &rules::SEMANTIC_PUMPING_SAME_ENDPOINTS,
+            Self::EndpointNotOperating { .. } => &rules::SEMANTIC_PUMPING_ENDPOINT_NOT_OPERATING,
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "SameEndpoints",
+                Self::SameEndpoints {
+                    station_id: 4,
+                    hydro_id: 10,
+                },
+            ),
+            (
+                "EndpointNotOperating",
+                Self::EndpointNotOperating {
+                    station_id: 4,
+                    stage_id: 3,
+                    destination: false,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(10)),
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for PumpingDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SameEndpoints {
+                station_id,
+                hydro_id,
+            } => write!(
+                f,
+                "PumpingStation {station_id} has source_hydro_id == destination_hydro_id ({hydro_id}): a station must transfer water between two distinct reservoirs"
+            ),
+            Self::EndpointNotOperating {
+                station_id,
+                stage_id,
+                destination,
+                hydro,
+            } => {
+                let side = if *destination {
+                    "destination"
+                } else {
+                    "source"
+                };
+                write!(
+                    f,
+                    "PumpingStation {station_id}: active at stage {stage_id} while its {side} {hydro} is not Operating there \
+                     (before entry_stage_id, at or after exit_stage_id, or Filling); a pumping station \
+                     may operate only inside both endpoints' Operating windows"
+                )
+            }
+        }
+    }
+}
 
 /// Rejects pumping stations whose source and destination hydros are identical.
 ///
@@ -20,15 +120,13 @@ use super::super::{ValidationContext, rules, schema::ParsedData};
 pub(super) fn check_pumping_semantics(data: &ParsedData, ctx: &mut ValidationContext) {
     for station in &data.pumping_stations {
         if station.source_hydro_id == station.destination_hydro_id {
-            let entity_str = format!("PumpingStation {}", station.id.0);
-            ctx.emit(
-                &rules::SEMANTIC_PUMPING_SAME_ENDPOINTS,
+            ctx.record(
                 "system/pumping_stations.json",
-                Some(&entity_str),
-                format!(
-                    "{entity_str} has source_hydro_id == destination_hydro_id ({}): a station must transfer water between two distinct reservoirs",
-                    station.source_hydro_id.0
-                ),
+                Some(format!("PumpingStation {}", station.id.0)),
+                PumpingDiagnostic::SameEndpoints {
+                    station_id: station.id.0,
+                    hydro_id: station.source_hydro_id.0,
+                },
             );
         }
     }
@@ -46,9 +144,9 @@ pub(super) fn check_pumping_operating_window(data: &ParsedData, ctx: &mut Valida
         if station.source_hydro_id == station.destination_hydro_id {
             continue;
         }
-        for (side, hydro_id) in [
-            ("source", station.source_hydro_id),
-            ("destination", station.destination_hydro_id),
+        for (destination, hydro_id) in [
+            (false, station.source_hydro_id),
+            (true, station.destination_hydro_id),
         ] {
             let Some(hydro) = data.hydros.iter().find(|h| h.id == hydro_id) else {
                 continue;
@@ -56,17 +154,15 @@ pub(super) fn check_pumping_operating_window(data: &ParsedData, ctx: &mut Valida
             let Some(stage_id) = first_stage_outside_operating_window(data, station, hydro) else {
                 continue;
             };
-            let entity_str = format!("PumpingStation {}", station.id.0);
-            ctx.emit(
-                &rules::SEMANTIC_PUMPING_ENDPOINT_NOT_OPERATING,
+            ctx.record(
                 "system/pumping_stations.json",
-                Some(&entity_str),
-                format!(
-                    "{entity_str}: active at stage {stage_id} while its {side} hydro {} is not Operating there \
-                     (before entry_stage_id, at or after exit_stage_id, or Filling); a pumping station \
-                     may operate only inside both endpoints' Operating windows",
-                    hydro_id.0
-                ),
+                Some(format!("PumpingStation {}", station.id.0)),
+                PumpingDiagnostic::EndpointNotOperating {
+                    station_id: station.id.0,
+                    stage_id,
+                    destination,
+                    hydro: hydro.label(),
+                },
             );
         }
     }
@@ -97,7 +193,7 @@ fn first_stage_outside_operating_window(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::doc_markdown)]
 mod tests {
-    use novomodelo_core::{FillingConfig, Hydro, entities::PumpingStation};
+    use novomodelo_core::{EntityId, EntityLabel, FillingConfig, Hydro, entities::PumpingStation};
 
     use super::super::validate_semantic_hydro_thermal;
     use crate::test_support::{make_data, make_hydro, make_pumping_station, make_stages};
@@ -128,15 +224,15 @@ mod tests {
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue)
+            .filter(|e| e.kind() == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(
             inv.len(),
             1,
             "expected exactly 1 InvalidValue error, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
-        let msg = &inv[0].message;
+        let msg = &inv[0].message();
         assert!(
             msg.contains("source_hydro_id == destination_hydro_id"),
             "message should describe the degenerate transfer, got: {msg}"
@@ -228,58 +324,65 @@ mod tests {
         ctx.errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation && e.message.contains("PumpingStation")
+                e.kind() == ErrorKind::BusinessRuleViolation
+                    && e.message().contains("PumpingStation")
             })
-            .map(|e| e.message.clone())
+            .map(|e| e.message().clone())
             .collect()
     }
 
     #[test]
     fn pumping_station_active_while_its_source_hydro_has_exited_is_rejected() {
-        let msgs = operating_window_messages(
-            vec![
-                hydro_with_window(10, None, Some(2)),
-                hydro_with_window(20, None, None),
-            ],
-            station_with_window(10, 20, None, None),
-        );
+        let mut hydros = vec![
+            hydro_with_window(10, None, Some(2)),
+            hydro_with_window(20, None, None),
+        ];
+        hydros[0].name = "FURNAS".to_string();
+        let msgs = operating_window_messages(hydros, station_with_window(10, 20, None, None));
         assert_eq!(msgs.len(), 1, "got: {msgs:?}");
         assert!(msgs[0].contains("PumpingStation 1"), "got: {}", msgs[0]);
-        assert!(msgs[0].contains("source hydro 10"), "got: {}", msgs[0]);
+        assert!(
+            msgs[0].contains("source Hydro \"FURNAS\" (id=10)"),
+            "got: {}",
+            msgs[0]
+        );
         assert!(msgs[0].contains("stage 2"), "got: {}", msgs[0]);
     }
 
     #[test]
     fn pumping_station_active_while_its_destination_hydro_is_not_yet_built_is_rejected() {
-        let msgs = operating_window_messages(
-            vec![
-                hydro_with_window(10, None, None),
-                hydro_with_window(20, Some(2), None),
-            ],
-            station_with_window(10, 20, Some(1), None),
-        );
+        let mut hydros = vec![
+            hydro_with_window(10, None, None),
+            hydro_with_window(20, Some(2), None),
+        ];
+        hydros[1].name = "ITAIPU".to_string();
+        let msgs = operating_window_messages(hydros, station_with_window(10, 20, Some(1), None));
         assert_eq!(msgs.len(), 1, "got: {msgs:?}");
-        assert!(msgs[0].contains("destination hydro 20"), "got: {}", msgs[0]);
+        assert!(
+            msgs[0].contains("destination Hydro \"ITAIPU\" (id=20)"),
+            "got: {}",
+            msgs[0]
+        );
         assert!(msgs[0].contains("stage 1"), "got: {}", msgs[0]);
     }
 
     #[test]
     fn pumping_station_with_both_endpoints_outside_their_windows_reports_each_side() {
-        let msgs = operating_window_messages(
-            vec![
-                hydro_with_window(10, None, Some(2)),
-                hydro_with_window(20, Some(1), None),
-            ],
-            station_with_window(10, 20, None, None),
-        );
+        let mut hydros = vec![
+            hydro_with_window(10, None, Some(2)),
+            hydro_with_window(20, Some(1), None),
+        ];
+        hydros[0].name = "FURNAS".to_string();
+        hydros[1].name = "ITAIPU".to_string();
+        let msgs = operating_window_messages(hydros, station_with_window(10, 20, None, None));
         assert_eq!(msgs.len(), 2, "got: {msgs:?}");
         assert!(
-            msgs[0].contains("source hydro 10") && msgs[0].contains("stage 2"),
+            msgs[0].contains("source Hydro \"FURNAS\" (id=10)") && msgs[0].contains("stage 2"),
             "source error must come first, got: {}",
             msgs[0]
         );
         assert!(
-            msgs[1].contains("destination hydro 20") && msgs[1].contains("stage 0"),
+            msgs[1].contains("destination Hydro \"ITAIPU\" (id=20)") && msgs[1].contains("stage 0"),
             "got: {}",
             msgs[1]
         );
@@ -321,12 +424,18 @@ mod tests {
 
     #[test]
     fn pumping_station_active_while_its_destination_hydro_is_filling_is_rejected() {
+        let mut destination = filling_destination();
+        destination.name = "ITAIPU".to_string();
         let msgs = operating_window_messages(
-            vec![hydro_with_window(10, None, None), filling_destination()],
+            vec![hydro_with_window(10, None, None), destination],
             station_with_window(10, 20, Some(1), None),
         );
         assert_eq!(msgs.len(), 1, "got: {msgs:?}");
-        assert!(msgs[0].contains("destination hydro 20"), "got: {}", msgs[0]);
+        assert!(
+            msgs[0].contains("destination Hydro \"ITAIPU\" (id=20)"),
+            "got: {}",
+            msgs[0]
+        );
         assert!(msgs[0].contains("stage 1"), "got: {}", msgs[0]);
     }
 
@@ -341,12 +450,15 @@ mod tests {
 
     #[test]
     fn pumping_station_with_an_unresolved_endpoint_is_checked_on_the_resolved_side_only() {
-        let msgs = operating_window_messages(
-            vec![hydro_with_window(10, None, Some(2))],
-            station_with_window(10, 99, None, None),
-        );
+        let mut source = hydro_with_window(10, None, Some(2));
+        source.name = "FURNAS".to_string();
+        let msgs = operating_window_messages(vec![source], station_with_window(10, 99, None, None));
         assert_eq!(msgs.len(), 1, "got: {msgs:?}");
-        assert!(msgs[0].contains("source hydro 10"), "got: {}", msgs[0]);
+        assert!(
+            msgs[0].contains("source Hydro \"FURNAS\" (id=10)"),
+            "got: {}",
+            msgs[0]
+        );
     }
 
     #[test]
@@ -356,5 +468,52 @@ mod tests {
             station_with_window(10, 10, None, None),
         );
         assert!(msgs.is_empty(), "got: {msgs:?}");
+    }
+
+    #[test]
+    fn pumping_display_matches_the_pre_migration_text() {
+        use super::PumpingDiagnostic as D;
+
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                D::SameEndpoints {
+                    station_id: 4,
+                    hydro_id: 10,
+                },
+                "semantic.5a.19",
+                "PumpingStation 4 has source_hydro_id == destination_hydro_id (10): a station must transfer water between two distinct reservoirs",
+            ),
+            (
+                D::EndpointNotOperating {
+                    station_id: 4,
+                    stage_id: 3,
+                    destination: false,
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(10)),
+                },
+                "semantic.5a.52",
+                "PumpingStation 4: active at stage 3 while its source Hydro \"FURNAS\" (id=10) is not Operating there (before entry_stage_id, at or after exit_stage_id, or Filling); a pumping station may operate only inside both endpoints' Operating windows",
+            ),
+            (
+                D::EndpointNotOperating {
+                    station_id: 4,
+                    stage_id: 3,
+                    destination: true,
+                    hydro: EntityLabel::hydro("ITAIPU", EntityId(20)),
+                },
+                "semantic.5a.52",
+                "PumpingStation 4: active at stage 3 while its destination Hydro \"ITAIPU\" (id=20) is not Operating there (before entry_stage_id, at or after exit_stage_id, or Filling); a pumping station may operate only inside both endpoints' Operating windows",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

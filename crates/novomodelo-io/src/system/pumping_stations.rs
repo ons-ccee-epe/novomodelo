@@ -47,6 +47,8 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// Root object of `pumping_stations.json`.
 #[derive(Deserialize)]
@@ -134,7 +136,7 @@ pub fn parse_pumping_stations(path: &Path) -> Result<Vec<PumpingStation>, LoadEr
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawPumpingFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw_pumping(&raw, path)?;
 
@@ -160,7 +162,10 @@ fn validate_no_duplicate_pumping_ids(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("pumping_stations[{i}].id"),
-                message: format!("duplicate id {} in pumping_stations array", station.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: station.id,
+                    array: "pumping_stations",
+                })),
             });
         }
     }
@@ -176,7 +181,10 @@ fn validate_consumption(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("pumping_stations[{station_index}].consumption_mw_per_m3s"),
-            message: format!("consumption_mw_per_m3s must be >= 0.0, got {consumption_mw_per_m3s}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "consumption_mw_per_m3s".to_owned(),
+                value: consumption_mw_per_m3s,
+            })),
         });
     }
     Ok(())
@@ -191,24 +199,32 @@ fn validate_flow_bounds(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("pumping_stations[{station_index}].flow.min_m3s"),
-            message: format!("flow.min_m3s must be >= 0.0, got {}", flow.min_m3s),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "flow.min_m3s".to_owned(),
+                value: flow.min_m3s,
+            })),
         });
     }
     if flow.max_m3s < 0.0 {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("pumping_stations[{station_index}].flow.max_m3s"),
-            message: format!("flow.max_m3s must be >= 0.0, got {}", flow.max_m3s),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "flow.max_m3s".to_owned(),
+                value: flow.max_m3s,
+            })),
         });
     }
     if flow.max_m3s < flow.min_m3s {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("pumping_stations[{station_index}].flow.max_m3s"),
-            message: format!(
-                "flow.max_m3s ({}) must be >= flow.min_m3s ({})",
-                flow.max_m3s, flow.min_m3s
-            ),
+            reason: SchemaReason::Common(Box::new(CommonReason::UpperBelowLower {
+                upper: "flow.max_m3s",
+                upper_value: flow.max_m3s,
+                lower: "flow.min_m3s",
+                lower_value: flow.min_m3s,
+            })),
         });
     }
     Ok(())
@@ -338,7 +354,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_pumping_stations(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("pumping_stations[1].id"),
                     "field should contain 'pumping_stations[1].id', got: {field}"
@@ -370,7 +387,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_pumping_stations(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("consumption_mw_per_m3s"),
                     "field should contain 'consumption_mw_per_m3s', got: {field}"
@@ -400,7 +418,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_pumping_stations(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("flow.min_m3s"),
                     "field should contain 'flow.min_m3s', got: {field}"
@@ -430,7 +449,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_pumping_stations(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("flow.max_m3s"),
                     "field should contain 'flow.max_m3s', got: {field}"

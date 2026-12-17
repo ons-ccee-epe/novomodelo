@@ -47,6 +47,7 @@ use crate::{
     state_exchange::ExchangeBuffers,
     training_session::{rank_distribution::RankDistribution, runtime::RuntimeHandles},
     trajectory::TrajectoryRecord,
+    validation_reason::{BackwardPassReason, ValidationReason},
     workspace::{
         BasisStore, BasisStoreSliceMut, ByNodeScratch, SolverWorkspace, WorkspacePool,
         workspace::{record_dims, recycle, reserve_to},
@@ -758,8 +759,11 @@ impl BackwardPassState {
         // Verify all ranks agree on n_workers_local. A mismatch silently
         // corrupts the per-worker stats allgatherv buffer; surface it as a
         // typed error before the exchange.
-        let local_workers = u64::try_from(inputs.workspaces.len())
-            .map_err(|_| SddpError::Validation("workspaces.len() exceeds u64::MAX".into()))?;
+        let local_workers = u64::try_from(inputs.workspaces.len()).map_err(|_| {
+            SddpError::from(ValidationReason::Internal(
+                "workspaces.len() exceeds u64::MAX".into(),
+            ))
+        })?;
         let send = [local_workers];
         let mut min_recv = [0_u64; 1];
         let mut max_recv = [0_u64; 1];
@@ -772,11 +776,12 @@ impl BackwardPassState {
             .allreduce(&send, &mut max_recv, ReduceOp::Max)
             .map_err(SddpError::Communication)?;
         if min_recv[0] != max_recv[0] {
-            return Err(SddpError::Validation(format!(
-                "non-uniform n_workers_local across MPI ranks: \
-                 local={local_workers}, min={}, max={}; all ranks must \
-                 run with the same --threads value",
-                min_recv[0], max_recv[0],
+            return Err(SddpError::from(ValidationReason::BackwardPass(
+                BackwardPassReason::NonUniformWorkerCount {
+                    local_workers,
+                    min: min_recv[0],
+                    max: max_recv[0],
+                },
             )));
         }
 
@@ -883,7 +888,9 @@ impl BackwardPassState {
             ws.solver.set_profile(&backward_profile);
         }
         let ws0 = inputs.workspaces.first_mut().ok_or_else(|| {
-            SddpError::Validation("enumerated backward: no solver workspace available".into())
+            SddpError::from(ValidationReason::Internal(
+                "enumerated backward: no solver workspace available".into(),
+            ))
         })?;
         ws0.worker_timing_buf = WorkerPhaseTimings::default();
 
@@ -920,12 +927,12 @@ impl BackwardPassState {
                     let child_node = succ_edge.child;
                     let parent = plan.parent[child_node];
                     if parent != Some(node_pos) {
-                        return Err(SddpError::Validation(format!(
+                        return Err(SddpError::from(ValidationReason::Internal(format!(
                             "enumerated backward: node {}'s successor {} does not record \
                              node {} as its EnumeratedPlan parent (found {parent:?}); the \
                              node-native cut cannot resolve which persisted state is its own",
                             node_id, node_graph.node_ids[child_node], node_id,
-                        )));
+                        ))));
                     }
                 }
                 reify_successor_outcomes(
@@ -1028,10 +1035,10 @@ impl BackwardPassState {
         let solves_after: u64 = self.total_solve_count(inputs.workspaces);
 
         let rank_i32 = i32::try_from(my_rank).map_err(|_| {
-            SddpError::Validation(format!(
+            SddpError::from(ValidationReason::Internal(format!(
                 "enumerated backward: MPI rank {my_rank} overflows i32 (max {})",
                 i32::MAX
-            ))
+            )))
         })?;
         for (stage_idx, delta) in self.enumerated_stage_stats.iter().enumerate() {
             if delta.lp_solves > 0 {
@@ -1128,20 +1135,20 @@ impl BackwardPassState {
                 .ok()
                 .filter(|&node| node < n_nodes)
                 .ok_or_else(|| {
-                    SddpError::Validation(format!(
+                    SddpError::from(ValidationReason::Internal(format!(
                         "trial-node exchange: rank {rank} sent {entry} for trial slot {}, which \
                          is neither a level index below {n_nodes} nor the no-trial padding",
                         flat % self.max_local_fwd
-                    ))
+                    )))
                 })?;
             self.rank_node_visits[rank * n_nodes + node] += 1;
             gathered_trials += 1;
         }
         if gathered_trials != real_trials {
-            return Err(SddpError::Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "trial-node exchange: {gathered_trials} routed trials gathered, but the level's \
                  real trial count is {real_trials}"
-            )));
+            ))));
         }
 
         let lower_ranks = &self.rank_node_visits[..comm.rank() * n_nodes];
@@ -1315,17 +1322,17 @@ impl BackwardPassState {
         );
         for r in 0..n_ranks {
             let rank_i32 = i32::try_from(r).map_err(|_| {
-                SddpError::Validation(format!(
+                SddpError::from(ValidationReason::Internal(format!(
                     "MPI rank count {r} overflows i32 (max {})",
                     i32::MAX
-                ))
+                )))
             })?;
             for w in 0..n_workers_local {
                 let wid_i32 = i32::try_from(w).map_err(|_| {
-                    SddpError::Validation(format!(
+                    SddpError::from(ValidationReason::Internal(format!(
                         "worker count {w} overflows i32 (max {})",
                         i32::MAX
-                    ))
+                    )))
                 })?;
                 for omega in 0..n_openings {
                     let flat = (r * n_workers_local + w) * bwd_max_openings + omega;
@@ -1703,15 +1710,13 @@ fn check_visit_bound(
         };
         let stride = u64::from(fcf.pools[pool_id].visit_stride);
         if routed > stride {
-            return Err(SddpError::Validation(format!(
-                "visit-bound overflow: pool {pool_id} routed {routed} trial points at \
-                 iteration {iteration}, exceeding its cut-receipt stride of {stride}. The \
-                 stride is a statistical floor under sampled branching (pool_cut_stride), not \
-                 a guarantee; a cut at forward_pass_index >= stride would address into the \
-                 next iteration's slot block, corrupting slot identity. This iteration's \
-                 realized branching exceeded the configured margin — the rejection is \
-                 reproducible (seed-deterministic); raising forward_passes changes the margin \
-                 for a future run, but this run's cuts cannot be admitted silently."
+            return Err(SddpError::from(ValidationReason::BackwardPass(
+                BackwardPassReason::VisitBoundOverflow {
+                    pool_id,
+                    routed,
+                    iteration,
+                    stride,
+                },
             )));
         }
     }
@@ -2982,7 +2987,7 @@ mod tests {
             &RANK0_NODES,
             peer_segment,
         ) {
-            Err(SddpError::Validation(message)) => message,
+            Err(SddpError::Validation(message)) => message.to_string(),
             Err(other) => panic!("expected a validation error, got {other:?}"),
             Ok(_) => panic!("{peer_segment:?} must be rejected"),
         };
@@ -3479,7 +3484,7 @@ mod tests {
             panic!("the fill of an external node without its library must fail");
         };
         assert!(
-            matches!(&error, SddpError::Validation(message) if message.contains("no external inflow scenario library")),
+            matches!(&error, SddpError::Validation(message) if message.to_string().contains("no external inflow scenario library")),
             "{error}"
         );
         assert_eq!(
@@ -4423,7 +4428,7 @@ mod tests {
         match result {
             Err(SddpError::Validation(msg)) => {
                 assert!(
-                    msg.contains("EnumeratedPlan parent"),
+                    msg.to_string().contains("EnumeratedPlan parent"),
                     "message names the malformed-plan condition: {msg}"
                 );
             }

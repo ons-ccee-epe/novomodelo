@@ -47,16 +47,16 @@ use novomodelo_core::EntityId;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::column::RetiredColumnInstruction;
+use crate::schema_reason::scenarios::ScenariosReason;
 use crate::windowed_history::{WindowedRecord, validate_windowed_records};
 
 pub use novomodelo_core::scenario::InflowHistoryRow;
 
-const WINDOWED_COLUMNS_MESSAGE: &str = "scenarios/inflow_history.parquet must carry windowed \
-    \"start_date\"/\"end_date\" columns; a point-dated \"date\" column is not read";
-
 static INFLOW_HISTORY_COLUMNS: ParquetColumns = ParquetColumns {
     known: &["hydro_id", "start_date", "end_date", "value_m3s"],
-    retired: &[("date", WINDOWED_COLUMNS_MESSAGE)],
+    retired: &[("date", RetiredColumnInstruction::InflowHistoryWindowed)],
 };
 
 /// Parse `scenarios/inflow_history.parquet` and return a sorted row table.
@@ -148,7 +148,7 @@ fn windowed_columns_error(path: &Path, field: &str) -> LoadError {
     LoadError::SchemaError {
         path: path.to_path_buf(),
         field: field.to_string(),
-        message: WINDOWED_COLUMNS_MESSAGE.to_string(),
+        reason: SchemaReason::Scenarios(ScenariosReason::WindowedColumnsRequired),
     }
 }
 
@@ -164,7 +164,7 @@ fn parse_date32(
         .ok_or_else(|| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("inflow_history[{row_idx}].{field_name}"),
-            message: format!("cannot convert date32 value {raw} to a valid calendar date"),
+            reason: SchemaReason::Scenarios(ScenariosReason::InvalidDate32 { raw }),
         })
 }
 
@@ -287,15 +287,11 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_inflow_history(tmp.path()).unwrap_err();
 
-        match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(
-                    message.contains("must carry windowed \"start_date\"/\"end_date\" columns"),
-                    "message should name the windowed columns, got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
+        let message = err.schema_message().expect("expected SchemaError");
+        assert!(
+            message.contains("must carry windowed \"start_date\"/\"end_date\" columns"),
+            "message should name the windowed columns, got: {message}"
+        );
     }
 
     #[test]
@@ -315,15 +311,30 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_inflow_history(tmp.path()).unwrap_err();
 
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "scenarios/inflow_history.parquet must carry windowed \"start_date\"/\"end_date\" \
+             columns; a point-dated \"date\" column is not read"
+        );
+    }
+
+    #[test]
+    fn test_unrepresentable_date32_rejected() {
+        let (_, end) = month_window(2000, 1);
+        let batch = make_batch(&[1], &[i32::MAX], &[end], &[500.0]);
+        let tmp = write_parquet(&batch);
+        let err = parse_inflow_history(tmp.path()).unwrap_err();
+
         match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(
-                    message.contains("must carry windowed \"start_date\"/\"end_date\" columns"),
-                    "message should name the windowed columns, got: {message}"
-                );
+            LoadError::SchemaError { field, .. } => {
+                assert_eq!(field, "inflow_history[0].start_date");
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "cannot convert date32 value 2147483647 to a valid calendar date"
+        );
     }
 
     #[test]
@@ -342,15 +353,11 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_inflow_history(tmp.path()).unwrap_err();
 
-        match &err {
-            LoadError::SchemaError { message, .. } => {
-                assert!(
-                    message.contains("overlapping windows") && message.contains("hydro_id 1"),
-                    "message should name the overlapping hydro, got: {message}"
-                );
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
+        let message = err.schema_message().expect("expected SchemaError");
+        assert!(
+            message.contains("overlapping windows") && message.contains("hydro_id 1"),
+            "message should name the overlapping hydro, got: {message}"
+        );
     }
 
     #[test]
@@ -378,8 +385,9 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_inflow_history(tmp.path()).unwrap_err();
 
+        let message = err.schema_message().expect("expected SchemaError");
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(field.contains("end_date"));
                 assert!(
                     message.contains("end_date must be after start_date"),

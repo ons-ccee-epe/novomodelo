@@ -64,11 +64,12 @@ use crate::{
     training::storage_grid::GridTrials,
     training::training::{CheckpointBasisStore, LoadedPolicy, gather_basis_store, global_scenario},
     training::{TrainingOutcome, TrainingResult, broadcast_basis_cache},
+    validation_reason::{TrainingSessionReason, ValidationReason},
     workspace::{BasisStore, NoisePreallocation, WorkspacePool, WorkspaceSizing},
 };
 
 // ---------------------------------------------------------------------------
-// emit helper (mirrors training.rs emit)
+// emit helper
 // ---------------------------------------------------------------------------
 
 #[inline]
@@ -386,13 +387,8 @@ where
             && matches!(fwd_state.traversal(), Traversal::Enumerated(_))
             && let Some(node_id) = enumerated_requires_state_exchange(training_ctx.node_graph)
         {
-            return Err(SddpError::Validation(format!(
-                "enumerated training at world >= 2 requires a graph with no interior \
-                 branching (a deterministic trunk + terminal fan): node {node_id} is a \
-                 non-leaf node not shared by every root→leaf path — the enumerated \
-                 forward's per-rank state exchange is elided for it, so the replicated \
-                 backward would cut against a zeroed incoming state on any rank that never \
-                 visits it, pending the interior-node state-exchange fix"
+            return Err(SddpError::from(ValidationReason::TrainingSession(
+                TrainingSessionReason::EnumeratedInteriorBranchingAcrossRanks { node_id },
             )));
         }
 
@@ -1873,6 +1869,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::mpsc;
 
+    use crate::ValidationReason;
     use crate::test_support::RankStub;
     use novomodelo_comm::{CommData, CommError, Communicator, ReduceOp};
     use novomodelo_core::{
@@ -2871,7 +2868,9 @@ mod tests {
         )
         .unwrap();
 
-        let outcome = session.finalize_with_error(SddpError::Validation("test error".to_string()));
+        let outcome = session.finalize_with_error(SddpError::Validation(
+            ValidationReason::Internal("test error".to_owned()),
+        ));
 
         assert!(outcome.error.is_some(), "expected error in outcome");
         assert_eq!(outcome.result.reason, "error");
@@ -3695,7 +3694,7 @@ mod tests {
         let peer_error = finalize_on(&peer).expect_err("the peer learns that rank 0 failed");
 
         assert!(
-            matches!(&root_error, SddpError::Validation(msg) if msg.contains("unsupported wire version")),
+            matches!(&root_error, SddpError::Validation(msg) if msg.to_string().contains("unsupported wire version")),
             "{root_error:?}"
         );
         assert!(
@@ -3881,6 +3880,7 @@ mod tests {
 
         match err {
             SddpError::Validation(msg) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("interior branching"),
                     "message must name the interior-branching condition: {msg}"

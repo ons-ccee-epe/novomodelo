@@ -1072,7 +1072,7 @@ warnings, in `crates/novomodelo-sddp/src/validate_phases.rs`,
 `validate_study_under_lognormal_3p_names_a_shared_season_once`,
 `validate_study_under_lognormal_3p_with_method_none_warns_about_negative_inflows`,
 `validate_study_under_lognormal_3p_without_a_par_model_adds_no_warning` and
-`nonpositive_mean_list_joins_periods_and_counts_unnamed_hydros`; and
+`nonpositive_seasonal_means_caps_and_compresses_the_hydro_list`; and
 the rank check, `fingerprint_changes_with_one_ulp_in_each_table`
 (`crates/novomodelo-stochastic/src/par/precompute.rs`) and
 `refuse_rank_disagreement_names_both_fingerprints_when_ranks_differ`
@@ -2695,11 +2695,16 @@ subset of the pool.
 
 The boundary check runs on the pool `terminal_boundary_pool` builds, which
 `inject_boundary_cuts` installs, so what is checked is what is installed. Its
-rows are `Prefix` rows that keep the `scored` and active flags of their source
-records: a `level1` source of a longer horizon, whose interior pool is priced at
-the study's boundary date, supplies a scored inactive row, which `All` includes;
-a source that stored no trial states, such as a capped one, supplies an unscored
-inactive row, which `All` leaves out with its flag, and that pairing loads.
+rows are `Prefix` rows that keep the `scored` flag of their source records and,
+under `policy.boundary.cut_set = active` (`BoundaryRowSet::Active`, the default),
+their active flag: a `level1` source of a longer horizon, whose interior pool is
+priced at the study's boundary date, supplies a scored inactive row, which `All`
+includes; a source that stored no trial states, such as a capped one, supplies an
+unscored inactive row, which `All` leaves out with its flag, and that pairing
+loads. Under `BoundaryRowSet::All`, `load_boundary_cuts` sets the active flag of
+every record, so the boundary pool holds no inactive row and the check passes it;
+a resume that changes the key differs from its checkpoint in an active flag and
+is refused (`a_resume_refuses_a_boundary_that_no_longer_matches_its_checkpoint`).
 
 The wrong-but-compiling alternatives:
 

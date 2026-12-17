@@ -72,6 +72,7 @@ pub fn build_energy_conversion_set<S: BuildHasher>(
         if v_max < v_min {
             return Err(EnergyConversionError::InvalidStorageRange {
                 hydro_id: hydro.id,
+                hydro_name: hydro.name.clone(),
                 v_min,
                 v_max,
             });
@@ -79,6 +80,7 @@ pub fn build_energy_conversion_set<S: BuildHasher>(
         if q_max < 0.0 {
             return Err(EnergyConversionError::NegativeMaxTurbined {
                 hydro_id: hydro.id,
+                hydro_name: hydro.name.clone(),
                 q_max,
             });
         }
@@ -101,7 +103,7 @@ pub fn build_energy_conversion_set<S: BuildHasher>(
         // uniformly (never gated on FPHA).
         let forebay_table = match vha_rows_by_hydro.get(&hydro.id) {
             Some(rows) if resolved_rho_esp.iter().any(Option::is_some) => {
-                Some(ForebayTable::new(rows, &hydro.name).map_err(|e| {
+                Some(ForebayTable::new(rows, hydro.label()).map_err(|e| {
                     EnergyConversionError::ForebayTableInvalid {
                         hydro_id: hydro.id,
                         message: e.to_string(),
@@ -177,6 +179,7 @@ pub fn build_energy_conversion_set<S: BuildHasher>(
                     if mean_head <= 0.0 {
                         return Err(EnergyConversionError::NonPositiveMeanEquivalentHead {
                             hydro_id: hydro.id,
+                            hydro_name: hydro.name.clone(),
                             h_mean: mean_head,
                         });
                     }
@@ -361,6 +364,7 @@ fn fpha_equivalent_head(
     } else {
         Err(EnergyConversionError::NonPositiveEquivalentHead {
             hydro_id: hydro.id,
+            hydro_name: hydro.name.clone(),
             h_eq,
         })
     }
@@ -685,7 +689,9 @@ mod tests {
         )
         .unwrap_err();
         match err {
-            EnergyConversionError::NegativeMaxTurbined { hydro_id, q_max } => {
+            EnergyConversionError::NegativeMaxTurbined {
+                hydro_id, q_max, ..
+            } => {
                 assert_eq!(hydro_id, hydros[0].id);
                 assert_eq!(q_max, -1.0);
             }
@@ -964,7 +970,7 @@ mod tests {
         )
         .unwrap_err();
         match err {
-            EnergyConversionError::NonPositiveEquivalentHead { hydro_id, h_eq } => {
+            EnergyConversionError::NonPositiveEquivalentHead { hydro_id, h_eq, .. } => {
                 assert_eq!(hydro_id, hydros[0].id);
                 assert!(h_eq <= 0.0);
             }
@@ -977,7 +983,8 @@ mod tests {
         // An EMPTY VHA fails ForebayTable::new (InsufficientPoints). A single row
         // is now valid (constant run-of-river forebay), so only the zero-row case
         // still propagates as ForebayTableInvalid.
-        let hydro = fpha_hydro_for_tests(7);
+        let mut hydro = fpha_hydro_for_tests(7);
+        hydro.name = "FURNAS".to_string();
         let hydros = vec![hydro];
         let cascade = CascadeTopology::build(&hydros);
         let resolver = constant_resolver(&hydros, 0.65, 1);
@@ -994,6 +1001,11 @@ mod tests {
             None,
         )
         .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "forebay table construction failed: Hydro \"FURNAS\" (id=7): VHA curve has 0 \
+             point(s); at least 1 is required (a single point defines a constant forebay)"
+        );
         match err {
             EnergyConversionError::ForebayTableInvalid { hydro_id, .. } => {
                 assert_eq!(hydro_id, hydros[0].id);
@@ -2184,7 +2196,9 @@ mod tests {
         )
         .unwrap_err();
         match err {
-            EnergyConversionError::NonPositiveMeanEquivalentHead { hydro_id, h_mean } => {
+            EnergyConversionError::NonPositiveMeanEquivalentHead {
+                hydro_id, h_mean, ..
+            } => {
                 assert_eq!(hydro_id, hydros[0].id);
                 assert!(
                     h_mean <= 0.0,

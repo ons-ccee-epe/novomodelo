@@ -1,0 +1,26 @@
+Export JSON Schema files for all input types to a directory
+
+Usage: novomodelo schema export [OPTIONS]
+
+Options:
+      --color <COLOR>
+          Control ANSI color output on stdout and stderr.
+          
+          `always` forces color on (useful under `mpiexec` which pipes output through a non-TTY). `never` disables all color. `auto` lets the terminal detection decide.
+
+          Possible values:
+          - auto:   Enable color on each of stdout and stderr that is a TTY (default)
+          - always: Always emit ANSI color escapes, even on a stream that is not a TTY
+          - never:  Never emit ANSI color escapes
+          
+          [default: auto]
+
+      --output-dir <OUTPUT_DIR>
+          Directory to write schema files into.
+          
+          The directory is created if it does not exist. Existing schema files are overwritten without prompting (schemas are generated, not hand-edited).
+          
+          [default: .]
+
+  -h, --help
+          Print help (see a summary with '-h')

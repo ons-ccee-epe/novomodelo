@@ -1,0 +1,31 @@
+# case: full-estimation
+Model provenance
+  Estimation path: full_estimation
+  Seasonal stats:  estimated
+  AR coefficients: estimated (PACF, max order 6)
+  Correlation:     estimated
+  Opening tree:    estimated
+
+# case: deterministic
+Model provenance
+  Estimation path: deterministic
+  Seasonal stats:  n/a
+  AR coefficients: n/a
+  Correlation:     n/a
+  Opening tree:    n/a
+
+# case: user-file
+Model provenance
+  Estimation path: user_provided_no_history
+  Seasonal stats:  user_file
+  AR coefficients: user_file
+  Correlation:     estimated
+  Opening tree:    estimated
+
+# case: ar-order-unknown
+Model provenance
+  Estimation path: full_estimation
+  Seasonal stats:  estimated
+  AR coefficients: estimated
+  Correlation:     estimated
+  Opening tree:    estimated

@@ -18,9 +18,9 @@ use novomodelo_core::{
     temporal::{SeasonMap, Stage},
 };
 
-use crate::StochasticError;
 use crate::par::fitting::find_season_for_date;
 use crate::season_cast::observation_occurrence_year;
+use crate::{InsufficientDataReason, SeasonAggregationReason, StochasticError};
 
 /// Aggregate fine-grained observations into one duration-weighted observation
 /// per `(entity, season, year)` group; each group inherits its earliest date.
@@ -90,12 +90,12 @@ pub fn aggregate_observations_to_season(
         // historical dates.
         let season_id = find_season_for_date(&stage_index, date)
             .or_else(|| season_map.season_for_date(date))
-            .ok_or_else(|| StochasticError::InsufficientData {
-                context: format!(
-                    "observation date {date} for entity {entity_id} \
-                     does not match any stage date range or season definition"
-                ),
-            })?;
+            .ok_or(InsufficientDataReason::SeasonAggregation(
+                SeasonAggregationReason::DateWithoutSeason {
+                    date,
+                    entity_id: entity_id.0,
+                },
+            ))?;
 
         let year = observation_occurrence_year(season_map, season_id, date);
         group_map

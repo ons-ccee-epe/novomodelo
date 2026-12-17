@@ -1,0 +1,3 @@
+erro: valor 'abc' inválido para '--threads <THREADS>': não é um número inteiro
+
+Para mais informações, tente '--help'.

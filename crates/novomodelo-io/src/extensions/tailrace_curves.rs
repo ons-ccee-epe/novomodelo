@@ -46,6 +46,9 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::hydro_physics::HydroPhysicsReason;
 
 /// A single row from `system/tailrace_curves.parquet`.
 ///
@@ -190,8 +193,11 @@ pub fn parse_tailrace_curves(path: &Path) -> Result<Vec<TailraceCurveRow>, LoadE
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("tailrace_curves[{row_idx}].outflow_max_m3s"),
-                    message: format!(
-                        "upper bound must be >= lower bound, got outflow_max_m3s={outflow_max_m3s} < outflow_min_m3s={outflow_min_m3s}"
+                    reason: SchemaReason::HydroPhysics(
+                        HydroPhysicsReason::TailraceOutflowBoundsInverted {
+                            max: outflow_max_m3s,
+                            min: outflow_min_m3s,
+                        },
                     ),
                 });
             }
@@ -248,7 +254,9 @@ fn validate_non_negative(
         Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("tailrace_curves[{row_idx}].{column}"),
-            message: format!("value must be non-negative and finite, got {value}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::ValueNotNonNegativeFinite {
+                value,
+            })),
         })
     }
 }
@@ -267,7 +275,7 @@ fn validate_finite(
         Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("tailrace_curves[{row_idx}].{column}"),
-            message: format!("coefficient must be finite, got {value}"),
+            reason: SchemaReason::HydroPhysics(HydroPhysicsReason::CoefficientNotFinite { value }),
         })
     }
 }
@@ -432,7 +440,7 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_tailrace_curves(tmp.path()).unwrap_err();
 
-        match err {
+        match &err {
             LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("outflow_max_m3s"),
@@ -441,6 +449,11 @@ mod tests {
                 assert!(
                     field.contains("[0]"),
                     "field should name row 0, got: {field}"
+                );
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "upper bound must be >= lower bound, got outflow_max_m3s=500 < \
+                     outflow_min_m3s=1000"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -512,10 +525,14 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_tailrace_curves(tmp.path()).unwrap_err();
 
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
                 assert_eq!(field, "coefficient_4");
-                assert!(message.contains("missing required column"));
+                assert!(
+                    err.schema_message()
+                        .unwrap()
+                        .contains("missing required column")
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -576,8 +593,14 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_tailrace_curves(tmp.path()).unwrap_err();
 
-        match err {
-            LoadError::SchemaError { field, .. } => assert!(field.contains("coefficient_3")),
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                assert!(field.contains("coefficient_3"));
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "coefficient must be finite, got NaN"
+                );
+            }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
     }
@@ -607,8 +630,14 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_tailrace_curves(tmp.path()).unwrap_err();
 
-        match err {
-            LoadError::SchemaError { field, .. } => assert!(field.contains("outflow_min_m3s")),
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                assert!(field.contains("outflow_min_m3s"));
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value must be non-negative and finite, got -10"
+                );
+            }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
     }

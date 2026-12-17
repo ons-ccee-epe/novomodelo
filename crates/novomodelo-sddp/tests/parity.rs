@@ -2382,7 +2382,7 @@ mod water_travel_time_gate_byte_neutrality {
 
     use std::path::{Path, PathBuf};
 
-    use novomodelo_io::config::BoundaryPolicy;
+    use novomodelo_io::config::{BoundaryPolicy, BoundaryRowSet};
     use novomodelo_solver::ActiveSolver;
 
     use super::common::{StubComm, fresh_setup_with};
@@ -2437,6 +2437,7 @@ mod water_travel_time_gate_byte_neutrality {
             cfg.policy.boundary = Some(BoundaryPolicy {
                 path: "unused".to_string(),
                 strict: false,
+                cut_set: BoundaryRowSet::Active,
             });
         });
 

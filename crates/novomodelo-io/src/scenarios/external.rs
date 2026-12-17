@@ -58,6 +58,9 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::scenarios_external::ScenariosExternalReason;
 
 pub use novomodelo_core::scenario::{ExternalLoadRow, ExternalNcsRow, ExternalScenarioRow};
 
@@ -118,7 +121,9 @@ pub fn parse_external_inflow_scenarios(path: &Path) -> Result<Vec<ExternalScenar
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_inflow_scenarios[{row_idx}].stage_id"),
-                    message: format!("stage_id must be >= 0, got {stage_id}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::NegativeStageId { stage_id },
+                    ),
                 });
             }
 
@@ -126,7 +131,9 @@ pub fn parse_external_inflow_scenarios(path: &Path) -> Result<Vec<ExternalScenar
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_inflow_scenarios[{row_idx}].scenario_id"),
-                    message: format!("scenario_id must be >= 0 (0-based), got {scenario_id}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::NegativeScenarioId { scenario_id },
+                    ),
                 });
             }
 
@@ -134,7 +141,12 @@ pub fn parse_external_inflow_scenarios(path: &Path) -> Result<Vec<ExternalScenar
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_inflow_scenarios[{row_idx}].value_m3s"),
-                    message: format!("value_m3s must be finite, got {value_m3s}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::FieldNotFinite {
+                            name: "value_m3s",
+                            value: value_m3s,
+                        },
+                    ),
                 });
             }
 
@@ -162,10 +174,12 @@ pub fn parse_external_inflow_scenarios(path: &Path) -> Result<Vec<ExternalScenar
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "external_inflow_scenarios".to_string(),
-            message: format!(
-                "duplicate row: stage_id={}, scenario_id={}, hydro_id={}",
-                window[0].stage_id, window[0].scenario_id, window[0].hydro_id.0,
-            ),
+            reason: SchemaReason::ScenariosExternal(ScenariosExternalReason::DuplicateRow {
+                stage_id: window[0].stage_id,
+                scenario_id: window[0].scenario_id,
+                entity_key: "hydro_id",
+                entity_id: window[0].hydro_id.0,
+            }),
         });
     }
 
@@ -229,7 +243,9 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_load_scenarios[{row_idx}].stage_id"),
-                    message: format!("stage_id must be >= 0, got {stage_id}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::NegativeStageId { stage_id },
+                    ),
                 });
             }
 
@@ -237,7 +253,9 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_load_scenarios[{row_idx}].scenario_id"),
-                    message: format!("scenario_id must be >= 0 (0-based), got {scenario_id}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::NegativeScenarioId { scenario_id },
+                    ),
                 });
             }
 
@@ -245,7 +263,12 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_load_scenarios[{row_idx}].value_mw"),
-                    message: format!("value_mw must be finite, got {value_mw}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::FieldNotFinite {
+                            name: "value_mw",
+                            value: value_mw,
+                        },
+                    ),
                 });
             }
 
@@ -273,10 +296,12 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "external_load_scenarios".to_string(),
-            message: format!(
-                "duplicate row: stage_id={}, scenario_id={}, bus_id={}",
-                window[0].stage_id, window[0].scenario_id, window[0].bus_id.0,
-            ),
+            reason: SchemaReason::ScenariosExternal(ScenariosExternalReason::DuplicateRow {
+                stage_id: window[0].stage_id,
+                scenario_id: window[0].scenario_id,
+                entity_key: "bus_id",
+                entity_id: window[0].bus_id.0,
+            }),
         });
     }
 
@@ -340,7 +365,9 @@ pub fn parse_external_ncs_scenarios(path: &Path) -> Result<Vec<ExternalNcsRow>, 
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_ncs_scenarios[{row_idx}].stage_id"),
-                    message: format!("stage_id must be >= 0, got {stage_id}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::NegativeStageId { stage_id },
+                    ),
                 });
             }
 
@@ -348,7 +375,9 @@ pub fn parse_external_ncs_scenarios(path: &Path) -> Result<Vec<ExternalNcsRow>, 
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_ncs_scenarios[{row_idx}].scenario_id"),
-                    message: format!("scenario_id must be >= 0 (0-based), got {scenario_id}"),
+                    reason: SchemaReason::ScenariosExternal(
+                        ScenariosExternalReason::NegativeScenarioId { scenario_id },
+                    ),
                 });
             }
 
@@ -356,7 +385,7 @@ pub fn parse_external_ncs_scenarios(path: &Path) -> Result<Vec<ExternalNcsRow>, 
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("external_ncs_scenarios[{row_idx}].value"),
-                    message: format!("value must be finite, got {value}"),
+                    reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite { value })),
                 });
             }
 
@@ -384,10 +413,12 @@ pub fn parse_external_ncs_scenarios(path: &Path) -> Result<Vec<ExternalNcsRow>, 
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "external_ncs_scenarios".to_string(),
-            message: format!(
-                "duplicate row: stage_id={}, scenario_id={}, ncs_id={}",
-                window[0].stage_id, window[0].scenario_id, window[0].ncs_id.0,
-            ),
+            reason: SchemaReason::ScenariosExternal(ScenariosExternalReason::DuplicateRow {
+                stage_id: window[0].stage_id,
+                scenario_id: window[0].scenario_id,
+                entity_key: "ncs_id",
+                entity_id: window[0].ncs_id.0,
+            }),
         });
     }
 
@@ -530,9 +561,12 @@ mod tests {
         let err = parse_external_inflow_scenarios(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(field.contains("value_m3s"), "field: {field}");
-                assert!(message.contains("finite"), "message: {message}");
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value_m3s must be finite, got NaN"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -558,11 +592,11 @@ mod tests {
         let err = parse_external_inflow_scenarios(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(field.contains("hydro_id"), "field: {field}");
-                assert!(
-                    message.contains("missing required column"),
-                    "message: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "missing required column \"hydro_id\""
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -576,9 +610,12 @@ mod tests {
         let err = parse_external_inflow_scenarios(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(field.contains("scenario_id"), "field: {field}");
-                assert!(message.contains('0'), "message: {message}");
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "scenario_id must be >= 0 (0-based), got -1"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -648,11 +685,11 @@ mod tests {
         let err = parse_external_load_scenarios(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(field.contains("bus_id"), "field: {field}");
-                assert!(
-                    message.contains("missing required column"),
-                    "message: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "missing required column \"bus_id\""
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -666,9 +703,12 @@ mod tests {
         let err = parse_external_load_scenarios(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(field.contains("value_mw"), "field: {field}");
-                assert!(message.contains("finite"), "message: {message}");
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value_mw must be finite, got NaN"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -717,9 +757,12 @@ mod tests {
         let err = parse_external_ncs_scenarios(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(field.contains("scenario_id"), "field: {field}");
-                assert!(message.contains('0'), "message: {message}");
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "scenario_id must be >= 0 (0-based), got -1"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -732,9 +775,12 @@ mod tests {
         let err = parse_external_ncs_scenarios(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(field.contains("value"), "field: {field}");
-                assert!(message.contains("finite"), "message: {message}");
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "value must be finite, got inf"
+                );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
@@ -766,14 +812,75 @@ mod tests {
         let tmp = write_parquet(&batch);
         let err = parse_external_ncs_scenarios(tmp.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert_eq!(field, "availability_factor", "field: {field}");
-                assert!(
-                    message.contains("availability_factor"),
-                    "message: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "missing required column \"availability_factor\""
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    fn schema_failure(err: &LoadError) -> (&str, String) {
+        match err {
+            LoadError::SchemaError { field, .. } => (field, err.schema_message().unwrap()),
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_negative_stage_id_rejected_for_every_entity_class() {
+        let inflow = write_parquet(&make_inflow_batch(&[-1], &[0], &[1], &[1.0]));
+        let load = write_parquet(&make_load_batch(&[-1], &[0], &[1], &[1.0]));
+        let ncs = write_parquet(&make_ncs_batch(&[-1], &[0], &[1], &[0.5]));
+        let cases = [
+            (
+                parse_external_inflow_scenarios(inflow.path()).unwrap_err(),
+                "external_inflow_scenarios[0].stage_id",
+            ),
+            (
+                parse_external_load_scenarios(load.path()).unwrap_err(),
+                "external_load_scenarios[0].stage_id",
+            ),
+            (
+                parse_external_ncs_scenarios(ncs.path()).unwrap_err(),
+                "external_ncs_scenarios[0].stage_id",
+            ),
+        ];
+        for (err, field) in &cases {
+            assert_eq!(
+                schema_failure(err),
+                (*field, "stage_id must be >= 0, got -1".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn test_duplicate_row_rejected_for_every_entity_class() {
+        let inflow = write_parquet(&make_inflow_batch(&[0, 0], &[1, 1], &[7, 7], &[1.0, 2.0]));
+        let load = write_parquet(&make_load_batch(&[0, 0], &[1, 1], &[7, 7], &[1.0, 2.0]));
+        let ncs = write_parquet(&make_ncs_batch(&[0, 0], &[1, 1], &[7, 7], &[0.5, 0.6]));
+        let cases = [
+            (
+                parse_external_inflow_scenarios(inflow.path()).unwrap_err(),
+                "external_inflow_scenarios",
+                "duplicate row: stage_id=0, scenario_id=1, hydro_id=7",
+            ),
+            (
+                parse_external_load_scenarios(load.path()).unwrap_err(),
+                "external_load_scenarios",
+                "duplicate row: stage_id=0, scenario_id=1, bus_id=7",
+            ),
+            (
+                parse_external_ncs_scenarios(ncs.path()).unwrap_err(),
+                "external_ncs_scenarios",
+                "duplicate row: stage_id=0, scenario_id=1, ncs_id=7",
+            ),
+        ];
+        for (err, field, message) in &cases {
+            assert_eq!(schema_failure(err), (*field, (*message).to_owned()));
         }
     }
 }

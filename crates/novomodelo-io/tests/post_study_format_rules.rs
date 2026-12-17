@@ -82,9 +82,11 @@ const THERMAL_PAIR_MESSAGE: &str =
     "`thermal_stages` and `thermal_bounds` must be declared together";
 
 fn sole_error_entry<T>(name: &str, result: Result<T, LoadError>) -> String {
-    let Err(LoadError::ConstraintError { description }) = result else {
+    let Err(err @ LoadError::ConstraintError { .. }) = result else {
         panic!("{name}: expected a validation error");
     };
+    let text = err.to_string();
+    let description = text.strip_prefix("constraint violation: ").unwrap();
     let [entry] = description.lines().collect::<Vec<_>>()[..] else {
         panic!("{name}: expected exactly one error, got:\n{description}");
     };
@@ -229,9 +231,10 @@ fn incomplete_thermal_pair_names_the_missing_key_as_entity() {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         write_file(dir.path(), "post_study_stages.json", json);
-        let Err(LoadError::ConstraintError { description }) = validate_case(dir.path()) else {
+        let Err(err @ LoadError::ConstraintError { .. }) = validate_case(dir.path()) else {
             panic!("{json}: expected a validation error");
         };
+        let description = err.to_string();
         assert!(
             description.contains(&format!("post_study_stages.json ({missing}): ")),
             "{json}: {description}"
@@ -331,7 +334,7 @@ fn water_cases() -> Vec<WaterCase> {
                 fragments: &[
                     "(water_bucket_stages): ",
                     "omits `water_bucket_stages`",
-                    "hydro 1",
+                    "Hydro \"HYDRO_1\" (id=1)",
                 ],
             },
         },
@@ -340,7 +343,11 @@ fn water_cases() -> Vec<WaterCase> {
             deck: Deck::Arc,
             post_study: Some(r#"{ "water_bucket_stages": [] }"#),
             outcome: WaterOutcome::Rejected {
-                fragments: &["(water_bucket_stages): ", "covers 0 h", "arc of 360 h"],
+                fragments: &[
+                    "(water_bucket_stages): ",
+                    "`water_bucket_stages` covers 0 h but Hydro \"HYDRO_1\" (id=1) declares a \
+                     travel-time arc of 360 h; extend the water calendar to at least 360 h.",
+                ],
             },
         },
         WaterCase {
@@ -586,7 +593,7 @@ fn list_cases() -> Vec<ListCase> {
         fragments: &[
             "(post_study_water_stages): ",
             "omits `post_study_water_stages`",
-            "hydro 1",
+            "Hydro \"HYDRO_1\" (id=1)",
         ],
     };
     const STAGES_JSON_WITH_LEGACY_FILES: ListOutcome = ListOutcome::Rejected {

@@ -68,6 +68,8 @@
 
 use std::ops::Range;
 
+use crate::schema_reason::expression::{ExpressionFinding, ExpressionReason};
+
 pub(crate) mod catalog;
 pub(crate) mod lexer;
 pub(crate) mod lower;
@@ -77,48 +79,62 @@ pub(crate) mod parser;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Diagnostic {
     pub(crate) span: Range<usize>,
-    pub(crate) message: String,
+    pub(crate) reason: ExpressionReason,
 }
 
 impl Diagnostic {
-    /// Quotes the offending fragment of `src` before the message, or says the problem is at
-    /// the end of the expression when the span selects nothing.
-    pub(crate) fn render(&self, src: &str) -> String {
-        match src.get(self.span.clone()) {
-            Some(fragment) if !fragment.is_empty() => format!("`{fragment}`: {}", self.message),
-            _ => format!("{} (at the end of the expression)", self.message),
+    /// Locates the reason in `src`: the finding quotes the offending fragment, or says the
+    /// problem is at the end of the expression when the span selects nothing.
+    pub(crate) fn render(self, src: &str) -> ExpressionFinding {
+        ExpressionFinding {
+            fragment: src
+                .get(self.span)
+                .filter(|fragment| !fragment.is_empty())
+                .map(str::to_owned),
+            reason: self.reason,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Diagnostic;
+    use super::{Diagnostic, ExpressionReason};
 
     #[test]
     fn diagnostic_renders_the_quoted_fragment() {
+        let unknown = || ExpressionReason::UnknownName {
+            name: "vaz".to_owned(),
+        };
+        let text = "unknown name \"@vaz\": no scalar parameter or named expression with this name \
+                    was declared";
         let diagnostic = Diagnostic {
             span: 2..6,
-            message: "unknown parameter".to_owned(),
+            reason: unknown(),
         };
-        assert_eq!(diagnostic.render("1+@vaz + 2"), "`@vaz`: unknown parameter");
+        let finding = diagnostic.render("1+@vaz + 2");
+        assert_eq!(finding.fragment.as_deref(), Some("@vaz"));
+        assert_eq!(finding.to_string(), format!("`@vaz`: {text}"));
         let diagnostic = Diagnostic {
             span: 0..7,
-            message: "unknown parameter".to_owned(),
+            reason: unknown(),
         };
-        assert_eq!(diagnostic.render("@vazão"), "`@vazão`: unknown parameter");
+        assert_eq!(
+            diagnostic.render("@vazão").to_string(),
+            format!("`@vazão`: {text}")
+        );
     }
 
     #[test]
     fn diagnostic_at_the_end_renders_without_a_fragment() {
-        let message = "expected an operand".to_owned();
         for span in [3..3, 3..9, 9..12] {
             let diagnostic = Diagnostic {
                 span,
-                message: message.clone(),
+                reason: ExpressionReason::ExpectedOperand,
             };
+            let finding = diagnostic.render("x +");
+            assert_eq!(finding.fragment, None);
             assert_eq!(
-                diagnostic.render("x +"),
+                finding.to_string(),
                 "expected an operand (at the end of the expression)"
             );
         }

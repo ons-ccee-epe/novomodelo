@@ -36,6 +36,8 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// A single row from `scenarios/inflow_seasonal_stats.parquet`.
 ///
@@ -126,7 +128,9 @@ pub fn parse_inflow_seasonal_stats(path: &Path) -> Result<Vec<InflowSeasonalStat
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("inflow_seasonal_stats[{row_idx}].mean_m3s"),
-                    message: format!("value must be finite, got {mean_m3s}"),
+                    reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite {
+                        value: mean_m3s,
+                    })),
                 });
             }
 
@@ -134,7 +138,9 @@ pub fn parse_inflow_seasonal_stats(path: &Path) -> Result<Vec<InflowSeasonalStat
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("inflow_seasonal_stats[{row_idx}].std_m3s"),
-                    message: format!("value must be non-negative and finite, got {std_m3s}"),
+                    reason: SchemaReason::Common(Box::new(
+                        CommonReason::ValueNotNonNegativeFinite { value: std_m3s },
+                    )),
                 });
             }
 
@@ -190,6 +196,39 @@ mod tests {
             "hydro_id",
             "mean_m3s",
             "std_m3s",
+        );
+    }
+
+    #[test]
+    fn test_schema_messages() {
+        let nan_mean = make_stats_batch(
+            "hydro_id",
+            "mean_m3s",
+            "std_m3s",
+            &[1],
+            &[0],
+            &[f64::NAN],
+            &[10.0],
+        );
+        let err = parse_inflow_seasonal_stats(write_parquet(&nan_mean).path()).unwrap_err();
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "value must be finite, got NaN"
+        );
+
+        let negative_std = make_stats_batch(
+            "hydro_id",
+            "mean_m3s",
+            "std_m3s",
+            &[1],
+            &[0],
+            &[100.0],
+            &[-10.0],
+        );
+        let err = parse_inflow_seasonal_stats(write_parquet(&negative_std).path()).unwrap_err();
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "value must be non-negative and finite, got -10"
         );
     }
 

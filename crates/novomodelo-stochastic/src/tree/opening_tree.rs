@@ -3,7 +3,7 @@
 //! In-memory representation of the pre-generated noise realisations consumed by
 //! iterative optimisation algorithms.
 
-use crate::error::StochasticError;
+use crate::error::{InsufficientDataReason, StochasticError};
 use crate::fnv1a::{FNV1A_OFFSET, fnv1a_fold};
 
 /// Fixed opening tree of pre-generated noise realisations, read-only after
@@ -106,24 +106,22 @@ impl OpeningTree {
     /// order is left unchanged on error.
     pub fn set_solve_order(&mut self, keys: &[Vec<f64>]) -> Result<(), StochasticError> {
         if keys.len() != self.n_stages {
-            return Err(StochasticError::InsufficientData {
-                context: format!(
-                    "solve-order key table has {} stages but the opening tree has {} stages",
-                    keys.len(),
-                    self.n_stages,
-                ),
-            });
+            return Err(InsufficientDataReason::Internal(format!(
+                "solve-order key table has {} stages but the opening tree has {} stages",
+                keys.len(),
+                self.n_stages,
+            ))
+            .into());
         }
         for (s, stage_keys) in keys.iter().enumerate() {
             let n_openings = self.openings_per_stage[s];
             if stage_keys.len() != n_openings {
-                return Err(StochasticError::InsufficientData {
-                    context: format!(
-                        "solve-order key table for stage {s} has {} keys but the stage has \
-                         {n_openings} openings",
-                        stage_keys.len(),
-                    ),
-                });
+                return Err(InsufficientDataReason::Internal(format!(
+                    "solve-order key table for stage {s} has {} keys but the stage has \
+                     {n_openings} openings",
+                    stage_keys.len(),
+                ))
+                .into());
             }
         }
 

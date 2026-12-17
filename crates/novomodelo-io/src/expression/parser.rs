@@ -9,14 +9,12 @@ use serde::{Deserialize, Serialize};
 
 use super::Diagnostic;
 use super::lexer::{Token, TokenKind, tokenize};
+use crate::schema_reason::expression::{ExpressionReason, TokenDescription};
 
 /// The deepest nesting of parentheses, unary operators, `if()` calls and chained `and`/`or`
 /// connectives [`parse`] and [`parse_condition`] accept; the bound keeps the recursive descent
 /// and the drop of the tree within the stack.
 pub(crate) const MAX_NESTING_DEPTH: usize = 256;
-
-const CHAINED_COMPARISON: &str =
-    "a comparison relates exactly two expressions; join comparisons with 'and' or 'or'";
 
 /// A parsed source: a plain expression, or two sides of one relational operator.
 #[derive(Debug, Clone, PartialEq)]
@@ -147,7 +145,7 @@ impl<'a> Parser<'a> {
         if tokens.is_empty() {
             return Err(Diagnostic {
                 span: 0..src.len(),
-                message: "expression must not be empty".to_owned(),
+                reason: ExpressionReason::EmptyExpression,
             });
         }
         Ok(Self {
@@ -164,17 +162,16 @@ impl<'a> Parser<'a> {
         let Some(token) = self.bump() else {
             return Ok(condition);
         };
-        let message = if compare_op(&token.kind).is_some() {
-            CHAINED_COMPARISON.to_owned()
+        let reason = if compare_op(&token.kind).is_some() {
+            ExpressionReason::ChainedComparison
         } else {
-            format!(
-                "unexpected {} after a complete condition",
-                self.describe(&token)
-            )
+            ExpressionReason::UnexpectedAfterCondition {
+                token: self.describe(&token),
+            }
         };
         Err(Diagnostic {
             span: token.span,
-            message,
+            reason,
         })
     }
 
@@ -214,13 +211,14 @@ impl<'a> Parser<'a> {
     }
 
     fn expected_comparison(&mut self) -> Diagnostic {
-        const EXPECTED: &str = "expected a comparison operator (<, <=, >, >=, ==)";
         match self.bump() {
             Some(token) => Diagnostic {
-                message: format!("unexpected {}; {EXPECTED}", self.describe(&token)),
+                reason: ExpressionReason::UnexpectedInsteadOfComparison {
+                    token: self.describe(&token),
+                },
                 span: token.span,
             },
-            None => self.at_end(EXPECTED),
+            None => self.at_end(ExpressionReason::ExpectedComparison),
         }
     }
 
@@ -233,26 +231,24 @@ impl<'a> Parser<'a> {
         let Some(token) = self.bump() else {
             return Ok(Relation { lhs, rhs });
         };
-        let message = if rel_op(&token.kind).is_some() {
-            "a generic constraint expression carries at most one relational operator (<=, >=, \
-             ==); an inline double-relational range is not supported — split into two \
-             constraints"
-                .to_owned()
+        let reason = if rel_op(&token.kind).is_some() {
+            ExpressionReason::SecondRelationalOperator
         } else if rhs.is_none() && matches!(token.kind, TokenKind::Lt | TokenKind::Gt) {
-            let text = self.src.get(token.span.clone()).unwrap_or_default();
-            format!(
-                "bare '{text}' is not a valid operator in a constraint expression; use \
-                 '{text}=' for a relational bound"
-            )
+            ExpressionReason::BareComparison {
+                op: self
+                    .src
+                    .get(token.span.clone())
+                    .unwrap_or_default()
+                    .to_owned(),
+            }
         } else {
-            format!(
-                "unexpected {} after a complete expression",
-                self.describe(&token)
-            )
+            ExpressionReason::UnexpectedAfterExpression {
+                token: self.describe(&token),
+            }
         };
         Err(Diagnostic {
             span: token.span,
-            message,
+            reason,
         })
     }
 
@@ -298,7 +294,7 @@ impl<'a> Parser<'a> {
 
     fn primary(&mut self) -> Result<Expr, Diagnostic> {
         let Some(token) = self.bump() else {
-            return Err(self.at_end("expected an operand"));
+            return Err(self.at_end(ExpressionReason::ExpectedOperand));
         };
         match token.kind {
             TokenKind::Number(value) => Ok(Expr {
@@ -332,7 +328,7 @@ impl<'a> Parser<'a> {
         let Some(open) = self.bump_if(|kind| *kind == TokenKind::LParen) else {
             return Err(Diagnostic {
                 span: name_span,
-                message: format!("expected '(' after variable name \"{name}\""),
+                reason: ExpressionReason::ExpectedOpenParenthesis { name },
             });
         };
         if name == "if" {
@@ -392,7 +388,7 @@ impl<'a> Parser<'a> {
         if let Some(token) = self.bump_if(|kind| compare_op(kind).is_some()) {
             return Err(Diagnostic {
                 span: token.span,
-                message: CHAINED_COMPARISON.to_owned(),
+                reason: ExpressionReason::ChainedComparison,
             });
         }
         self.expect_argument_separator(&name_span, &open)?;
@@ -458,9 +454,9 @@ impl<'a> Parser<'a> {
     /// The next token inside the parentheses opened at `open`; the end of input there is a
     /// missing `)`.
     fn next_in_group(&mut self, open: &Range<usize>) -> Result<Token, Diagnostic> {
-        self.bump().ok_or_else(|| Diagnostic {
+        self.bump().ok_or(Diagnostic {
             span: open.start..self.last_end,
-            message: "missing closing parenthesis".to_owned(),
+            reason: ExpressionReason::MissingClosingParenthesis,
         })
     }
 
@@ -469,7 +465,9 @@ impl<'a> Parser<'a> {
         if self.depth > MAX_NESTING_DEPTH {
             return Err(Diagnostic {
                 span: span.clone(),
-                message: format!("expression nests deeper than {MAX_NESTING_DEPTH} levels"),
+                reason: ExpressionReason::NestingTooDeep {
+                    max: MAX_NESTING_DEPTH,
+                },
             });
         }
         Ok(())
@@ -494,31 +492,33 @@ impl<'a> Parser<'a> {
     }
 
     fn unexpected(&self, token: &Token, in_parentheses: bool) -> Diagnostic {
-        let message = if in_parentheses && rel_op(&token.kind).is_some() {
-            "a relational operator is only allowed at the top level".to_owned()
+        let reason = if in_parentheses && rel_op(&token.kind).is_some() {
+            ExpressionReason::RelationalNotAtTopLevel
         } else {
-            format!("unexpected {}", self.describe(token))
+            ExpressionReason::UnexpectedToken {
+                token: self.describe(token),
+            }
         };
         Diagnostic {
             span: token.span.clone(),
-            message,
+            reason,
         }
     }
 
-    fn at_end(&self, message: &str) -> Diagnostic {
+    fn at_end(&self, reason: ExpressionReason) -> Diagnostic {
         Diagnostic {
             span: self.src.len()..self.src.len(),
-            message: message.to_owned(),
+            reason,
         }
     }
 
-    fn describe(&self, token: &Token) -> String {
+    fn describe(&self, token: &Token) -> TokenDescription {
         let text = self.src.get(token.span.clone()).unwrap_or_default();
         match &token.kind {
-            TokenKind::Number(_) => format!("number {text}"),
-            TokenKind::Ident(name) => format!("name \"{name}\""),
-            TokenKind::ParamRef(name) => format!("parameter \"@{name}\""),
-            _ => format!("'{text}'"),
+            TokenKind::Number(_) => TokenDescription::Number(text.to_owned()),
+            TokenKind::Ident(name) => TokenDescription::Name(name.clone()),
+            TokenKind::ParamRef(name) => TokenDescription::Parameter(name.clone()),
+            _ => TokenDescription::Symbol(text.to_owned()),
         }
     }
 }
@@ -526,7 +526,7 @@ impl<'a> Parser<'a> {
 fn arity(name_span: &Range<usize>, end: usize) -> Diagnostic {
     Diagnostic {
         span: name_span.start..end,
-        message: "if() takes exactly three arguments: a condition and two expressions".to_owned(),
+        reason: ExpressionReason::IfArity,
     }
 }
 
@@ -665,7 +665,7 @@ mod tests {
 
     fn rejection(src: &str) -> (String, String) {
         let err = parse(src).unwrap_err();
-        (fragment(src, &err.span).to_owned(), err.message)
+        (fragment(src, &err.span).to_owned(), err.reason.to_string())
     }
 
     /// Renders a condition without spans: `(and c c)`, `(or c c)`, `(lhs <= rhs)`.
@@ -692,7 +692,7 @@ mod tests {
 
     fn rejected_condition(src: &str) -> (String, String) {
         let err = parse_condition(src).unwrap_err();
-        (fragment(src, &err.span).to_owned(), err.message)
+        (fragment(src, &err.span).to_owned(), err.reason.to_string())
     }
 
     fn depth_message() -> String {
@@ -936,7 +936,7 @@ mod tests {
             let src = format!("{open}{}", nested(open, units, close)) + close;
             let err = parse(&src).unwrap_err();
             assert_eq!(
-                err.message,
+                err.reason.to_string(),
                 depth_message(),
                 "message beyond the cap for {open:?}"
             );
@@ -956,7 +956,7 @@ mod tests {
             format!("{}x", "+".repeat(100_000)),
         ] {
             let err = parse(&src).unwrap_err();
-            assert_eq!(err.message, depth_message());
+            assert_eq!(err.reason.to_string(), depth_message());
             assert_eq!(err.span, MAX_NESTING_DEPTH..MAX_NESTING_DEPTH + 1);
         }
     }
@@ -1263,7 +1263,7 @@ mod tests {
 
             let src = chain(MAX_NESTING_DEPTH + 2);
             let err = parse_condition(&src).unwrap_err();
-            assert_eq!(err.message, depth_message(), "{connective}");
+            assert_eq!(err.reason.to_string(), depth_message(), "{connective}");
             let (offending, _) = src
                 .match_indices(connective)
                 .nth(MAX_NESTING_DEPTH)
@@ -1281,7 +1281,7 @@ mod tests {
         for connective in ["and", "or"] {
             let src = format!("@a<=1 {connective} ").repeat(100_000) + "@a<=1";
             let err = parse_condition(&src).unwrap_err();
-            assert_eq!(err.message, depth_message(), "{connective}");
+            assert_eq!(err.reason.to_string(), depth_message(), "{connective}");
             let (offending, _) = src
                 .match_indices(connective)
                 .nth(MAX_NESTING_DEPTH)
@@ -1295,7 +1295,7 @@ mod tests {
 
         let src = format!("{}@a <= 1", "(".repeat(100_000));
         let err = parse_condition(&src).unwrap_err();
-        assert_eq!(err.message, depth_message());
+        assert_eq!(err.reason.to_string(), depth_message());
         assert_eq!(err.span, MAX_NESTING_DEPTH..MAX_NESTING_DEPTH + 1);
     }
 
@@ -1422,7 +1422,7 @@ mod tests {
             let diagnostic = parse(src).unwrap_err();
             let fragment = src.get(diagnostic.span.clone()).unwrap_or_default();
             assert_eq!(
-                (fragment, diagnostic.message.as_str()),
+                (fragment, diagnostic.reason.to_string().as_str()),
                 (expected_fragment, message),
                 "{src:?}"
             );
@@ -1517,7 +1517,11 @@ mod tests {
 
             let src = nested(open, close, MAX_NESTING_DEPTH + 1);
             let err = parse(&src).unwrap_err();
-            assert_eq!(err.message, depth_message(), "message beyond the cap");
+            assert_eq!(
+                err.reason.to_string(),
+                depth_message(),
+                "message beyond the cap"
+            );
             let at = MAX_NESTING_DEPTH * open.len() + offset;
             assert_eq!(err.span, at..at + 1, "span beyond the cap");
         }
@@ -1526,7 +1530,7 @@ mod tests {
         plain(&chain(MAX_NESTING_DEPTH));
         let src = chain(MAX_NESTING_DEPTH + 1);
         let err = parse(&src).unwrap_err();
-        assert_eq!(err.message, depth_message());
+        assert_eq!(err.reason.to_string(), depth_message());
         let (offending, _) = src.match_indices("and").nth(MAX_NESTING_DEPTH - 1).unwrap();
         assert_eq!(err.span, offending..offending + "and".len());
     }
@@ -1543,7 +1547,7 @@ mod tests {
             "if(@a<=1, 1,".repeat(100_000),
         ] {
             let err = parse(&src).unwrap_err();
-            assert_eq!(err.message, depth_message());
+            assert_eq!(err.reason.to_string(), depth_message());
         }
     }
 }

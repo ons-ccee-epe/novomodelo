@@ -123,7 +123,7 @@ fn enumerated_forward_rows_agree_with_the_checkpoint_simulation() {
         &policy_dir,
         &system_s,
         &setup_s,
-        &mut |_msg: &str| {},
+        &mut |_| {},
     )
     .unwrap()
     .into_simulation_policy();

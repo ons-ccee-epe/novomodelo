@@ -38,6 +38,7 @@ use super::catalog::{
 };
 use super::parser::{AddOp, Condition, Expr, ExprKind, MulOp, RelOp, Relation, parse};
 use crate::constraints::scenario::{ConditionalScalar, ResolvedCondition};
+use crate::schema_reason::expression::ExpressionReason;
 
 /// The most operations the coefficient programs and constant of one form may hold together; a
 /// guard against expansion blowup, set far above the size of an authored constraint so that
@@ -230,7 +231,7 @@ fn declared_body(source: &str) -> Result<Expr, Diagnostic> {
     if relation.rhs.is_some() {
         return Err(Diagnostic {
             span: 0..source.len(),
-            message: "a named expression cannot contain a relational operator".to_owned(),
+            reason: ExpressionReason::RelationalInNamedExpression,
         });
     }
     Ok(relation.lhs)
@@ -388,8 +389,7 @@ pub(crate) fn lower_scalar_body(
     if relation.rhs.is_some() {
         return Err(Diagnostic {
             span: 0..src.len(),
-            message: "a scalar-parameter expression cannot contain a relational operator"
-                .to_owned(),
+            reason: ExpressionReason::RelationalInScalarExpression,
         });
     }
     let line_index = LineBusPairIndex::default();
@@ -439,7 +439,7 @@ impl Selectors {
         if self.refused {
             return Err(Diagnostic {
                 span: span.clone(),
-                message: "an activation condition cannot use if()".to_owned(),
+                reason: ExpressionReason::IfInActivationCondition,
             });
         }
         let id = i32::try_from(self.items.len())
@@ -448,9 +448,7 @@ impl Selectors {
             .map(EntityId)
             .ok_or_else(|| Diagnostic {
                 span: span.clone(),
-                message: "the scalar-parameter ids leave no room for the if() selectors of this \
-                          constraint"
-                    .to_owned(),
+                reason: ExpressionReason::NoRoomForIfSelectors,
             })?;
         self.items.push((id, selector));
         Ok(ScalarExpr::param(id))
@@ -483,8 +481,7 @@ fn check_condition(condition: &Condition, names: Names) -> Result<(), Diagnostic
                 if type_of(side, names)? == Type::Linear {
                     return Err(Diagnostic {
                         span: side.span.clone(),
-                        message: "an if() condition may read only data, not an LP variable"
-                            .to_owned(),
+                        reason: ExpressionReason::IfConditionReadsVariable,
                     });
                 }
             }
@@ -509,9 +506,9 @@ fn capacity_or_unknown_fault(side: &Expr, names: Names) -> Option<Diagnostic> {
     if call.name == "hydro_availability" {
         return Some(capacity_in_condition(&term.span));
     }
-    unknown_name_refusal(call).map(|message| Diagnostic {
+    unknown_name_refusal(call).map(|reason| Diagnostic {
         span: term.span.clone(),
-        message,
+        reason,
     })
 }
 
@@ -572,10 +569,7 @@ fn type_of(expr: &Expr, names: Names) -> Result<Type, Diagnostic> {
             Some(&j) => Ok(names.named_type(j)),
             None => Err(Diagnostic {
                 span: expr.span.clone(),
-                message: format!(
-                    "unknown name \"@{name}\": no scalar parameter or named expression with \
-                     this name was declared"
-                ),
+                reason: ExpressionReason::UnknownName { name: name.clone() },
             }),
         },
         ExprKind::Variable(call) if is_data_term(&call.name) => Ok(Type::Scalar),
@@ -603,15 +597,18 @@ fn type_of(expr: &Expr, names: Names) -> Result<Type, Diagnostic> {
                             }),
                             MulOp::Div => named_reference(operand, names.named),
                         };
-                        let mut error = not_linear(op, head.span.start..operand.span.end);
-                        if let Some((name, j)) = culprit {
-                            error.message = format!(
-                                "{} (\"@{name}\" is the named expression at expressions[{j}], \
-                                 which contains LP variables)",
-                                error.message
-                            );
+                        let mut reason = not_linear(op);
+                        if let Some((name, index)) = culprit {
+                            reason = ExpressionReason::NotLinearThroughNamed {
+                                inner: Box::new(reason),
+                                name: name.to_owned(),
+                                index,
+                            };
                         }
-                        return Err(error);
+                        return Err(Diagnostic {
+                            span: head.span.start..operand.span.end,
+                            reason,
+                        });
                     }
                     (_, Type::Scalar, Type::Scalar) => Type::Scalar,
                     _ => Type::Linear,
@@ -645,23 +642,14 @@ fn type_of(expr: &Expr, names: Names) -> Result<Type, Diagnostic> {
 fn conditional_unsupported(span: &Range<usize>) -> Diagnostic {
     Diagnostic {
         span: span.clone(),
-        message: "`if()` is not supported in this expression context".to_owned(),
+        reason: ExpressionReason::IfNotSupportedHere,
     }
 }
-
-const CONDITION_READS_A_VARIABLE: &str = "a condition may read only data, not an LP variable";
-
-const BRANCHES_DIFFER: &str = "the branches of if() may differ only in constants and data";
-
-const CAPACITY_SCALES: &str =
-    "hydro_availability cannot scale an LP variable: a plant capacity moves only into the bounds";
 
 fn capacity_in_condition(span: &Range<usize>) -> Diagnostic {
     Diagnostic {
         span: span.clone(),
-        message: "a condition cannot read hydro_availability: it is the capacity of a plant, \
-                  resolved per stage and block, not a scenario value"
-            .to_owned(),
+        reason: ExpressionReason::CapacityInCondition,
     }
 }
 
@@ -672,14 +660,10 @@ fn named_reference<'e>(expr: &'e Expr, named: &HashMap<String, usize>) -> Option
     }
 }
 
-fn not_linear(op: &MulOp, span: Range<usize>) -> Diagnostic {
-    let message = match op {
-        MulOp::Mul => "product of LP variables is not linear",
-        MulOp::Div => "division by an expression containing LP variables",
-    };
-    Diagnostic {
-        span,
-        message: message.to_owned(),
+fn not_linear(op: &MulOp) -> ExpressionReason {
+    match op {
+        MulOp::Mul => ExpressionReason::ProductOfVariables,
+        MulOp::Div => ExpressionReason::DivisionByVariable,
     }
 }
 
@@ -865,14 +849,11 @@ impl<'a> Lowering<'a> {
                 }
                 (None, Some(_)) if names.in_condition => Err(Fault::Local(Diagnostic {
                     span: expr.span.clone(),
-                    message: CONDITION_READS_A_VARIABLE.to_owned(),
+                    reason: ExpressionReason::ConditionReadsVariable,
                 })),
                 _ => Err(Fault::Local(Diagnostic {
                     span: expr.span.clone(),
-                    message: format!(
-                        "unknown scalar parameter \"@{name}\"; a named expression cannot appear \
-                         in a scalar-parameter expression"
-                    ),
+                    reason: ExpressionReason::UnknownScalarParameter { name: name.clone() },
                 })),
             },
             ExprKind::Variable(call) if names.in_condition && call.name == "hydro_availability" => {
@@ -881,20 +862,17 @@ impl<'a> Lowering<'a> {
             ExprKind::Variable(call) if is_data_term(&call.name) => {
                 Ok(data_param(call, names.data_ids)
                     .map(ScalarExpr::param)
-                    .map_err(|message| Diagnostic {
+                    .map_err(|reason| Diagnostic {
                         span: expr.span.clone(),
-                        message,
+                        reason,
                     })?)
             }
             ExprKind::Variable(call) => Err(Fault::Local(Diagnostic {
                 span: expr.span.clone(),
-                message: unknown_name_refusal(call).unwrap_or_else(|| {
-                    if names.in_condition {
-                        CONDITION_READS_A_VARIABLE
-                    } else {
-                        "an LP variable cannot appear in a scalar-parameter expression"
-                    }
-                    .to_owned()
+                reason: unknown_name_refusal(call).unwrap_or(if names.in_condition {
+                    ExpressionReason::ConditionReadsVariable
+                } else {
+                    ExpressionReason::VariableInScalarExpression
                 }),
             })),
             ExprKind::Neg(operand) => {
@@ -1010,9 +988,9 @@ impl<'a> Lowering<'a> {
         match &expr.kind {
             ExprKind::Variable(call) if linear => {
                 let (variable, orientation) = variable_from_call(call, self.scope.line_index)
-                    .map_err(|message| Diagnostic {
+                    .map_err(|reason| Diagnostic {
                         span: expr.span.clone(),
-                        message,
+                        reason,
                     })?;
                 let coefficient = match orientation {
                     LinePairOrientation::Forward => None,
@@ -1062,7 +1040,11 @@ impl<'a> Lowering<'a> {
                         }
                         (Acc::Form(_), MulOp::Mul, Acc::Form(_))
                         | (_, MulOp::Div, Acc::Form(_)) => {
-                            return Err(not_linear(op, step).into());
+                            return Err(Diagnostic {
+                                span: step,
+                                reason: not_linear(op),
+                            }
+                            .into());
                         }
                     };
                 }
@@ -1116,7 +1098,7 @@ impl<'a> Lowering<'a> {
         if terms_known && !same_terms {
             return Err(Fault::Local(Diagnostic {
                 span: span.clone(),
-                message: BRANCHES_DIFFER.to_owned(),
+                reason: ExpressionReason::BranchesDiffer,
             }));
         }
         let constant = match (then_form.constant, else_form.constant) {
@@ -1147,16 +1129,16 @@ impl<'a> Lowering<'a> {
         if self.opaque_references || form.terms.is_empty() {
             return Ok(());
         }
-        let message = if scale.params().any(|id| self.is_capacity(id)) {
-            CAPACITY_SCALES
+        let reason = if scale.params().any(|id| self.is_capacity(id)) {
+            ExpressionReason::CapacityScalesVariable
         } else if scale.params().any(|id| self.selector(id).is_some()) {
-            BRANCHES_DIFFER
+            ExpressionReason::BranchesDiffer
         } else {
             return Ok(());
         };
         Err(Fault::Local(Diagnostic {
             span: span.clone(),
-            message: message.to_owned(),
+            reason,
         }))
     }
 
@@ -1287,10 +1269,11 @@ impl<'a> Lowering<'a> {
         self.form(&declaration.body).map_err(|fault| match fault {
             Fault::Local(diagnostic) => Fault::Anchored(Diagnostic {
                 span: anchor.clone(),
-                message: format!(
-                    "{} (composing \"@{}\", the named expression at expressions[{j}])",
-                    diagnostic.message, declaration.name
-                ),
+                reason: ExpressionReason::ComposingNamed {
+                    inner: Box::new(diagnostic.reason),
+                    name: declaration.name.clone(),
+                    index: j,
+                },
             }),
             anchored @ Fault::Anchored(_) => anchored,
         })
@@ -1318,18 +1301,16 @@ impl<'a> Lowering<'a> {
         Err(match &self.origin {
             Some((j, at)) => Fault::Anchored(Diagnostic {
                 span: at.clone(),
-                message: format!(
-                    "named-expression reference \"@{}\" expands to more than \
-                     {MAX_INLINED_OPS} coefficient operations; this indicates an exponential \
-                     reference pattern (e.g. a doubling chain \"@e = @prev + @prev\")",
-                    self.scope.named.declarations[*j].name
-                ),
+                reason: ExpressionReason::NamedReferenceTooLarge {
+                    name: self.scope.named.declarations[*j].name.clone(),
+                    max: MAX_INLINED_OPS,
+                },
             }),
             None => Fault::Local(Diagnostic {
                 span: span.clone(),
-                message: format!(
-                    "expression expands to more than {MAX_INLINED_OPS} coefficient operations"
-                ),
+                reason: ExpressionReason::ExpressionTooLarge {
+                    max: MAX_INLINED_OPS,
+                },
             }),
         })
     }
@@ -1440,7 +1421,7 @@ impl<'a> Lowering<'a> {
 fn cycle(span: &Range<usize>) -> Diagnostic {
     Diagnostic {
         span: span.clone(),
-        message: "named-expression reference cycle detected".to_owned(),
+        reason: ExpressionReason::NamedExpressionCycle,
     }
 }
 
@@ -1524,7 +1505,7 @@ fn checked(value: ScalarExpr, span: &Range<usize>) -> Result<ScalarExpr, Diagnos
     match value.as_literal() {
         Some(v) if !v.is_finite() => Err(Diagnostic {
             span: span.clone(),
-            message: format!("evaluates to a non-finite value ({v})"),
+            reason: ExpressionReason::NonFiniteValue { value: v },
         }),
         _ => Ok(value),
     }
@@ -1544,7 +1525,7 @@ fn checked_div(
 fn division_by_zero(span: &Range<usize>) -> Diagnostic {
     Diagnostic {
         span: span.clone(),
-        message: "division by zero".to_owned(),
+        reason: ExpressionReason::DivisionByZero,
     }
 }
 

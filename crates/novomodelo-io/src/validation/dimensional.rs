@@ -9,12 +9,195 @@
 //! `dimensional.*` entries of [`RULES`](super::rules::RULES).
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
-use novomodelo_core::Hydro;
 use novomodelo_core::entities::HydroGenerationModel;
+use novomodelo_core::{EntityId, EntityLabel, Hydro, hydro_label};
 
+use super::rules::ValidationRule;
 use super::{ValidationContext, rules, schema::ParsedData};
 use crate::extensions::ProductionModelConfig;
+
+// ── DimensionalDiagnostic ─────────────────────────────────────────────────────
+
+/// A finding of the dimensional layer; the variants carry the values its message is
+/// built from, and the `Display` text is the English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DimensionalDiagnostic {
+    /// A hydro has no inflow seasonal stats row for a study stage.
+    InflowStatsMissing {
+        /// The hydro.
+        hydro: EntityLabel,
+        /// Stage id.
+        stage_id: i32,
+    },
+    /// A bus has no load seasonal stats row for a study stage.
+    LoadStatsMissing {
+        /// The bus.
+        bus: EntityLabel,
+        /// Stage id.
+        stage_id: i32,
+    },
+    /// A correlation matrix has a row count different from its entity count.
+    CorrelationRowCountMismatch {
+        /// Group name.
+        group: String,
+        /// Profile name.
+        profile: String,
+        /// Number of matrix rows.
+        rows: usize,
+        /// Number of entities in the group.
+        entities: usize,
+    },
+    /// A correlation matrix row has a column count different from the entity count.
+    CorrelationRowLengthMismatch {
+        /// Group name.
+        group: String,
+        /// Profile name.
+        profile: String,
+        /// Zero-based row index.
+        row: usize,
+        /// Number of columns in the row.
+        columns: usize,
+        /// Number of entities in the group.
+        entities: usize,
+    },
+    /// The correlation schedule names a profile that is not declared.
+    CorrelationProfileUnknown {
+        /// The scheduled profile name.
+        profile: String,
+    },
+    /// A hydro using the FPHA production model has no hyperplanes.
+    FphaHyperplanesMissing {
+        /// The hydro.
+        hydro: EntityLabel,
+    },
+    /// A hydro using the FPHA production model has no geometry rows.
+    GeometryRowsMissing {
+        /// The hydro.
+        hydro: EntityLabel,
+    },
+}
+
+impl DimensionalDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::InflowStatsMissing { .. } => &rules::DIMENSIONAL_INFLOW_STATS_COVERAGE,
+            Self::LoadStatsMissing { .. } => &rules::DIMENSIONAL_LOAD_STATS_COVERAGE,
+            Self::CorrelationRowCountMismatch { .. } => &rules::DIMENSIONAL_CORRELATION_ROW_COUNT,
+            Self::CorrelationRowLengthMismatch { .. } => &rules::DIMENSIONAL_CORRELATION_ROW_LENGTH,
+            Self::CorrelationProfileUnknown { .. } => &rules::DIMENSIONAL_CORRELATION_PROFILE,
+            Self::FphaHyperplanesMissing { .. } => &rules::DIMENSIONAL_FPHA_HYPERPLANES,
+            Self::GeometryRowsMissing { .. } => &rules::DIMENSIONAL_GEOMETRY_ROWS,
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "InflowStatsMissing",
+                Self::InflowStatsMissing {
+                    hydro: EntityLabel::hydro("ITAIPU", EntityId(2)),
+                    stage_id: 1,
+                },
+            ),
+            (
+                "LoadStatsMissing",
+                Self::LoadStatsMissing {
+                    bus: EntityLabel::bus("SUDESTE", EntityId(4)),
+                    stage_id: 1,
+                },
+            ),
+            (
+                "CorrelationRowCountMismatch",
+                Self::CorrelationRowCountMismatch {
+                    group: "Southeast".to_owned(),
+                    profile: "wet".to_owned(),
+                    rows: 2,
+                    entities: 3,
+                },
+            ),
+            (
+                "CorrelationRowLengthMismatch",
+                Self::CorrelationRowLengthMismatch {
+                    group: "Southeast".to_owned(),
+                    profile: "wet".to_owned(),
+                    row: 1,
+                    columns: 2,
+                    entities: 3,
+                },
+            ),
+            (
+                "CorrelationProfileUnknown",
+                Self::CorrelationProfileUnknown {
+                    profile: "dry".to_owned(),
+                },
+            ),
+            (
+                "FphaHyperplanesMissing",
+                Self::FphaHyperplanesMissing {
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(2)),
+                },
+            ),
+            (
+                "GeometryRowsMissing",
+                Self::GeometryRowsMissing {
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(2)),
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for DimensionalDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InflowStatsMissing { hydro, stage_id } => write!(
+                f,
+                "{hydro} missing inflow seasonal stats for stage {stage_id}"
+            ),
+            Self::LoadStatsMissing { bus, stage_id } => {
+                write!(f, "{bus} missing load seasonal stats for stage {stage_id}")
+            }
+            Self::CorrelationRowCountMismatch {
+                group,
+                profile,
+                rows,
+                entities,
+            } => write!(
+                f,
+                "Correlation group '{group}' in profile '{profile}': matrix has {rows} rows but {entities} entities"
+            ),
+            Self::CorrelationRowLengthMismatch {
+                group,
+                profile,
+                row,
+                columns,
+                entities,
+            } => write!(
+                f,
+                "Correlation group '{group}' in profile '{profile}': matrix row {row} has {columns} columns but {entities} entities"
+            ),
+            Self::CorrelationProfileUnknown { profile } => write!(
+                f,
+                "Correlation schedule references profile '{profile}' which does not exist in profiles"
+            ),
+            Self::FphaHyperplanesMissing { hydro } => write!(
+                f,
+                "{hydro} is configured with FPHA model but has no FPHA hyperplanes"
+            ),
+            Self::GeometryRowsMissing { hydro } => write!(
+                f,
+                "{hydro} uses the fpha production model but has no hydro geometry rows (minimum 1 required)"
+            ),
+        }
+    }
+}
 
 // ── validate_dimensional_consistency ─────────────────────────────────────────
 
@@ -63,14 +246,13 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 }
 
                 if !inflow_pairs.contains(&(hydro.id.0, stage_id)) {
-                    ctx.emit(
-                        &rules::DIMENSIONAL_INFLOW_STATS_COVERAGE,
+                    ctx.record(
                         "scenarios/inflow_seasonal_stats.parquet",
-                        Some(format!("Hydro {}", hydro.id.0)),
-                        format!(
-                            "Hydro {} missing inflow seasonal stats for stage {}",
-                            hydro.id.0, stage_id
-                        ),
+                        Some(hydro.label().to_string()),
+                        DimensionalDiagnostic::InflowStatsMissing {
+                            hydro: hydro.label(),
+                            stage_id,
+                        },
                     );
                 }
             }
@@ -87,14 +269,13 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
         for bus in &data.buses {
             for &stage_id in &study_stage_ids {
                 if !load_pairs.contains(&(bus.id.0, stage_id)) {
-                    ctx.emit(
-                        &rules::DIMENSIONAL_LOAD_STATS_COVERAGE,
+                    ctx.record(
                         "scenarios/load_seasonal_stats.parquet",
-                        Some(format!("Bus {}", bus.id.0)),
-                        format!(
-                            "Bus {} missing load seasonal stats for stage {}",
-                            bus.id.0, stage_id
-                        ),
+                        Some(bus.label().to_string()),
+                        DimensionalDiagnostic::LoadStatsMissing {
+                            bus: bus.label(),
+                            stage_id,
+                        },
                     );
                 }
             }
@@ -108,28 +289,37 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 let n_rows = group.matrix.len();
 
                 if n_rows != n_entities {
-                    ctx.emit(
-                        &rules::DIMENSIONAL_CORRELATION_ROW_COUNT,
+                    ctx.record(
                         "scenarios/correlation.json",
-                        Some(format!("group '{}' in profile '{}'", group.name, profile_name)),
-                        format!(
-                            "Correlation group '{}' in profile '{}': matrix has {} rows but {} entities",
-                            group.name, profile_name, n_rows, n_entities
-                        ),
+                        Some(format!(
+                            "group '{}' in profile '{}'",
+                            group.name, profile_name
+                        )),
+                        DimensionalDiagnostic::CorrelationRowCountMismatch {
+                            group: group.name.clone(),
+                            profile: profile_name.clone(),
+                            rows: n_rows,
+                            entities: n_entities,
+                        },
                     );
                     continue;
                 }
 
                 for (i, row) in group.matrix.iter().enumerate() {
                     if row.len() != n_entities {
-                        ctx.emit(
-                            &rules::DIMENSIONAL_CORRELATION_ROW_LENGTH,
+                        ctx.record(
                             "scenarios/correlation.json",
-                            Some(format!("group '{}' in profile '{}'", group.name, profile_name)),
-                            format!(
-                                "Correlation group '{}' in profile '{}': matrix row {} has {} columns but {} entities",
-                                group.name, profile_name, i, row.len(), n_entities
-                            ),
+                            Some(format!(
+                                "group '{}' in profile '{}'",
+                                group.name, profile_name
+                            )),
+                            DimensionalDiagnostic::CorrelationRowLengthMismatch {
+                                group: group.name.clone(),
+                                profile: profile_name.clone(),
+                                row: i,
+                                columns: row.len(),
+                                entities: n_entities,
+                            },
                         );
                     }
                 }
@@ -138,14 +328,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
 
         for entry in &correlation.schedule {
             if !correlation.profiles.contains_key(&entry.profile_name) {
-                ctx.emit(
-                    &rules::DIMENSIONAL_CORRELATION_PROFILE,
+                ctx.record(
                     "scenarios/correlation.json",
                     Some(format!("schedule stage_id={}", entry.stage_id)),
-                    format!(
-                        "Correlation schedule references profile '{}' which does not exist in profiles",
-                        entry.profile_name
-                    ),
+                    DimensionalDiagnostic::CorrelationProfileUnknown {
+                        profile: entry.profile_name.clone(),
+                    },
                 );
             }
         }
@@ -171,13 +359,11 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 continue;
             }
             if !hydros_with_hyperplanes.contains(&hydro_id) {
-                ctx.emit(
-                    &rules::DIMENSIONAL_FPHA_HYPERPLANES,
+                let label = hydro_label(&data.hydros, EntityId(hydro_id));
+                ctx.record(
                     "system/fpha_hyperplanes.parquet",
-                    Some(format!("Hydro {hydro_id}")),
-                    format!(
-                        "Hydro {hydro_id} is configured with FPHA model but has no FPHA hyperplanes"
-                    ),
+                    Some(label.to_string()),
+                    DimensionalDiagnostic::FphaHyperplanesMissing { hydro: label },
                 );
             }
         }
@@ -193,13 +379,11 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
 
         for &hydro_id in &fpha_hydro_ids {
             if !geometry_row_counts.contains_key(&hydro_id) {
-                ctx.emit(
-                    &rules::DIMENSIONAL_GEOMETRY_ROWS,
+                let label = hydro_label(&data.hydros, EntityId(hydro_id));
+                ctx.record(
                     "system/hydro_geometry.parquet",
-                    Some(format!("Hydro {hydro_id}")),
-                    format!(
-                        "Hydro {hydro_id} uses the fpha production model but has no hydro geometry rows (minimum 1 required)"
-                    ),
+                    Some(label.to_string()),
+                    DimensionalDiagnostic::GeometryRowsMissing { hydro: label },
                 );
             }
         }
@@ -401,7 +585,7 @@ mod tests {
 
     /// Given ParsedData with 3 hydros and 2 study stages where hydro id=2 is
     /// missing inflow stats for stage id=1, exactly 1 DimensionMismatch error
-    /// is produced with message containing "Hydro 2" and "stage 1".
+    /// is produced with message naming hydro 2 and "stage 1".
     #[test]
     fn test_missing_inflow_stats_one_hydro_one_stage() {
         let mut data = crate::test_support::base_parsed_data(stages(), vec![]);
@@ -411,6 +595,7 @@ mod tests {
             make_hydro(2, HydroGenerationModel::ConstantProductivity, None, None),
             make_hydro(3, HydroGenerationModel::ConstantProductivity, None, None),
         ];
+        data.hydros[1].name = "ITAIPU".to_string();
 
         data.inflow_seasonal_stats = vec![
             inflow_stats_row(1, 0),
@@ -431,16 +616,16 @@ mod tests {
             errors.len(),
             errors
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Hydro 2"),
-            "error message should contain 'Hydro 2', got: {}",
-            errors[0].message
+            errors[0].message().contains(r#"Hydro "ITAIPU" (id=2)"#),
+            "error message should name hydro 2, got: {}",
+            errors[0].message()
         );
         assert!(
-            errors[0].message.contains("stage 1"),
+            errors[0].message().contains("stage 1"),
             "error message should contain 'stage 1', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -483,16 +668,16 @@ mod tests {
             !errors.is_empty(),
             "expected at least 1 error for row count mismatch"
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Southeast"),
+            errors[0].message().contains("Southeast"),
             "error should mention group name 'Southeast', got: {}",
-            errors[0].message
+            errors[0].message()
         );
         assert!(
-            errors[0].message.contains("3 entities"),
+            errors[0].message().contains("3 entities"),
             "error should mention '3 entities', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -532,11 +717,11 @@ mod tests {
             "expected exactly 1 column mismatch error, got: {:?}",
             errors
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("North"),
+            errors[0].message().contains("North"),
             "error should mention group name 'North', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -574,11 +759,16 @@ mod tests {
             make_hydro(1, HydroGenerationModel::Fpha, None, None),
             make_hydro(2, HydroGenerationModel::ConstantProductivity, None, None),
         ];
+        data.hydros[0].name = "FURNAS".to_string();
 
         data.fpha_hyperplanes = vec![fpha_row(2)];
 
         let mut ctx = ValidationContext::new();
         validate_dimensional_consistency(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1) is configured with FPHA model but has no FPHA hyperplanes"#,
+        );
 
         let errors = ctx.errors();
         assert_eq!(
@@ -587,19 +777,19 @@ mod tests {
             "expected exactly 1 error for missing FPHA hyperplanes, got: {:?}",
             errors
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains('1'),
+            errors[0].message().contains('1'),
             "error should mention hydro ID 1, got: {}",
-            errors[0].message
+            errors[0].message()
         );
         assert!(
             errors[0]
-                .message
+                .message()
                 .to_lowercase()
                 .contains("fpha hyperplanes"),
             "error should mention 'FPHA hyperplanes', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -609,7 +799,8 @@ mod tests {
 
         let mut capacity_less = make_hydro(1, HydroGenerationModel::Fpha, None, None);
         capacity_less.max_turbined_m3s = 0.0;
-        let with_capacity = make_hydro(2, HydroGenerationModel::Fpha, None, None);
+        let mut with_capacity = make_hydro(2, HydroGenerationModel::Fpha, None, None);
+        with_capacity.name = "ITAIPU".to_string();
         assert!(with_capacity.has_turbine_capacity());
         data.hydros = vec![
             capacity_less,
@@ -628,11 +819,11 @@ mod tests {
             1,
             "only the plant with turbined-flow and generation capacity needs rows, got: {errors:?}"
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Hydro 2"),
+            errors[0].message().contains(r#"Hydro "ITAIPU" (id=2)"#),
             "error should name hydro 2, got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -643,7 +834,8 @@ mod tests {
 
         let mut capacity_less = make_hydro(1, HydroGenerationModel::Fpha, None, None);
         capacity_less.max_generation_mw = 0.0;
-        let with_capacity = make_hydro(2, HydroGenerationModel::Fpha, None, None);
+        let mut with_capacity = make_hydro(2, HydroGenerationModel::Fpha, None, None);
+        with_capacity.name = "ITAIPU".to_string();
         assert!(with_capacity.has_turbine_capacity());
         data.hydros = vec![
             capacity_less,
@@ -662,11 +854,11 @@ mod tests {
             1,
             "only the plant with turbined-flow and generation capacity needs rows, got: {errors:?}"
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Hydro 2"),
+            errors[0].message().contains(r#"Hydro "ITAIPU" (id=2)"#),
             "error should name hydro 2, got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -734,13 +926,14 @@ mod tests {
                 start_stage_id,
                 filling_min_rate_m3s: 1.0,
             });
+            hydro.name = "FURNAS".to_string();
             data.hydros = vec![hydro];
             data.inflow_seasonal_stats = vec![inflow_stats_row(1, 1)];
             let mut ctx = ValidationContext::new();
             validate_dimensional_consistency(&data, &mut ctx);
             ctx.errors()
                 .into_iter()
-                .map(|e| e.message.clone())
+                .map(|e| e.message().clone())
                 .collect::<Vec<_>>()
         };
 
@@ -751,7 +944,8 @@ mod tests {
             "one missing stage, got: {from_stage_0:?}"
         );
         assert!(
-            from_stage_0[0].contains("Hydro 1 missing inflow seasonal stats for stage 0"),
+            from_stage_0[0]
+                .contains(r#"Hydro "FURNAS" (id=1) missing inflow seasonal stats for stage 0"#),
             "the error names the Filling stage, got: {}",
             from_stage_0[0]
         );
@@ -833,6 +1027,7 @@ mod tests {
     fn test_load_stats_missing_for_one_stage() {
         let mut data = crate::test_support::base_parsed_data(stages(), vec![]);
         data.buses = vec![make_bus(1), make_bus(2)];
+        data.buses[1].name = "SUDESTE".to_string();
 
         data.load_seasonal_stats = vec![
             load_stats_row(1, 0),
@@ -850,16 +1045,16 @@ mod tests {
             "expected 1 error for missing load stats, got: {:?}",
             errors
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Bus 2"),
-            "error should mention 'Bus 2', got: {}",
-            errors[0].message
+            errors[0].message().contains(r#"Bus "SUDESTE" (id=2)"#),
+            "error should name bus 2, got: {}",
+            errors[0].message()
         );
         assert!(
-            errors[0].message.contains("stage 1"),
+            errors[0].message().contains("stage 1"),
             "error should mention 'stage 1', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -887,11 +1082,11 @@ mod tests {
             !errors.is_empty(),
             "expected error for missing profile reference"
         );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
+        assert_eq!(errors[0].kind(), ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("nonexistent_profile"),
+            errors[0].message().contains("nonexistent_profile"),
             "error should mention the missing profile name, got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -923,16 +1118,21 @@ mod tests {
             make_hydro(1, HydroGenerationModel::Fpha, None, None),
             make_hydro(2, HydroGenerationModel::ConstantProductivity, None, None),
         ];
+        data.hydros[0].name = "FURNAS".to_string();
         data.hydro_geometry = vec![geometry_row(2, 100.0), geometry_row(2, 200.0)];
 
         let mut ctx = ValidationContext::new();
         validate_dimensional_consistency(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1) uses the fpha production model but has no hydro geometry rows (minimum 1 required)"#,
+        );
 
         assert!(
             ctx.errors().iter().any(|e| {
-                e.kind == ErrorKind::DimensionMismatch
-                    && e.message.contains("Hydro 1")
-                    && e.message.contains("minimum 1 required")
+                e.kind() == ErrorKind::DimensionMismatch
+                    && e.message().contains(r#"Hydro "FURNAS" (id=1)"#)
+                    && e.message().contains("minimum 1 required")
             }),
             "FPHA hydro with zero geometry rows must fail with minimum-1, got: {:?}",
             ctx.errors()
@@ -953,14 +1153,24 @@ mod tests {
             None,
             None,
         )];
+        data.hydros[0].name = "FURNAS".to_string();
         data.inflow_seasonal_stats = vec![inflow_stats_row(1, 0)]; // missing stage 1
 
         // Trigger `DIMENSIONAL_LOAD_STATS_COVERAGE`: bus 1 missing stage 1.
         data.buses = vec![make_bus(1)];
+        data.buses[0].name = "SUDESTE".to_string();
         data.load_seasonal_stats = vec![load_stats_row(1, 0)]; // missing stage 1
 
         let mut ctx = ValidationContext::new();
         validate_dimensional_consistency(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Bus "SUDESTE" (id=1) missing load seasonal stats for stage 1"#,
+        );
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1) missing inflow seasonal stats for stage 1"#,
+        );
 
         let errors = ctx.errors();
         assert!(
@@ -972,8 +1182,88 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .all(|e| e.kind == ErrorKind::DimensionMismatch),
+                .all(|e| e.kind() == ErrorKind::DimensionMismatch),
             "all errors should be DimensionMismatch"
         );
+    }
+
+    #[test]
+    fn dimensional_display_matches_the_pre_migration_text() {
+        use DimensionalDiagnostic::{
+            CorrelationProfileUnknown, CorrelationRowCountMismatch, CorrelationRowLengthMismatch,
+            FphaHyperplanesMissing, GeometryRowsMissing, InflowStatsMissing, LoadStatsMissing,
+        };
+
+        let table: [(DimensionalDiagnostic, &str, &str); 7] = [
+            (
+                InflowStatsMissing {
+                    hydro: EntityLabel::hydro("ITAIPU", EntityId(2)),
+                    stage_id: 1,
+                },
+                "dimensional.1",
+                "Hydro \"ITAIPU\" (id=2) missing inflow seasonal stats for stage 1",
+            ),
+            (
+                LoadStatsMissing {
+                    bus: EntityLabel::bus("SUDESTE", EntityId(4)),
+                    stage_id: 1,
+                },
+                "dimensional.2",
+                "Bus \"SUDESTE\" (id=4) missing load seasonal stats for stage 1",
+            ),
+            (
+                CorrelationRowCountMismatch {
+                    group: "Southeast".to_owned(),
+                    profile: "wet".to_owned(),
+                    rows: 2,
+                    entities: 3,
+                },
+                "dimensional.3",
+                "Correlation group 'Southeast' in profile 'wet': matrix has 2 rows but 3 entities",
+            ),
+            (
+                CorrelationRowLengthMismatch {
+                    group: "Southeast".to_owned(),
+                    profile: "wet".to_owned(),
+                    row: 1,
+                    columns: 2,
+                    entities: 3,
+                },
+                "dimensional.4",
+                "Correlation group 'Southeast' in profile 'wet': matrix row 1 has 2 columns but 3 entities",
+            ),
+            (
+                CorrelationProfileUnknown {
+                    profile: "dry".to_owned(),
+                },
+                "dimensional.5",
+                "Correlation schedule references profile 'dry' which does not exist in profiles",
+            ),
+            (
+                FphaHyperplanesMissing {
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(2)),
+                },
+                "dimensional.6",
+                "Hydro \"FURNAS\" (id=2) is configured with FPHA model but has no FPHA hyperplanes",
+            ),
+            (
+                GeometryRowsMissing {
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(2)),
+                },
+                "dimensional.7",
+                "Hydro \"FURNAS\" (id=2) uses the fpha production model but has no hydro geometry rows (minimum 1 required)",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in DimensionalDiagnostic::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

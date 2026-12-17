@@ -1,0 +1,19 @@
+Imprime a versão, o backend do solver e as informações de compilação
+
+Uso: novomodelo version [OPTIONS]
+
+Opções:
+      --color <COLOR>
+          Controla a saída colorida ANSI no stdout e no stderr.
+          
+          `always` força a ativação da cor (útil com `mpiexec`, que encaminha a saída por um canal que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.
+          
+          Valores possíveis:
+          - auto:   Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)
+          - always: Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY
+          - never:  Nunca emite sequências de escape de cor ANSI
+          
+          [padrão: auto]
+
+  -h, --help
+          Imprime a ajuda (veja um resumo com '-h')

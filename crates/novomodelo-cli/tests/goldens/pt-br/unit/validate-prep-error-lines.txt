@@ -1,0 +1,3 @@
+# case: report
+Validação: 1 erro, 0 avisos em /case/dir
+erro: scenarios/inflow_seasonal_stats.parquet: file not found

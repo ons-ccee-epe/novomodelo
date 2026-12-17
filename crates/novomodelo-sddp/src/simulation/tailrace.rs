@@ -104,7 +104,7 @@ pub(crate) fn fill_tailrace_quantities(
 #[cfg(test)]
 mod tests {
     use novomodelo_core::entities::hydro::TailraceFlow;
-    use novomodelo_core::{HydraulicLossesModel, TailraceModel};
+    use novomodelo_core::{EntityId, EntityLabel, HydraulicLossesModel, TailraceModel};
     use novomodelo_io::extensions::HydroGeometryRow;
 
     use super::*;
@@ -127,7 +127,8 @@ mod tests {
             .collect();
         Arc::new(
             ProductionFunction::new(
-                ForebayTable::new(&rows, "H0").expect("valid VHA curve"),
+                ForebayTable::new(&rows, EntityLabel::hydro("H0", EntityId(1)))
+                    .expect("valid VHA curve"),
                 TailraceSource::Entity(None),
                 None,
                 None,
@@ -186,7 +187,8 @@ mod tests {
             .collect();
         Arc::new(
             ProductionFunction::new(
-                ForebayTable::new(&rows, "H0").expect("valid VHA curve"),
+                ForebayTable::new(&rows, EntityLabel::hydro("H0", EntityId(1)))
+                    .expect("valid VHA curve"),
                 TailraceSource::Entity(Some(TailraceModel::Polynomial {
                     coefficients: vec![10.0, 0.001],
                 })),

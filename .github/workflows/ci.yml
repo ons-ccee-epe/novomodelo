@@ -158,6 +158,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --features "${{ env.NON_SOLVER_FEATURES }}" -- -D warnings
 
+  # Portuguese terminal build of the CLI; deliberately not in
+  # NON_SOLVER_FEATURES.
+  cli-pt-br:
+    name: CLI pt-BR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: pt-br
+      - run: cargo clippy -p novomodelo-cli --all-targets --features pt-br -- -D warnings
+      - run: cargo test -p novomodelo-cli --features pt-br
+
   # Secondary-backend job: check, clippy, build and the workspace suite under
   # `--no-default-features --features "clp <non-solver>"`, against the vendored
   # COIN superbuild. The suite runs under cargo nextest with slow-tests on, so the

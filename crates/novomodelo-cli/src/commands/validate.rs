@@ -26,33 +26,41 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use clap::Args;
 use console::{Term, style};
-use novomodelo_io::{LoadError, ReportEntry, validate_case_with_artifacts};
+use novomodelo_core::Hydro;
+use novomodelo_io::{ConstraintReason, LoadError, ReportEntry, validate_case_with_artifacts};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
 use novomodelo_sddp::validate_phases::{
-    PolicyLoadSummary, ValidateFailure, ValidateRequest, validate_study,
+    PhaseFailure, PolicyLoadFailure, PolicyLoadSummary, StudyWarning, ValidateFailure,
+    ValidateRequest, prep_phase_metadata, validate_study,
 };
 use novomodelo_sddp::{BoundaryReconciliation, BoundaryReconciliationReport, ErrorClass};
 use serde::Serialize;
 
 use crate::commands::resolve_output_dir;
 use crate::error::CliError;
+use crate::i18n::en::En;
+use crate::i18n::{
+    Active as T, CommandText, DiagnosticText, ErrorText, HelpText, PayloadText, SummaryText,
+};
 
 /// Arguments for the `novomodelo validate` subcommand.
 #[derive(Debug, Args)]
-#[command(about = "Validate a case directory and print a structured diagnostic report")]
+#[command(
+    disable_help_flag = true,
+    next_help_heading = <T as HelpText>::OPTIONS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct ValidateArgs {
-    /// Path to the case directory to validate.
+    #[arg(
+        help = <T as HelpText>::VALIDATE_CASE_DIR_HELP,
+        help_heading = <T as HelpText>::ARGUMENTS_HEADING
+    )]
     pub case_dir: PathBuf,
 
-    /// Emit the boundary reconciliation outcome as a single JSON object to
-    /// stdout instead of the human-readable report.
-    #[arg(long)]
+    #[arg(long, help = <T as HelpText>::VALIDATE_JSON_HELP)]
     pub json: bool,
 
-    /// Output directory whose policy a configured warm-start, resume or
-    /// simulation-only load is checked against (defaults to `<CASE_DIR>/output/`,
-    /// as for `novomodelo run`).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", help = <T as HelpText>::VALIDATE_OUTPUT_HELP)]
     pub output: Option<PathBuf>,
 }
 
@@ -123,21 +131,27 @@ impl ValidateBoundaryOutput {
     }
 }
 
+fn constraint_description_lines(
+    description: &str,
+    warning_count: usize,
+    path: &Path,
+) -> Vec<String> {
+    let error_lines: Vec<&str> = description.lines().collect();
+    let mut lines = vec![T.validation_header(error_lines.len(), warning_count, path.display())];
+    for line in error_lines {
+        lines.push(format!("{} {line}", style(T::ERROR_LABEL).red().bold()));
+    }
+    lines
+}
+
 fn format_constraint_description(
     term: &Term,
     description: &str,
     warning_count: usize,
     path: &Path,
 ) {
-    let error_lines: Vec<&str> = description.lines().collect();
-    let _ = term.write_line(&format!(
-        "Validation: {} errors, {} warnings in {}",
-        error_lines.len(),
-        warning_count,
-        path.display()
-    ));
-    for line in error_lines {
-        let _ = term.write_line(&format!("{} {line}", style("error:").red().bold()));
+    for line in constraint_description_lines(description, warning_count, path) {
+        let _ = term.write_line(&line);
     }
 }
 
@@ -147,32 +161,47 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
     if warnings.is_empty() {
         return Vec::new();
     }
-    let mut lines = vec![format!(
-        "Validation: 0 errors, {} warnings in {}",
-        warnings.len(),
-        case_dir.display()
-    )];
+    let mut lines = vec![T.validation_header(0, warnings.len(), case_dir.display())];
     for entry in warnings {
-        let location = if let Some(entity) = &entry.entity {
-            format!("{} ({})", entry.file, entity)
-        } else {
-            entry.file.clone()
+        let line = match &entry.diagnostic {
+            Some(diagnostic) => ReportEntry {
+                entity: T.entity(diagnostic, entry.entity.as_deref()),
+                message: T.diagnostic(diagnostic),
+                ..entry.clone()
+            }
+            .line(),
+            None => entry.line(),
         };
         lines.push(format!(
-            "{} {location}: {}",
-            style("warning:").yellow().bold(),
-            entry.message
+            "{} {line}",
+            style(T::WARNING_LABEL).yellow().bold()
         ));
     }
     lines
 }
 
+fn study_warning_entry(warning: &StudyWarning) -> ReportEntry {
+    let message = match warning {
+        StudyWarning::PolicyLoad { warning, .. } => T.policy_load_warning(warning),
+        StudyWarning::InflowResidual(warning) => T.inflow_residual_warning(warning),
+    };
+    ReportEntry {
+        message,
+        ..warning.to_report_entry()
+    }
+}
+
+fn prep_error_lines(report: &str, case_dir: &Path) -> Vec<String> {
+    vec![
+        T.validation_header(1, 0, case_dir.display()),
+        format!("{} {report}", style(T::ERROR_LABEL).red().bold()),
+    ]
+}
+
 fn print_prep_error(term: &Term, report: &str, case_dir: &Path) {
-    let _ = term.write_line(&format!(
-        "Validation: 1 errors, 0 warnings in {}",
-        case_dir.display()
-    ));
-    let _ = term.write_line(&format!("{} {report}", style("error:").red().bold()));
+    for line in prep_error_lines(report, case_dir) {
+        let _ = term.write_line(&line);
+    }
 }
 
 /// The exit a failure takes, from its [`ErrorClass`]. `report` has already been
@@ -188,6 +217,41 @@ fn failure_cli_error(class: ErrorClass, report: String, other: CliError) -> CliE
     }
 }
 
+/// The human report of a load failure, which follows the locale, and its `--json` message, which
+/// stays library text.
+fn load_failure_texts(err: &LoadError) -> (String, String) {
+    (T.load_error(err), err.to_string())
+}
+
+/// The human report of a constraint violation, which follows the locale, and its `--json`
+/// message, which stays library text.
+fn constraint_failure_texts(reason: &ConstraintReason) -> (String, String) {
+    (T.constraint_reason(reason), En.constraint_reason(reason))
+}
+
+/// The human report of a failed preparation phase, which follows the locale, and its `--json`
+/// message, which stays library text.
+fn phase_failure_texts(failure: &PhaseFailure) -> (String, String) {
+    let file = prep_phase_metadata(failure.phase, &failure.error).1;
+    (
+        format!("{file}: {}", T.sddp_error(&failure.error)),
+        failure.report(),
+    )
+}
+
+/// The human report of a refused policy load, which follows the locale, and its `--json`
+/// message, which stays library text.
+fn policy_load_failure_texts(failure: &PolicyLoadFailure) -> (String, String) {
+    (
+        format!(
+            "{}: {}",
+            failure.policy_dir.display(),
+            T.policy_load_error(&failure.error)
+        ),
+        failure.report(),
+    )
+}
+
 /// Render a pre-solver failure (human, or the `--json` error object).
 /// `stdout_sink` is `None` under `--json`, where the error object replaces the
 /// human report.
@@ -196,22 +260,20 @@ fn render_failure(
     json: bool,
     kind: &str,
     report: &str,
+    json_message: &str,
     case_dir: &Path,
 ) -> Result<(), CliError> {
     if let Some(term) = stdout_sink {
         print_prep_error(term, report, case_dir);
     }
-    if json {
-        emit_validate_json(&ValidateBoundaryOutput::error(kind, report))?;
-    }
-    Ok(())
+    emit_json_error(json, kind, json_message)
 }
 
 /// Serialize `output` as `novomodelo validate --json`'s single stdout JSON object.
 /// Stdout carries exactly one JSON object and no human-readable text.
 fn emit_validate_json(output: &ValidateBoundaryOutput) -> Result<(), CliError> {
     let json = serde_json::to_string_pretty(output).map_err(|e| CliError::Internal {
-        message: format!("failed to serialize validate output: {e}"),
+        message: T.validate_serialize_error(e),
     })?;
     println!("{json}");
     Ok(())
@@ -243,7 +305,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
         return Err(CliError::Io {
             source: std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("case directory not found: {}", args.case_dir.display()),
+                T.case_dir_not_found(args.case_dir.display()),
             ),
             context: args.case_dir.display().to_string(),
         });
@@ -254,7 +316,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
         Ok(result) => result,
         Err(err) => {
             let kind = err.kind();
-            let message = err.to_string();
+            let (report, message) = load_failure_texts(&err);
             match err {
                 LoadError::IoError { path, source } => {
                     emit_json_error(args.json, kind, &message)?;
@@ -263,10 +325,11 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                         context: path.display().to_string(),
                     });
                 }
-                LoadError::ConstraintError { description } => {
+                LoadError::ConstraintError { reason } => {
+                    let (localized, description) = constraint_failure_texts(&reason);
                     // Warnings are not available when errors abort the pipeline, so report 0.
                     if let Some(term) = stdout_sink {
-                        format_constraint_description(term, &description, 0, &args.case_dir);
+                        format_constraint_description(term, &localized, 0, &args.case_dir);
                     }
                     emit_json_error(args.json, kind, &description)?;
                     return Err(CliError::Validation {
@@ -276,7 +339,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                 }
                 _ => {
                     emit_json_error(args.json, kind, &message)?;
-                    return Err(CliError::Internal { message });
+                    return Err(CliError::Internal { message: report });
                 }
             }
         }
@@ -300,8 +363,15 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
     }) {
         Ok(validated) => validated,
         Err(ValidateFailure::ConfigLoad(err)) => {
-            let report = err.to_string();
-            render_failure(stdout_sink, args.json, err.kind(), &report, &args.case_dir)?;
+            let (report, json_message) = load_failure_texts(&err);
+            render_failure(
+                stdout_sink,
+                args.json,
+                err.kind(),
+                &report,
+                &json_message,
+                &args.case_dir,
+            )?;
             return Err(match err {
                 LoadError::IoError { .. } => CliError::from(err),
                 _ => CliError::Validation {
@@ -311,12 +381,13 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
             });
         }
         Err(ValidateFailure::Phase(failure)) => {
-            let report = failure.report();
+            let (report, json_message) = phase_failure_texts(&failure);
             render_failure(
                 stdout_sink,
                 args.json,
                 failure.kind(),
                 &report,
+                &json_message,
                 &args.case_dir,
             )?;
             return Err(failure_cli_error(
@@ -326,12 +397,13 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
             ));
         }
         Err(ValidateFailure::PolicyLoad(failure)) => {
-            let report = failure.report();
+            let (report, json_message) = policy_load_failure_texts(&failure);
             render_failure(
                 stdout_sink,
                 args.json,
                 &failure.kind(),
                 &report,
+                &json_message,
                 &args.case_dir,
             )?;
             return Err(failure_cli_error(
@@ -351,8 +423,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
     }
 
     let system = &validated.system;
-    let _ = stdout.write_line(&format!(
-        "Valid case: {} buses, {} hydros, {} thermals, {} lines",
+    let _ = stdout.write_line(&T.validate_valid_case(
         system.n_buses(),
         system.n_hydros(),
         system.n_thermals(),
@@ -361,44 +432,78 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
     let warnings: Vec<ReportEntry> = report
         .warnings
         .into_iter()
-        .chain(validated.warnings)
+        .chain(validated.warnings.iter().map(study_warning_entry))
         .collect();
     for line in report_lines(&warnings, &args.case_dir) {
         let _ = stdout.write_line(&line);
     }
     if let Some(boundary) = &validated.boundary {
-        let _ = stdout.write_line(&format!(
-            "boundary policy priced at {}",
-            boundary.boundary_date
-        ));
-        let reconciliation = boundary.cuts.report();
-        let _ = stdout.write_line(&reconciliation.summary_line());
-        if let Some(line) = reconciliation.dropped_source_line() {
-            let _ = stdout.write_line(
-                &style(format!("boundary reconciliation: {line}"))
-                    .yellow()
-                    .to_string(),
-            );
-        }
-        for line in reconciliation.par_order_difference_lines() {
-            let _ = stdout.write_line(&line);
-        }
-        for line in reconciliation.detail_lines() {
-            tracing::debug!("{line}");
-        }
+        print_boundary_reconciliation(&stdout, boundary, system.hydros());
     }
 
     Ok(())
 }
 
+fn print_boundary_reconciliation(
+    stdout: &Term,
+    boundary: &BoundaryReconciliation,
+    hydros: &[Hydro],
+) {
+    let _ = stdout.write_line(&T.validate_boundary_priced(
+        boundary.boundary_date,
+        boundary.cuts.len(),
+        boundary.cuts.active_count(),
+    ));
+    let reconciliation = boundary.cuts.report();
+    let _ = stdout.write_line(&boundary_reconciliation_line(reconciliation));
+    if let Some(detail) = reconciliation.dropped_source_detail() {
+        let _ = stdout.write_line(
+            &style(T.validate_boundary_reconciliation(T.boundary_dropped_detail(&detail)))
+                .yellow()
+                .to_string(),
+        );
+    }
+    if let Some(detail) = reconciliation.par_order_detail(hydros) {
+        for line in T.par_order_detail(&detail) {
+            let _ = stdout.write_line(&line);
+        }
+    }
+    for line in reconciliation.detail_lines() {
+        tracing::debug!("{line}");
+    }
+}
+
+fn boundary_reconciliation_line(report: &BoundaryReconciliationReport) -> String {
+    if !report.reconciled {
+        return T.validate_boundary_reconciliation(T::VALIDATE_BOUNDARY_DIMENSION_ONLY);
+    }
+    let totals = report.tally_totals();
+    T.validate_boundary_reconciliation(T.boundary_tally(
+        totals.copy,
+        totals.fan_out,
+        totals.filled_from_storage,
+        totals.default_zero,
+    ))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use novomodelo_core::{EntityId, EntityLabel};
     use novomodelo_io::config::RawSamplingScheme;
-    use novomodelo_io::{ReportEntry, ValidationReport};
-    use novomodelo_sddp::{ParOrderDifference, SddpError};
+    use novomodelo_io::schema_reason::config::ConfigReason;
+    use novomodelo_io::validation::ValidationContext;
+    use novomodelo_io::validation::diagnostic::{
+        Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
+    };
+    use novomodelo_io::validation::referential::EntityLocator;
+    use novomodelo_io::{ReportEntry, SchemaReason, ValidationReport};
+    use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
+    use novomodelo_sddp::validate_phases::PrepPhase;
+    use novomodelo_sddp::{ParOrderDifference, SddpError, ValidationReason};
 
     use super::*;
+    use crate::golden::render_cases;
 
     fn make_report() -> ValidationReport {
         ValidationReport {
@@ -410,16 +515,18 @@ mod tests {
                 file: "system/thermals.json".to_string(),
                 entity: None,
                 message: "thermal has zero capacity".to_string(),
+                diagnostic: None,
             }],
         }
     }
 
     #[test]
     fn phase_failure_exit_code_follows_the_error_class() {
-        let stochastic =
-            SddpError::Stochastic(novomodelo_stochastic::StochasticError::InsufficientData {
-                context: "no valid historical windows found".to_string(),
-            });
+        let stochastic = SddpError::Stochastic(novomodelo_stochastic::StochasticError::from(
+            novomodelo_stochastic::InsufficientDataReason::Internal(
+                "no valid historical windows found".to_owned(),
+            ),
+        ));
         let class = stochastic.class();
         let refusal = failure_cli_error(
             class,
@@ -449,12 +556,94 @@ mod tests {
     }
 
     #[test]
+    fn json_error_message_is_library_text() {
+        let err = LoadError::IoError {
+            path: PathBuf::from("system/buses.json"),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),
+        };
+        let value =
+            serde_json::to_value(ValidateBoundaryOutput::error(err.kind(), &err.to_string()))
+                .unwrap();
+        assert_eq!(value["error"]["phase"], err.kind());
+        assert_eq!(value["error"]["message"], err.to_string());
+    }
+
+    #[test]
+    fn config_load_failure_keeps_the_json_message_in_library_text() {
+        let err = LoadError::SchemaError {
+            path: PathBuf::from("output/policy"),
+            field: "policy.path".to_string(),
+            reason: SchemaReason::Config(ConfigReason::PolicyPathCoversOutputDir {
+                value: "output".to_string(),
+            }),
+        };
+
+        let (report, json_message) = load_failure_texts(&err);
+
+        let value =
+            serde_json::to_value(ValidateBoundaryOutput::error(err.kind(), &json_message)).unwrap();
+        assert_eq!(value["error"]["message"], err.to_string());
+        assert_eq!(report, T.load_error(&err));
+    }
+
+    #[test]
+    fn phase_failure_keeps_the_json_message_in_library_text() {
+        let failure = PhaseFailure {
+            phase: PrepPhase::Config,
+            error: SddpError::Validation(ValidationReason::Internal(
+                "unsupported stopping rule".to_owned(),
+            )),
+        };
+
+        let (report, json_message) = phase_failure_texts(&failure);
+
+        assert_eq!(json_message, failure.report());
+        #[cfg(not(feature = "pt-br"))]
+        assert_eq!(report, failure.report());
+        #[cfg(feature = "pt-br")]
+        assert_ne!(report, failure.report());
+    }
+
+    #[test]
+    fn policy_load_human_report_matches_json_in_english() {
+        let failure = PolicyLoadFailure {
+            load: FullFcfLoadKind::WarmStart,
+            policy_dir: PathBuf::from("output/policy"),
+            error: Box::new(FullFcfLoadError::MissingPolicyDirectory {
+                kind: FullFcfLoadKind::WarmStart,
+                path: PathBuf::from("output/policy"),
+            }),
+        };
+
+        let (report, json_message) = policy_load_failure_texts(&failure);
+
+        assert_eq!(json_message, failure.report());
+        #[cfg(not(feature = "pt-br"))]
+        assert_eq!(report, failure.report());
+        #[cfg(feature = "pt-br")]
+        assert_ne!(report, failure.report());
+    }
+
+    #[test]
+    fn en_validate_messages_match_base_literals() {
+        assert_eq!(
+            En.validate_boundary_priced(NaiveDate::from_ymd_opt(2024, 3, 1).unwrap(), 10, 4),
+            "boundary policy priced at 2024-03-01: 10 cuts, 4 active"
+        );
+        assert_eq!(
+            En.validate_serialize_error("boom"),
+            "failed to serialize validate output: boom"
+        );
+    }
+
+    #[test]
     fn format_report_contains_warning_label() {
         let path = PathBuf::from("/case/dir");
         let output = report_lines(&make_report().warnings, &path).join("\n");
         assert!(
-            output.contains("warning:"),
-            "expected 'warning:' in output, got: {output}"
+            output.contains(T::WARNING_LABEL),
+            "expected {:?} in output, got: {output}",
+            T::WARNING_LABEL
         );
     }
 
@@ -473,9 +662,125 @@ mod tests {
         let path = PathBuf::from("/case/dir");
         let output = report_lines(&make_report().warnings, &path).join("\n");
         assert!(
-            output.contains("0 errors") && output.contains("1 warnings"),
+            output.contains(&T.validation_header(0, 1, path.display())),
             "expected summary header with counts, got: {output}"
         );
+    }
+
+    fn constraint_error(ctx: ValidationContext) -> ConstraintReason {
+        let Err(LoadError::ConstraintError { reason }) = ctx.into_result() else {
+            unreachable!("an error finding fails the context");
+        };
+        reason
+    }
+
+    #[test]
+    fn validate_renders_findings_through_the_catalog() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/hydros.json",
+            Some("hydro_042"),
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
+        );
+        let reason = constraint_error(ctx);
+        let ConstraintReason::Findings(entries) = &reason else {
+            unreachable!("an error finding yields the Findings reason");
+        };
+
+        let (rendered, message) = constraint_failure_texts(&reason);
+
+        assert_eq!(message, reason.to_string());
+        let expected: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.line(T.diagnostic(entry.diagnostic())))
+            .collect();
+        assert_eq!(rendered.lines().collect::<Vec<_>>(), expected);
+        #[cfg(not(feature = "pt-br"))]
+        assert_eq!(
+            rendered,
+            entries
+                .iter()
+                .map(|entry| entry.line(entry.message()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+
+    #[test]
+    fn validate_renders_every_constraint_reason_through_the_catalog() {
+        for (name, reason) in ConstraintReason::samples() {
+            let (report, message) = constraint_failure_texts(&reason);
+            assert_eq!(report, T.constraint_reason(&reason), "{name}");
+            assert_eq!(message, reason.to_string(), "{name}");
+        }
+    }
+
+    #[test]
+    fn validate_renders_the_entity_from_the_locator() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/hydros.json",
+            Some(r#"Hydro "FURNAS" (id=5) unit group 2"#),
+            ReferentialDiagnostic::UndeclaredEntity {
+                location: EntityLocator::UnitGroup {
+                    hydro: EntityLabel::hydro("FURNAS", EntityId(5)),
+                    unit_group_id: 2,
+                },
+                target_entity: "Bus",
+                id: 42,
+                field: "bus_id",
+            },
+        );
+        let reason = constraint_error(ctx);
+        let ConstraintReason::Findings(entries) = &reason else {
+            unreachable!("an error finding yields the Findings reason");
+        };
+        let entry = &entries[0];
+
+        let rendered = constraint_failure_texts(&reason).0;
+
+        let entity = T.entity(entry.diagnostic(), entry.entity.as_deref());
+        assert_eq!(
+            rendered,
+            entry.line_at(entity.as_deref(), T.diagnostic(entry.diagnostic()))
+        );
+        #[cfg(not(feature = "pt-br"))]
+        assert_eq!(rendered, entry.line(entry.message()));
+
+        let structural = Diagnostic::from(StructuralDiagnostic::RequiredFileMissing {
+            file: "system/hydros.json",
+        });
+        assert_eq!(T.entity(&structural, Some("x")), Some("x".to_owned()));
+        assert_eq!(T.entity(&structural, None), None);
+    }
+
+    #[test]
+    fn report_lines_render_warnings_through_the_catalog() {
+        let diagnostic = Diagnostic::from(ReferentialDiagnostic::UndeclaredStubContract {
+            constraint_id: 1,
+            term_index: 0,
+            contract_id: 3,
+        });
+        let warning = ReportEntry {
+            kind: "UnusedEntity".to_string(),
+            file: "constraints/generic_constraints.json".to_string(),
+            entity: Some("GenericConstraint 1 term[0]".to_string()),
+            message: diagnostic.to_string(),
+            diagnostic: Some(diagnostic.clone()),
+        };
+
+        let lines = report_lines(&[warning], Path::new("/case/dir"));
+
+        let entity = T.entity(&diagnostic, Some("GenericConstraint 1 term[0]"));
+        let expected = format!(
+            "{} constraints/generic_constraints.json ({}): {}",
+            style(T::WARNING_LABEL).yellow().bold(),
+            entity.unwrap(),
+            T.diagnostic(&diagnostic)
+        );
+        assert_eq!(lines[1], expected);
     }
 
     fn boundary_envelope(report: BoundaryReconciliationReport) -> serde_json::Value {
@@ -537,6 +842,28 @@ mod tests {
     }
 
     #[test]
+    fn report_lines_leave_out_an_entity_the_message_cites() {
+        let label = r#"Hydro "FURNAS" (id=6)"#;
+        let warning = ReportEntry {
+            kind: "ModelQuality".to_string(),
+            file: "system/hydros.json".to_string(),
+            entity: Some(label.to_string()),
+            message: format!("{label}: max_storage_hm3 is 0"),
+            diagnostic: None,
+        };
+
+        let lines = report_lines(&[warning], Path::new("/case/dir"));
+
+        assert_eq!(
+            lines[1],
+            format!(
+                "{} system/hydros.json: {label}: max_storage_hm3 is 0",
+                style(T::WARNING_LABEL).yellow().bold()
+            )
+        );
+    }
+
+    #[test]
     fn report_lines_entity_present_renders_file_and_entity() {
         let report = ValidationReport {
             error_count: 0,
@@ -547,6 +874,7 @@ mod tests {
                 file: "system/buses.json".to_string(),
                 entity: Some("bus_01".to_string()),
                 message: "bus is unreferenced".to_string(),
+                diagnostic: None,
             }],
         };
         let output = report_lines(&report.warnings, &PathBuf::from("/case/dir")).join("\n");
@@ -554,5 +882,97 @@ mod tests {
             output.contains("system/buses.json (bus_01)"),
             "entity-present location must render 'file (entity)', got: {output}"
         );
+    }
+
+    #[test]
+    fn golden_validate_report_lines() {
+        let case_dir = Path::new("/case/dir");
+        let warning = |file: &str, entity: Option<&str>, message: &str| ReportEntry {
+            kind: "UnusedEntity".to_string(),
+            file: file.to_string(),
+            entity: entity.map(str::to_string),
+            message: message.to_string(),
+            diagnostic: None,
+        };
+        let cases = [
+            ("empty", report_lines(&[], case_dir)),
+            (
+                "one-warning-with-entity",
+                report_lines(
+                    &[warning(
+                        "system/buses.json",
+                        Some("bus_01"),
+                        "bus is unreferenced",
+                    )],
+                    case_dir,
+                ),
+            ),
+            (
+                "two-warnings-without-entity",
+                report_lines(
+                    &[
+                        warning("system/thermals.json", None, "thermal has zero capacity"),
+                        warning("system/hydros.json", None, "hydro has no downstream"),
+                    ],
+                    case_dir,
+                ),
+            ),
+        ];
+        crate::golden::assert_golden("unit/validate-report-lines.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_validate_constraint_lines() {
+        let case_dir = Path::new("/case/dir");
+        let cases = [
+            (
+                "one-error-no-warnings",
+                constraint_description_lines("thermal 'T1' has negative capacity", 0, case_dir),
+            ),
+            (
+                "two-errors-three-warnings",
+                constraint_description_lines(
+                    "bus 'B1' has no deficit segments\nhydro 'H1' references unknown bus 'B9'",
+                    3,
+                    case_dir,
+                ),
+            ),
+        ];
+        crate::golden::assert_golden("unit/validate-constraint-lines.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_validate_prep_error_lines() {
+        let cases = [(
+            "report",
+            prep_error_lines(
+                "scenarios/inflow_seasonal_stats.parquet: file not found",
+                Path::new("/case/dir"),
+            ),
+        )];
+        crate::golden::assert_golden("unit/validate-prep-error-lines.txt", &render_cases(&cases));
+    }
+
+    #[cfg(not(feature = "pt-br"))]
+    #[test]
+    fn english_boundary_reconciliation_line_matches_the_library_summary_line() {
+        let reconciled = BoundaryReconciliationReport {
+            reconciled: true,
+            storage: novomodelo_sddp::FamilyTally {
+                copy: 2184,
+                fan_out: 7,
+                filled_from_storage: 3,
+                default_zero: 5,
+                dropped_source: 2,
+                ..novomodelo_sddp::FamilyTally::default()
+            },
+            ..BoundaryReconciliationReport::default()
+        };
+        for report in [BoundaryReconciliationReport::default(), reconciled] {
+            assert_eq!(
+                super::boundary_reconciliation_line(&report),
+                report.summary_line()
+            );
+        }
     }
 }

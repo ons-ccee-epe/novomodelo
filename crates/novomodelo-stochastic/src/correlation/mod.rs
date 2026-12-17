@@ -5,6 +5,7 @@
 //! carry an independent correlation group resolved to a dense matrix indexed by
 //! internal entity IDs.
 
+pub mod partial_groups;
 pub mod resolve;
 pub mod spectral;
 

@@ -10,6 +10,7 @@
 //! when any parse or schema error is encountered.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
 
 use novomodelo_core::{
@@ -21,7 +22,7 @@ use novomodelo_core::{
 };
 
 use crate::{
-    LoadError,
+    LoadError, ParseDetail, SchemaReason,
     boundary::{assemble::assemble_boundary, file::parse_boundary_conditions_file},
     config::{Config, parse_config},
     constraints::{
@@ -65,10 +66,104 @@ use crate::{
         load_thermals, parse_buses, parse_hydros,
     },
     validation::{
-        ValidationContext, rules,
+        ValidationContext,
+        rules::{self, ValidationRule},
         structural::{BoundaryInputSource, FileManifest, InputFile},
     },
 };
+
+// ── SchemaDiagnostic ──────────────────────────────────────────────────────────
+
+/// A finding of the schema layer; the variants carry the values its message is built from,
+/// and the `Display` text is the English rendering. The text a parser, the operating
+/// system or a deserializer produced is carried verbatim and stays in English.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SchemaDiagnostic {
+    /// A case file could not be read.
+    FileUnreadable {
+        /// The operating system's message.
+        os_message: String,
+    },
+    /// A case file could not be parsed.
+    FileUnparsable {
+        /// The classified parse failure.
+        detail: ParseDetail,
+    },
+    /// A case file parsed but a field does not conform to its schema.
+    FileNonconforming {
+        /// Dot-separated field path within the file.
+        field: String,
+        /// Why the field violates its schema.
+        reason: SchemaReason,
+    },
+    /// A case file breaks a semantic constraint reported by a parser.
+    FileConstraintViolated {
+        /// The parser's full description of the constraint.
+        detail: String,
+    },
+}
+
+impl SchemaDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::FileUnreadable { .. } => &rules::SCHEMA_FILE_UNREADABLE,
+            Self::FileUnparsable { .. } => &rules::SCHEMA_FILE_UNPARSABLE,
+            Self::FileNonconforming { .. } | Self::FileConstraintViolated { .. } => {
+                &rules::SCHEMA_FILE_NONCONFORMING
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "FileUnreadable",
+                Self::FileUnreadable {
+                    os_message: "Permission denied (os error 13)".to_owned(),
+                },
+            ),
+            (
+                "FileUnparsable",
+                Self::FileUnparsable {
+                    detail: ParseDetail::Json(crate::JsonSyntaxError::from_serde_json(
+                        &serde::de::Error::custom("unexpected token"),
+                    )),
+                },
+            ),
+            (
+                "FileNonconforming",
+                Self::FileNonconforming {
+                    field: "hydros[3].bus_id".to_owned(),
+                    reason: SchemaReason::Deserializer(crate::JsonSyntaxError::from_serde_json(
+                        &serde::de::Error::custom("duplicate id"),
+                    )),
+                },
+            ),
+            (
+                "FileConstraintViolated",
+                Self::FileConstraintViolated {
+                    detail: "constraint violation: cascade has a cycle".to_owned(),
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for SchemaDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FileUnreadable { os_message } => f.write_str(os_message),
+            Self::FileUnparsable { detail } => write!(f, "parse error: {detail}"),
+            Self::FileNonconforming { field, reason } => write!(f, "field {field}: {reason}"),
+            Self::FileConstraintViolated { detail } => f.write_str(detail),
+        }
+    }
+}
 
 // ── ParsedData ────────────────────────────────────────────────────────────────
 
@@ -112,13 +207,6 @@ impl BoundaryFormat {
         match self {
             Self::Legacy(_) => "post_study_stages.json",
             Self::Current => "stages.json",
-        }
-    }
-
-    pub(crate) fn post_study_calendar_declaration(self) -> &'static str {
-        match self {
-            Self::Legacy(_) => "post_study_stages.json is declared",
-            Self::Current => "stages.json declares a post-study calendar",
         }
     }
 
@@ -249,38 +337,43 @@ pub(crate) struct ParsedData {
 fn map_load_error(err: &LoadError, relative_path: &str, ctx: &mut ValidationContext) {
     match err {
         LoadError::IoError { source, .. } => {
-            ctx.emit(
-                &rules::SCHEMA_FILE_UNREADABLE,
+            ctx.record(
                 relative_path,
                 None::<&str>,
-                source.to_string(),
+                SchemaDiagnostic::FileUnreadable {
+                    os_message: source.to_string(),
+                },
             );
         }
-        LoadError::ParseError { message, .. } => {
-            ctx.emit(
-                &rules::SCHEMA_FILE_UNPARSABLE,
+        LoadError::ParseError { detail, .. } => {
+            ctx.record(
                 relative_path,
                 None::<&str>,
-                format!("parse error: {message}"),
+                SchemaDiagnostic::FileUnparsable {
+                    detail: detail.clone(),
+                },
             );
         }
-        LoadError::SchemaError { field, message, .. } => {
-            ctx.emit(
-                &rules::SCHEMA_FILE_NONCONFORMING,
+        LoadError::SchemaError { field, reason, .. } => {
+            ctx.record(
                 relative_path,
                 None::<&str>,
-                format!("field {field}: {message}"),
+                SchemaDiagnostic::FileNonconforming {
+                    field: field.clone(),
+                    reason: reason.clone(),
+                },
             );
         }
         LoadError::ConstraintError { .. } => {
             // Layer-2 parsers should not produce this variant; map conservatively.
             // Unlike the arms above, it does not embed `relative_path`, so its full
             // Display is safe (no path duplication).
-            ctx.emit(
-                &rules::SCHEMA_FILE_NONCONFORMING,
+            ctx.record(
                 relative_path,
                 None::<&str>,
-                err.to_string(),
+                SchemaDiagnostic::FileConstraintViolated {
+                    detail: err.to_string(),
+                },
             );
         }
     }
@@ -324,6 +417,22 @@ pub(crate) fn validate_schema(
         ctx,
     );
 
+    // Fall back to a sentinel when penalties failed to parse, so penalty-dependent
+    // parsers still run and their own errors are collected in this pass.
+    let sentinel = penalties.unwrap_or_else(sentinel_penalties);
+
+    // Parsed ahead of `boundary_conditions.json`, whose errors cite a plant by name; each
+    // result is reported further down, in the order the files are listed.
+    let hydros_parsed = parse_hydros(&case_root.join("system/hydros.json"), &sentinel);
+    let thermals_parsed = manifest
+        .present(InputFile::SystemThermalsJson)
+        .then(|| load_thermals(Some(&case_root.join("system/thermals.json"))));
+    let declared_hydros = hydros_parsed.as_deref().unwrap_or_default();
+    let declared_thermals = match &thermals_parsed {
+        Some(Ok(thermals)) => thermals.as_slice(),
+        _ => &[],
+    };
+
     let (boundary_file, initial_conditions, post_study_stages, boundary_format) =
         match manifest.boundary_source() {
             Some(BoundaryInputSource::Legacy { post_study_file }) => {
@@ -349,7 +458,11 @@ pub(crate) fn validate_schema(
             }
             Some(BoundaryInputSource::Current) => (
                 parse_or_error(
-                    parse_boundary_conditions_file(&case_root.join("boundary_conditions.json")),
+                    parse_boundary_conditions_file(
+                        &case_root.join("boundary_conditions.json"),
+                        declared_hydros,
+                        declared_thermals,
+                    ),
                     "boundary_conditions.json",
                     ctx,
                 ),
@@ -359,10 +472,6 @@ pub(crate) fn validate_schema(
             ),
             None => (None, None, None, None),
         };
-
-    // Fall back to a sentinel when penalties failed to parse, so penalty-dependent
-    // parsers still run and their own errors are collected in this pass.
-    let sentinel = penalties.unwrap_or_else(sentinel_penalties);
 
     let buses = parse_or_error(
         parse_buses(&case_root.join("system/buses.json"), &sentinel),
@@ -378,11 +487,7 @@ pub(crate) fn validate_schema(
         ctx,
     );
 
-    let hydros = parse_or_error(
-        parse_hydros(&case_root.join("system/hydros.json"), &sentinel),
-        "system/hydros.json",
-        ctx,
-    );
+    let hydros = parse_or_error(hydros_parsed, "system/hydros.json", ctx);
 
     let (initial_conditions, post_study_stages) = match (boundary_file, &stages, &hydros) {
         (Some(file), Some(stages), Some(hydros)) => {
@@ -396,6 +501,7 @@ pub(crate) fn validate_schema(
                     file,
                     &stages.post_study,
                     &filling_ids,
+                    declared_thermals,
                     &case_root.join("boundary_conditions.json"),
                 ),
                 "boundary_conditions.json",
@@ -410,13 +516,9 @@ pub(crate) fn validate_schema(
         _ => (initial_conditions, post_study_stages),
     };
 
-    let thermals = optional_or_error(
-        manifest.present(InputFile::SystemThermalsJson),
-        || load_thermals(Some(&case_root.join("system/thermals.json"))),
-        Vec::new,
-        "system/thermals.json",
-        ctx,
-    );
+    let thermals = thermals_parsed
+        .and_then(|parsed| parse_or_error(parsed, "system/thermals.json", ctx))
+        .unwrap_or_default();
 
     let non_controllable_sources = optional_or_error(
         manifest.present(InputFile::SystemNonControllableSourcesJson),
@@ -942,6 +1044,12 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    fn duplicate_id_reason() -> SchemaReason {
+        SchemaReason::Deserializer(crate::JsonSyntaxError::from_serde_json(
+            &serde::de::Error::custom("duplicate id"),
+        ))
+    }
+
     #[test]
     fn test_valid_case_returns_some_and_no_errors() {
         let dir = TempDir::new().unwrap();
@@ -1003,7 +1111,7 @@ mod tests {
         let parse_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::ParseError)
+            .filter(|e| e.kind() == ErrorKind::ParseError)
             .collect();
         assert!(
             !parse_errors.is_empty(),
@@ -1045,6 +1153,10 @@ mod tests {
         assert!(!ctx.has_errors(), "structural validation should pass");
 
         let data = validate_schema(dir.path(), &manifest, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"field buses[1].id: Bus "B" (id=1): duplicate id 1 in buses array"#,
+        );
 
         assert!(data.is_none(), "validate_schema should return None");
         assert!(
@@ -1053,7 +1165,7 @@ mod tests {
             ctx.errors().len(),
             ctx.errors()
                 .iter()
-                .map(|e| format!("{:?} @ {}", e.kind, e.file.display()))
+                .map(|e| format!("{:?} @ {}", e.kind(), e.file.display()))
                 .collect::<Vec<_>>()
         );
 
@@ -1183,7 +1295,7 @@ mod tests {
         );
         map_load_error(&err, "system/hydros.json", &mut ctx);
         assert_eq!(ctx.errors().len(), 1);
-        assert_eq!(ctx.errors()[0].kind, ErrorKind::FileNotFound);
+        assert_eq!(ctx.errors()[0].kind(), ErrorKind::FileNotFound);
         assert!(
             ctx.errors()[0]
                 .file
@@ -1196,10 +1308,10 @@ mod tests {
     #[test]
     fn test_map_load_error_parse_error() {
         let mut ctx = ValidationContext::new();
-        let err = LoadError::parse("stages.json", "unexpected token");
+        let err = LoadError::json("stages.json", &serde::de::Error::custom("unexpected token"));
         map_load_error(&err, "stages.json", &mut ctx);
         assert_eq!(ctx.errors().len(), 1);
-        assert_eq!(ctx.errors()[0].kind, ErrorKind::ParseError);
+        assert_eq!(ctx.errors()[0].kind(), ErrorKind::ParseError);
         assert!(
             ctx.errors()[0]
                 .file
@@ -1215,16 +1327,102 @@ mod tests {
         let err = LoadError::SchemaError {
             path: std::path::PathBuf::from("system/buses.json"),
             field: "id".to_string(),
-            message: "duplicate id".to_string(),
+            reason: duplicate_id_reason(),
         };
         map_load_error(&err, "system/buses.json", &mut ctx);
         assert_eq!(ctx.errors().len(), 1);
-        assert_eq!(ctx.errors()[0].kind, ErrorKind::SchemaViolation);
+        assert_eq!(ctx.errors()[0].kind(), ErrorKind::SchemaViolation);
         assert!(
             ctx.errors()[0]
                 .file
                 .to_string_lossy()
                 .contains("system/buses.json")
+        );
+    }
+
+    #[test]
+    fn schema_display_matches_the_pre_migration_text() {
+        use crate::ConstraintReason;
+        use SchemaDiagnostic::{
+            FileConstraintViolated, FileNonconforming, FileUnparsable, FileUnreadable,
+        };
+        use novomodelo_core::ValidationError;
+
+        let table: [(SchemaDiagnostic, &str, &str); 4] = [
+            (
+                FileUnreadable {
+                    os_message: "Permission denied (os error 13)".to_owned(),
+                },
+                "schema.1",
+                "Permission denied (os error 13)",
+            ),
+            (
+                FileUnparsable {
+                    detail: ParseDetail::Json(crate::JsonSyntaxError::from_serde_json(
+                        &serde::de::Error::custom("unexpected token"),
+                    )),
+                },
+                "schema.2",
+                "parse error: unexpected token",
+            ),
+            (
+                FileNonconforming {
+                    field: "hydros[3].bus_id".to_owned(),
+                    reason: duplicate_id_reason(),
+                },
+                "schema.3",
+                "field hydros[3].bus_id: duplicate id",
+            ),
+            (
+                FileConstraintViolated {
+                    detail: "constraint violation: cascade has a cycle".to_owned(),
+                },
+                "schema.3",
+                "constraint violation: cascade has a cycle",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in SchemaDiagnostic::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
+
+        let errors = [
+            LoadError::io(
+                "system/hydros.json",
+                std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),
+            ),
+            LoadError::json("stages.json", &serde::de::Error::custom("unexpected token")),
+            LoadError::SchemaError {
+                path: std::path::PathBuf::from("system/buses.json"),
+                field: "id".to_string(),
+                reason: duplicate_id_reason(),
+            },
+            LoadError::ConstraintError {
+                reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
+                    cycle_ids: vec![EntityId(1), EntityId(2)],
+                }]),
+            },
+        ];
+        let mut ctx = ValidationContext::new();
+        for err in &errors {
+            map_load_error(err, "case.json", &mut ctx);
+        }
+        let messages: Vec<String> = ctx.errors().iter().map(|e| e.message()).collect();
+        assert_eq!(
+            messages,
+            [
+                "not found",
+                "parse error: unexpected token",
+                "field id: duplicate id",
+                "constraint violation: hydro cascade contains a cycle: [1, 2]",
+            ]
         );
     }
 
@@ -1454,7 +1652,7 @@ mod tests {
         let schema_errors: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::SchemaViolation)
+            .filter(|e| e.kind() == ErrorKind::SchemaViolation)
             .collect();
         assert!(
             !schema_errors.is_empty(),

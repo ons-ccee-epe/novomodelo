@@ -40,6 +40,7 @@ use novomodelo_core::{
 use std::path::Path;
 
 use crate::LoadError;
+use crate::schema_reason::{SchemaReason, common::CommonReason};
 
 /// Parse an `operational_start_date` string into a [`NaiveDate`].
 ///
@@ -59,7 +60,9 @@ pub(crate) fn parse_operational_start_date(
     NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| LoadError::SchemaError {
         path: path.to_path_buf(),
         field: field.to_string(),
-        message: format!("'{raw}' is not a valid ISO-8601 date (YYYY-MM-DD)"),
+        reason: SchemaReason::Common(Box::new(CommonReason::InvalidIsoDate {
+            raw: raw.to_owned(),
+        })),
     })
 }
 

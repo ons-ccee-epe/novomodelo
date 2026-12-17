@@ -146,6 +146,9 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::constraints::ConstraintsReason;
 
 // ── Row types ─────────────────────────────────────────────────────────────────
 
@@ -437,7 +440,7 @@ pub(super) fn validate_optional_finite(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{file_label}[{row_idx}].{column}"),
-            message: format!("value must be finite, got {v}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite { value: v })),
         });
     }
     Ok(())
@@ -457,7 +460,10 @@ pub(super) fn validate_optional_nonneg(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{file_label}[{row_idx}].{column}"),
-            message: format!("value must be >= 0.0, got {v}"),
+            reason: SchemaReason::Constraints(ConstraintsReason::ValueBelowZero {
+                allow_zero: true,
+                value: v,
+            }),
         });
     }
     Ok(())
@@ -723,9 +729,12 @@ pub fn parse_hydro_bounds(path: &Path) -> Result<Vec<HydroBoundsRow>, LoadError>
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("hydro_bounds[{row_idx}].max_spillage_m3s"),
-                    message: format!(
-                        "max_spillage_m3s ({max}) must be >= min_spillage_m3s ({min})"
-                    ),
+                    reason: SchemaReason::Common(Box::new(CommonReason::UpperBelowLower {
+                        upper: "max_spillage_m3s",
+                        upper_value: max,
+                        lower: "min_spillage_m3s",
+                        lower_value: min,
+                    })),
                 });
             }
 
@@ -905,7 +914,12 @@ pub fn parse_pumping_bounds(path: &Path) -> Result<Vec<PumpingBoundsRow>, LoadEr
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("pumping_bounds[{row_idx}].max_m3s"),
-                    message: format!("max_m3s ({max}) must be >= min_m3s ({min})"),
+                    reason: SchemaReason::Common(Box::new(CommonReason::UpperBelowLower {
+                        upper: "max_m3s",
+                        upper_value: max,
+                        lower: "min_m3s",
+                        lower_value: min,
+                    })),
                 });
             }
 
@@ -1124,7 +1138,8 @@ mod tests {
         let err = parse_thermal_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("max_generation_mw"),
                     "field should contain 'max_generation_mw', got: {field}"
@@ -1330,7 +1345,8 @@ mod tests {
         let err = parse_thermal_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("cost_per_mwh"),
                     "field should contain 'cost_per_mwh', got: {field}"
@@ -1371,7 +1387,8 @@ mod tests {
         let err = parse_thermal_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("cost_per_mwh"),
                     "field should contain 'cost_per_mwh', got: {field}"
@@ -1548,7 +1565,8 @@ mod tests {
         let err = parse_hydro_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("min_storage_hm3"),
                     "field should contain 'min_storage_hm3', got: {field}"
@@ -1582,7 +1600,8 @@ mod tests {
         let err = parse_hydro_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("filling_min_rate_m3s"),
                     "field should contain 'filling_min_rate_m3s', got: {field}"
@@ -1617,7 +1636,8 @@ mod tests {
         let err = parse_hydro_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("min_diversion_m3s"),
                     "field should contain 'min_diversion_m3s', got: {field}"
@@ -1652,7 +1672,8 @@ mod tests {
         let err = parse_hydro_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("min_spillage_m3s"),
                     "field should contain 'min_spillage_m3s', got: {field}"
@@ -1687,7 +1708,8 @@ mod tests {
         let err = parse_hydro_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("max_spillage_m3s"),
                     "field should contain 'max_spillage_m3s', got: {field}"
@@ -1725,7 +1747,8 @@ mod tests {
         let err = parse_hydro_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "hydro_bounds[0].max_spillage_m3s");
                 assert!(
                     message.contains("must be >= min_spillage_m3s"),
@@ -1974,7 +1997,8 @@ mod tests {
         let err = parse_line_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("direct_mw"), "got: {field}");
                 assert!(message.contains("finite"), "got: {message}");
             }
@@ -2140,7 +2164,8 @@ mod tests {
         let err = parse_pumping_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("max_m3s"), "got: {field}");
                 assert!(message.contains("finite"), "got: {message}");
             }
@@ -2156,7 +2181,8 @@ mod tests {
         let err = parse_pumping_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("min_m3s"), "got: {field}");
                 assert!(message.contains(">= 0.0"), "got: {message}");
             }
@@ -2172,7 +2198,8 @@ mod tests {
         let err = parse_pumping_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("max_m3s"), "got: {field}");
                 assert!(message.contains(">= 0.0"), "got: {message}");
             }
@@ -2188,7 +2215,8 @@ mod tests {
         let err = parse_pumping_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("max_m3s"), "got: {field}");
                 assert!(message.contains("must be >= min_m3s"), "got: {message}");
             }
@@ -2339,7 +2367,8 @@ mod tests {
         let err = parse_contract_bounds(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("price_per_mwh"), "got: {field}");
                 assert!(message.contains("finite"), "got: {message}");
             }

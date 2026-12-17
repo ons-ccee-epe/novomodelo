@@ -10,9 +10,11 @@
 mod per_solve;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use novomodelo_core::{
-    EntityId, GenericConstraint, Hydro, ResolvedHydroUnitGroupBounds, ScalarExpr, StageId,
+    Bus, EntityId, EntityLabel, GenericConstraint, Hydro, ResolvedHydroUnitGroupBounds, ScalarExpr,
+    StageId, entity_label::EntityKind,
 };
 use novomodelo_io::constraints::scenario::{AvailabilityAtom, ConditionalScalar, DataAtom};
 use novomodelo_io::constraints::{ConstraintScenario, ScenarioLayer};
@@ -146,72 +148,246 @@ pub(crate) enum BoundSide {
 
 /// A generic-constraint term, coefficient, bound, shift or capacity that cannot be resolved.
 #[derive(Debug, Error)]
-pub(crate) enum ResolvedGenericCoefficientsError {
+pub enum ResolvedGenericCoefficientsError {
+    /// A plant capacity a constraint reads cannot be resolved from its unit groups.
     #[error(transparent)]
     Availability(#[from] AvailabilityError),
 
+    /// A plant capacity read at a block some study stage does not have.
     #[error(
-        "the capacity of hydro {hydro_id} reads block {block}, which stage {stage_id} does not have"
+        "the capacity of {} reads block {block}, which stage {stage_id} does not have",
+        EntityLabel::new(EntityKind::Hydro, .hydro_name.as_deref(), *.hydro_id)
     )]
     AvailabilityBlockOutOfRange {
+        /// The plant whose capacity is read.
         hydro_id: EntityId,
+        /// The plant's name; `None` when the plant is not in the system.
+        hydro_name: Option<String>,
+        /// The block read.
         block: usize,
+        /// The first study stage without that block.
         stage_id: i32,
     },
 
+    /// A constraint reads a parameter id that is neither a scalar parameter nor a plant capacity.
     #[error(
         "generic constraint {constraint_id} '{constraint_name}' references scalar parameter id={parameter_id} not present in the resolved parameter table"
     )]
     UnresolvedParameter {
+        /// The constraint's id.
         constraint_id: i32,
+        /// The constraint's name.
         constraint_name: String,
+        /// The id nothing resolves.
         parameter_id: i32,
     },
 
+    /// A term coefficient reads scenario data, which a row of fixed structure cannot hold.
     #[error(
         "generic constraint {constraint_id} '{constraint_name}': the coefficient of {variable} reads scenario data, which a row of fixed structure cannot hold"
     )]
     ScenarioCoefficient {
+        /// The constraint's id.
         constraint_id: i32,
+        /// The constraint's name.
         constraint_name: String,
+        /// The variable the coefficient multiplies.
         variable: String,
     },
 
+    /// A constraint reads the load of a bus that has none.
     #[error(
-        "generic constraint {constraint_id} '{constraint_name}' reads the load of bus {bus_id}, which has no load"
+        "generic constraint {constraint_id} '{constraint_name}' reads the load of {}, which has no load",
+        EntityLabel::new(EntityKind::Bus, .bus_name.as_deref(), *.bus_id)
     )]
     UnknownLoadBus {
+        /// The constraint's id.
         constraint_id: i32,
+        /// The constraint's name.
         constraint_name: String,
+        /// The bus read.
         bus_id: EntityId,
+        /// `None` until [`ResolvedGenericCoefficientsError::naming_buses`] finds the bus.
+        bus_name: Option<String>,
     },
 
+    /// A constraint reads the load at a block some study stage does not have.
     #[error(
         "generic constraint {constraint_id} '{constraint_name}' reads the load at block {block}, which stage {stage_id} does not have"
     )]
     LoadBlockOutOfRange {
+        /// The constraint's id.
         constraint_id: i32,
+        /// The constraint's name.
         constraint_name: String,
+        /// The block read.
         block: usize,
+        /// The first study stage without that block.
         stage_id: i32,
     },
 
+    /// A term, bound or shift resolves to a value that is `NaN` or infinite.
     #[error(
         "generic constraint {constraint_id} '{constraint_name}': {location} resolves to the non-finite value {value} at stage {stage_id}, block {block}"
     )]
     NonFinite {
+        /// The constraint's id.
         constraint_id: i32,
+        /// The constraint's name.
         constraint_name: String,
-        location: String,
+        /// What resolves to the value: a bound, the endpoint shift or a coefficient.
+        location: NonFiniteLocation,
+        /// The non-finite value.
         value: f64,
+        /// The stage of the cell.
         stage_id: i32,
+        /// The block of the cell.
         block: usize,
     },
 
+    /// A scenario selector reads a selector that is not below it in id order.
     #[error(
         "scenario selector {selector} reads selector {reads}, which is not below it: a solve sets the selectors in ascending id order"
     )]
-    SelectorOrder { selector: EntityId, reads: EntityId },
+    SelectorOrder {
+        /// The reading selector.
+        selector: EntityId,
+        /// The selector it reads.
+        reads: EntityId,
+    },
+}
+
+/// What of a generic constraint resolves to a non-finite value; `Display` is the English text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NonFiniteLocation {
+    /// The lower bound remainder.
+    LowerBound,
+    /// The upper bound remainder.
+    UpperBound,
+    /// The endpoint shift.
+    EndpointShift,
+    /// The coefficient of one term.
+    Coefficient {
+        /// The label of the variable the coefficient multiplies.
+        variable: String,
+    },
+}
+
+impl fmt::Display for NonFiniteLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LowerBound => f.write_str("the lower bound"),
+            Self::UpperBound => f.write_str("the upper bound"),
+            Self::EndpointShift => f.write_str("the endpoint shift"),
+            Self::Coefficient { variable } => write!(f, "the coefficient of {variable}"),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ResolvedGenericCoefficientsError {
+    /// One error per variant, named by the variant; `Availability` has one per
+    /// [`AvailabilityError`] variant, named `Availability::<AvailabilityVariant>`.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "Availability::NoUnitGroups",
+                Self::Availability(AvailabilityError::NoUnitGroups {
+                    hydro_id: EntityId(7),
+                    hydro_name: Some("Furnas".to_owned()),
+                    stage_id: 3,
+                }),
+            ),
+            (
+                "Availability::NonFinite",
+                Self::Availability(AvailabilityError::NonFinite {
+                    hydro_id: EntityId(7),
+                    hydro_name: "Furnas".to_owned(),
+                    stage_id: 3,
+                    block: 1,
+                    value: f64::INFINITY,
+                }),
+            ),
+            (
+                "AvailabilityBlockOutOfRange",
+                Self::AvailabilityBlockOutOfRange {
+                    hydro_id: EntityId(7),
+                    hydro_name: Some("Furnas".to_owned()),
+                    block: 2,
+                    stage_id: 4,
+                },
+            ),
+            (
+                "UnresolvedParameter",
+                Self::UnresolvedParameter {
+                    constraint_id: 500,
+                    constraint_name: "ramp".to_owned(),
+                    parameter_id: 12,
+                },
+            ),
+            (
+                "ScenarioCoefficient",
+                Self::ScenarioCoefficient {
+                    constraint_id: 500,
+                    constraint_name: "ramp".to_owned(),
+                    variable: "hydro_storage(5)".to_owned(),
+                },
+            ),
+            (
+                "UnknownLoadBus",
+                Self::UnknownLoadBus {
+                    constraint_id: 500,
+                    constraint_name: "ramp".to_owned(),
+                    bus_id: EntityId(3),
+                    bus_name: Some("Sul".to_owned()),
+                },
+            ),
+            (
+                "LoadBlockOutOfRange",
+                Self::LoadBlockOutOfRange {
+                    constraint_id: 500,
+                    constraint_name: "ramp".to_owned(),
+                    block: 2,
+                    stage_id: 4,
+                },
+            ),
+            (
+                "NonFinite",
+                Self::NonFinite {
+                    constraint_id: 500,
+                    constraint_name: "ramp".to_owned(),
+                    location: NonFiniteLocation::LowerBound,
+                    value: f64::INFINITY,
+                    stage_id: 4,
+                    block: 1,
+                },
+            ),
+            (
+                "SelectorOrder",
+                Self::SelectorOrder {
+                    selector: EntityId(8),
+                    reads: EntityId(9),
+                },
+            ),
+        ]
+    }
+}
+
+impl ResolvedGenericCoefficientsError {
+    /// Names the bus of a load read that has no load, when `buses` holds it.
+    pub(crate) fn naming_buses(mut self, buses: &[Bus]) -> Self {
+        if let Self::UnknownLoadBus {
+            bus_id, bus_name, ..
+        } = &mut self
+        {
+            *bus_name = buses
+                .iter()
+                .find(|bus| bus.id == *bus_id)
+                .map(|bus| bus.name.clone());
+        }
+        self
+    }
 }
 
 struct NonFiniteCell {
@@ -435,6 +611,11 @@ impl ResolvedGenericCoefficients {
                 let &value = stage.get(block).ok_or(
                     ResolvedGenericCoefficientsError::AvailabilityBlockOutOfRange {
                         hydro_id: atom.hydro_id,
+                        hydro_name: sources
+                            .hydros
+                            .iter()
+                            .find(|hydro| hydro.id == atom.hydro_id)
+                            .map(|hydro| hydro.name.clone()),
                         block,
                         stage_id,
                     },
@@ -807,7 +988,9 @@ fn resolve_constraint(
         .iter()
         .map(|term| {
             resolve_program(constraint, &term.coefficient, leaves, grid, || {
-                format!("the coefficient of {}", render_variable(&term.variable).1)
+                NonFiniteLocation::Coefficient {
+                    variable: render_variable(&term.variable).1,
+                }
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -834,13 +1017,13 @@ fn resolve_constraint(
     }
     capacity_reads.sort_unstable();
     capacity_reads.dedup();
-    let resolve_optional = |program: Option<&ScalarExpr>, location: &str| {
+    let resolve_optional = |program: Option<&ScalarExpr>, location: NonFiniteLocation| {
         program
             .map(|program| {
                 if leaves.reads_scenario(program) {
                     Ok(ResolvedProgram::PerSolve(program.clone()))
                 } else {
-                    resolve_program(constraint, program, leaves, grid, || location.to_string())
+                    resolve_program(constraint, program, leaves, grid, || location)
                         .map(ResolvedProgram::Fixed)
                 }
             })
@@ -848,9 +1031,15 @@ fn resolve_constraint(
     };
     Ok(ResolvedConstraint {
         terms,
-        lower: resolve_optional(constraint.bound_lower.as_ref(), "the lower bound")?,
-        upper: resolve_optional(constraint.bound_upper.as_ref(), "the upper bound")?,
-        shift: resolve_optional(shift, "the endpoint shift")?,
+        lower: resolve_optional(
+            constraint.bound_lower.as_ref(),
+            NonFiniteLocation::LowerBound,
+        )?,
+        upper: resolve_optional(
+            constraint.bound_upper.as_ref(),
+            NonFiniteLocation::UpperBound,
+        )?,
+        shift: resolve_optional(shift, NonFiniteLocation::EndpointShift)?,
         gate,
         per_solve_block_varying: false,
         capacity_reads,
@@ -1020,6 +1209,7 @@ fn unknown_load_bus(
         constraint_id: constraint.id.0,
         constraint_name: constraint.name.clone(),
         bus_id,
+        bus_name: None,
     }
 }
 
@@ -1028,7 +1218,7 @@ fn resolve_program(
     program: &ScalarExpr,
     leaves: &Leaves<'_>,
     grid: &StudyGrid<'_>,
-    location: impl FnOnce() -> String,
+    location: impl FnOnce() -> NonFiniteLocation,
 ) -> Result<ResolvedSeries, ResolvedGenericCoefficientsError> {
     resolve_series(grid, leaves.is_block_varying(program), |s, b| {
         program.evaluate(|id| leaves.value(id, s, b))
@@ -1068,7 +1258,7 @@ fn resolve_series(
 
 fn non_finite(
     constraint: &GenericConstraint,
-    location: String,
+    location: NonFiniteLocation,
     grid: &StudyGrid<'_>,
     cell: &NonFiniteCell,
 ) -> ResolvedGenericCoefficientsError {
@@ -1085,7 +1275,7 @@ fn non_finite(
 #[cfg(test)]
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
-    use novomodelo_core::test_support::{HydroSpec, make_hydro};
+    use novomodelo_core::test_support::{BusSpec, HydroSpec, make_bus, make_hydro};
     use novomodelo_core::{
         ConstraintExpression, EntityId, GenericConstraint, Hydro, HydroUnitGroupBoundsCountsSpec,
         LinearTerm, ResolvedHydroUnitGroupBounds, ScalarExpr, StageId, VariableRef,
@@ -1099,7 +1289,7 @@ mod tests {
     use super::{
         BoundSide, LoadBuses, NonFiniteRowBound, ResolvedGenericCoefficients,
         ResolvedGenericCoefficientsError, RowBoundScratch, RowEndpoints, ScenarioSources,
-        StageLoads, fold_endpoint,
+        StageLoads, fold_endpoint, unknown_load_bus,
     };
     use crate::lp::builder::{GenericConstraintRowEntry, PerSolveRow};
     use crate::policy::resolved_parameters::ResolvedParameters;
@@ -1362,6 +1552,7 @@ mod tests {
     fn plant_14() -> (Vec<Hydro>, ResolvedHydroUnitGroupBounds) {
         let hydros = vec![make_hydro(HydroSpec {
             id: 14,
+            name: "FURNAS".to_string(),
             max_generation_mw: DECLARED_MW,
             ..HydroSpec::default()
         })];
@@ -1591,7 +1782,7 @@ mod tests {
         let err = build_with_layer(probe(), &layer, &table(vec![], &[]), &[2, 1]).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "the capacity of hydro 14 reads block 1, which stage 4 does not have"
+            r#"the capacity of Hydro "FURNAS" (id=14) reads block 1, which stage 4 does not have"#
         );
     }
 
@@ -1610,7 +1801,7 @@ mod tests {
         let err = build_with_layer(probe(), &layer, &table(vec![], &[]), &[2, 2]).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "the capacity of hydro 14 reads block 3, which stage 3 does not have"
+            r#"the capacity of Hydro "FURNAS" (id=14) reads block 3, which stage 3 does not have"#
         );
     }
 
@@ -2173,8 +2364,8 @@ mod tests {
             assert_eq!(
                 reject(bus(bus_id, None)),
                 format!(
-                    "generic constraint 600 'first' reads the load of bus {bus_id}, which has no \
-                     load"
+                    "generic constraint 600 'first' reads the load of Bus (id={bus_id}), which \
+                     has no load"
                 )
             );
         }
@@ -2243,11 +2434,34 @@ mod tests {
                 err,
                 ResolvedGenericCoefficientsError::Availability(AvailabilityError::NoUnitGroups {
                     hydro_id: EntityId(99),
+                    hydro_name: None,
                     stage_id: 3,
                 })
             ),
             "{err:?}"
         );
+        assert_eq!(
+            err.to_string(),
+            "Hydro (id=99) has no unit group, so its availability at stage 3 has no capacity to sum"
+        );
+    }
+
+    #[test]
+    fn a_load_read_of_a_bus_without_load_names_the_bus_the_system_holds() {
+        let buses = [make_bus(BusSpec {
+            id: 2,
+            name: "D'OESTE".to_string(),
+            ..BusSpec::default()
+        })];
+        for (bus_id, label) in [(2, r#"Bus "D'OESTE" (id=2)"#), (3, "Bus (id=3)")] {
+            let error = unknown_load_bus(&probe(), EntityId(bus_id)).naming_buses(&buses);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "generic constraint 500 'probe' reads the load of {label}, which has no load"
+                )
+            );
+        }
     }
 
     const PISO: i32 = 5;
@@ -2870,5 +3084,26 @@ mod tests {
             Some(52.0),
             "upper endpoint folds against its own base"
         );
+    }
+
+    #[test]
+    fn every_resolved_generic_coefficients_error_variant_has_a_sample() {
+        let names: Vec<&str> = ResolvedGenericCoefficientsError::samples()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(names.len(), unique.len(), "duplicate sample names");
+        let sampled: std::collections::BTreeSet<&str> = names
+            .iter()
+            .map(|name| name.split_once("::").map_or(*name, |(variant, _)| variant))
+            .collect();
+        let declared = crate::validation_reason::variant_names(
+            include_str!("resolved_generic_coefficients.rs"),
+            "ResolvedGenericCoefficientsError",
+        );
+        let declared: std::collections::BTreeSet<&str> =
+            declared.iter().map(String::as_str).collect();
+        assert_eq!(declared, sampled);
     }
 }

@@ -1,0 +1,9 @@
+{
+  "configured": null,
+  "boundary_date": null,
+  "report": null,
+  "error": {
+    "phase": "ConstraintError",
+    "message": "[FileNotFound] system/buses.json: required file 'system/buses.json' not found in case directory\n[FileNotFound] system/buses.json: No such file or directory (os error 2)"
+  }
+}

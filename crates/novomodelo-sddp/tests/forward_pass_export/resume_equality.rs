@@ -78,7 +78,7 @@ fn assert_resume_matches_uninterrupted(
         &policy_dir,
         &system,
         &setup,
-        &mut |_msg: &str| {},
+        &mut |_| {},
     )
     .expect("the checkpoint must load")
     .apply_to_training(&mut setup);

@@ -9,12 +9,16 @@ use console::Term;
 use novomodelo_io::schema::SchemaExportError;
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
 
 /// Arguments for the `novomodelo schema` subcommand.
 #[derive(Debug, Args)]
-#[command(about = "Manage JSON Schema files for case directory input types")]
+#[command(
+    disable_help_flag = true,
+    subcommand_help_heading = <T as HelpText>::COMMANDS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct SchemaArgs {
-    /// Schema operation to perform.
     #[command(subcommand)]
     pub command: SchemaCommand,
 }
@@ -22,19 +26,25 @@ pub struct SchemaArgs {
 /// Sub-subcommands for `novomodelo schema`.
 #[derive(Debug, Subcommand)]
 pub enum SchemaCommand {
-    /// Export JSON Schema files for all input types to a directory.
+    #[command(about = <T as HelpText>::SCHEMA_EXPORT_ABOUT)]
     Export(ExportArgs),
 }
 
 /// Arguments for the `novomodelo schema export` sub-subcommand.
 #[derive(Debug, Args)]
-#[command(about = "Export JSON Schema files for all input types")]
+#[command(
+    disable_help_flag = true,
+    next_help_heading = <T as HelpText>::OPTIONS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct ExportArgs {
-    /// Directory to write schema files into.
-    ///
-    /// The directory is created if it does not exist. Existing schema files
-    /// are overwritten without prompting (schemas are generated, not hand-edited).
-    #[arg(long, default_value = ".")]
+    #[arg(
+        long,
+        default_value = ".",
+        hide_default_value = <T as HelpText>::WRITES_VALUE_LISTS,
+        help = <T as HelpText>::SCHEMA_OUTPUT_DIR_HELP,
+        long_help = <T as HelpText>::SCHEMA_OUTPUT_DIR_LONG_HELP
+    )]
     pub output_dir: PathBuf,
 }
 
@@ -55,10 +65,10 @@ fn execute_export(args: &ExportArgs) -> Result<(), CliError> {
     let count =
         novomodelo_io::schema::export_schemas(&args.output_dir).map_err(|err| match err {
             SchemaExportError::Generation(e) => CliError::Internal {
-                message: format!("schema generation failed: {e}"),
+                message: T.schema_generation_failed(e),
             },
             SchemaExportError::Serialization { filename, source } => CliError::Internal {
-                message: format!("serialization error for schema {filename}: {source}"),
+                message: T.schema_serialization_error(filename, source),
             },
             SchemaExportError::Io { path, source } => CliError::Io {
                 source,
@@ -66,10 +76,25 @@ fn execute_export(args: &ExportArgs) -> Result<(), CliError> {
             },
         })?;
 
-    let _ = Term::stderr().write_line(&format!(
-        "Exported {count} schema files to {}",
-        args.output_dir.display()
-    ));
+    let _ = Term::stderr().write_line(&T.schema_exported(count, args.output_dir.display()));
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::ErrorText;
+    use crate::i18n::en::En;
+
+    #[test]
+    fn en_schema_error_messages_match_base_literals() {
+        assert_eq!(
+            En.schema_generation_failed("boom"),
+            "schema generation failed: boom"
+        );
+        assert_eq!(
+            En.schema_serialization_error("hydro.schema.json", "bad value"),
+            "serialization error for schema hydro.schema.json: bad value"
+        );
+    }
 }

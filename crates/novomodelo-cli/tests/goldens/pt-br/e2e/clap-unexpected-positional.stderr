@@ -1,0 +1,5 @@
+erro: argumento 'b' inesperado
+
+Uso: novomodelo validate [OPTIONS] <CASE_DIR>
+
+Para mais informações, tente '--help'.

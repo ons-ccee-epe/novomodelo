@@ -1,0 +1,6 @@
+Imprime esta mensagem ou a ajuda do(s) subcomando(s) informado(s)
+
+Uso: novomodelo help [COMMAND]...
+
+Argumentos:
+  [COMMAND]...  Imprime a ajuda do(s) subcomando(s)

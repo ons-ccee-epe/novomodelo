@@ -12,7 +12,7 @@
           "type": "array"
         },
         "excess_cost": {
-          "description": "Excess generation cost ($/`MWh`).",
+          "description": "Excess generation cost ($/`MWh`). Must be > 0.",
           "format": "double",
           "type": "number"
         }
@@ -56,12 +56,12 @@
           "type": "number"
         },
         "evaporation_violation_cost": {
-          "description": "Symmetric evaporation violation penalty, the default of both directional\nevaporation costs ($/(m³/s·h)).",
+          "description": "Symmetric evaporation violation penalty, the default of both directional\nevaporation costs ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": "number"
         },
         "evaporation_violation_neg_cost": {
-          "description": "Under-evaporation penalty ($/(m³/s·h)). Defaults to `evaporation_violation_cost`.",
+          "description": "Under-evaporation penalty ($/(m³/s·h)). Must be > 0. Defaults to `evaporation_violation_cost`.",
           "format": "double",
           "type": [
             "number",
@@ -69,7 +69,7 @@
           ]
         },
         "evaporation_violation_pos_cost": {
-          "description": "Over-evaporation penalty ($/(m³/s·h)). Defaults to `evaporation_violation_cost`.",
+          "description": "Over-evaporation penalty ($/(m³/s·h)). Must be > 0. Defaults to `evaporation_violation_cost`.",
           "format": "double",
           "type": [
             "number",
@@ -77,22 +77,22 @@
           ]
         },
         "filling_target_violation_cost": {
-          "description": "Filling-target violation penalty ($/hm³).",
+          "description": "Filling-target violation penalty ($/hm³). Must be > 0.",
           "format": "double",
           "type": "number"
         },
         "fpha_violation_cost": {
-          "description": "FPHA plane violation cost ($/`MWh`): the price of generation above an\nFPHA plane, per MW and hour.",
+          "description": "FPHA plane violation cost ($/`MWh`): the price of generation above an\nFPHA plane, per MW and hour. Must be > 0.",
           "format": "double",
           "type": "number"
         },
         "generation_violation_below_cost": {
-          "description": "Generation below-minimum violation penalty ($/`MWh`).",
+          "description": "Generation below-minimum violation penalty ($/`MWh`). Must be > 0.",
           "format": "double",
           "type": "number"
         },
         "inflow_nonnegativity_cost": {
-          "description": "Inflow non-negativity penalty ($/(m³/s·h)). Defaults to 1000.0.",
+          "description": "Inflow non-negativity penalty ($/(m³/s·h)). Must be > 0. Defaults to 1000.0.",
           "format": "double",
           "type": [
             "number",
@@ -100,22 +100,22 @@
           ]
         },
         "outflow_violation_above_cost": {
-          "description": "Outflow above-maximum violation penalty ($/(m³/s·h)).",
+          "description": "Outflow above-maximum violation penalty ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": "number"
         },
         "outflow_violation_below_cost": {
-          "description": "Outflow below-minimum violation penalty ($/(m³/s·h)).",
+          "description": "Outflow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": "number"
         },
         "spillage_cost": {
-          "description": "Spillage penalty ($/(m³/s·h)).",
+          "description": "Spillage penalty ($/(m³/s·h)). Must be >= 0.",
           "format": "double",
           "type": "number"
         },
         "storage_violation_below_cost": {
-          "description": "Storage below-minimum violation penalty ($/hm³).",
+          "description": "Storage below-minimum violation penalty ($/hm³). Must be > 0.",
           "format": "double",
           "type": "number"
         },
@@ -125,17 +125,17 @@
           "type": "number"
         },
         "turbined_violation_below_cost": {
-          "description": "Turbined-flow below-minimum violation penalty ($/(m³/s·h)).",
+          "description": "Turbined-flow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": "number"
         },
         "water_withdrawal_violation_cost": {
-          "description": "Symmetric water withdrawal violation penalty, the default of both\ndirectional withdrawal costs ($/(m³/s·h)).",
+          "description": "Symmetric water withdrawal violation penalty, the default of both\ndirectional withdrawal costs ($/(m³/s·h)). Must be > 0.",
           "format": "double",
           "type": "number"
         },
         "water_withdrawal_violation_neg_cost": {
-          "description": "Under-withdrawal penalty ($/(m³/s·h)). Defaults to `water_withdrawal_violation_cost`.",
+          "description": "Under-withdrawal penalty ($/(m³/s·h)). Must be > 0. Defaults to `water_withdrawal_violation_cost`.",
           "format": "double",
           "type": [
             "number",
@@ -143,7 +143,7 @@
           ]
         },
         "water_withdrawal_violation_pos_cost": {
-          "description": "Over-withdrawal penalty ($/(m³/s·h)). Defaults to `water_withdrawal_violation_cost`.",
+          "description": "Over-withdrawal penalty ($/(m³/s·h)). Must be > 0. Defaults to `water_withdrawal_violation_cost`.",
           "format": "double",
           "type": [
             "number",
@@ -172,7 +172,7 @@
       "description": "The `line` section.",
       "properties": {
         "exchange_cost": {
-          "description": "Exchange cost ($/`MWh`).",
+          "description": "Exchange cost ($/`MWh`). Must be > 0.",
           "format": "double",
           "type": "number"
         }

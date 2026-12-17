@@ -10,7 +10,7 @@ use novomodelo_core::{
 };
 
 use super::seasonal_stats::{build_stage_index, find_season_for_date};
-use crate::StochasticError;
+use crate::{EstimationReason, InsufficientDataReason, StochasticError};
 
 // ---------------------------------------------------------------------------
 // Annual seasonal stats helper (PAR-A eqs. 17, 18)
@@ -73,12 +73,13 @@ pub fn estimate_annual_seasonal_stats(
     for &entity_id in entity_ids {
         let n_obs = entity_obs.get(&entity_id).map_or(0, Vec::len);
         if n_obs < 13 {
-            return Err(StochasticError::InsufficientData {
-                context: format!(
-                    "entity {entity_id} has {n_obs} observation(s); \
-                     at least 13 are required to form one rolling 12-month average"
-                ),
-            });
+            return Err(InsufficientDataReason::Estimation(
+                EstimationReason::TooFewObservationsForAnnualAverage {
+                    entity_id: entity_id.0,
+                    observation_count: n_obs,
+                },
+            )
+            .into());
         }
     }
 

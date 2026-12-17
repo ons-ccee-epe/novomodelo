@@ -45,7 +45,7 @@ use siphasher::sip::SipHasher13;
 use std::hash::Hasher as _;
 
 use crate::{
-    StochasticError,
+    HistoricalLibraryReason, InsufficientDataReason, StochasticError,
     fnv1a::{FNV1A_OFFSET, fnv1a_fold},
     par::precompute::PrecomputedPar,
     seeds::DerivedSeed,
@@ -287,25 +287,24 @@ pub fn check_historical_structure<'a>(
 ) -> Result<HistoricalStructureProof<'a>, StochasticError> {
     for stage in stages {
         if stage.season_id.is_none() {
-            return Err(StochasticError::InsufficientData {
-                context: format!(
-                    "V2.1: stage {} (index {}) has season_id: None; \
-                     all study stages must have a season_id assigned",
-                    stage.id, stage.index,
-                ),
-            });
+            return Err(InsufficientDataReason::HistoricalLibrary(
+                HistoricalLibraryReason::StageWithoutSeason {
+                    stage_id: stage.id,
+                    stage_index: stage.index,
+                },
+            )
+            .into());
         }
     }
 
     if hydro_ids.len() != library.n_hydros() {
-        return Err(StochasticError::InsufficientData {
-            context: format!(
-                "V2.9: hydro_ids slice length ({}) does not match \
-                 library.n_hydros() ({})",
-                hydro_ids.len(),
-                library.n_hydros(),
-            ),
-        });
+        return Err(InsufficientDataReason::Internal(format!(
+            "V2.9: hydro_ids slice length ({}) does not match \
+             library.n_hydros() ({})",
+            hydro_ids.len(),
+            library.n_hydros(),
+        ))
+        .into());
     }
 
     Ok(HistoricalStructureProof { stages, hydro_ids })
@@ -438,9 +437,10 @@ pub fn standardize_historical_windows(
         .collect();
     let key_years = || row_keys.iter().flatten().map(|&(_, year)| year);
     let (Some(min_year), Some(max_year)) = (key_years().min(), key_years().max()) else {
-        return Err(StochasticError::InsufficientData {
-            context: "no inflow_history row falls in a study season".to_string(),
-        });
+        return Err(InsufficientDataReason::Internal(
+            "no inflow_history row falls in a study season".to_string(),
+        )
+        .into());
     };
     #[allow(clippy::cast_sign_loss)]
     let n_years = (max_year - min_year + 1) as usize;
@@ -482,14 +482,13 @@ pub fn standardize_historical_windows(
         }
     }
     if let Some((h, obs_year, season_id, window_year)) = first_missing {
-        return Err(StochasticError::InsufficientData {
-            context: format!(
-                "missing inflow_history observation for hydro {}, year {obs_year}, \
-                 season {season_id} (window {window_year}); {n_missing} observation(s) of \
-                 the windows are missing",
-                hydro_ids[h].0,
-            ),
-        });
+        return Err(InsufficientDataReason::Internal(format!(
+            "missing inflow_history observation for hydro {}, year {obs_year}, \
+             season {season_id} (window {window_year}); {n_missing} observation(s) of \
+             the windows are missing",
+            hydro_ids[h].0,
+        ))
+        .into());
     }
 
     // Digest over little-endian f64 bytes so it is reproducible across runs.
@@ -591,11 +590,12 @@ pub fn validate_historical_library(
     forward_passes: u32,
 ) -> Result<(), StochasticError> {
     if user_pool.is_none() && library.n_windows() == 0 {
-        return Err(StochasticError::InsufficientData {
-            context: "V2.5: historical library has 0 windows after auto-discovery; \
-                      at least 1 complete historical window is required"
+        return Err(InsufficientDataReason::Internal(
+            "V2.5: historical library has 0 windows after auto-discovery; \
+             at least 1 complete historical window is required"
                 .to_string(),
-        });
+        )
+        .into());
     }
 
     let &HistoricalStructureProof { stages, hydro_ids } = structure;
@@ -622,12 +622,15 @@ pub fn validate_historical_library(
                     let year = library.window_year(w);
                     let stage_id = stage.id;
                     let hydro_id = hydro_ids[h];
-                    return Err(StochasticError::InsufficientData {
-                        context: format!(
-                            "V2.3: historical library contains non-finite eta {value} at window \
-                             year {year}, stage id {stage_id}, hydro id {hydro_id}",
-                        ),
-                    });
+                    return Err(InsufficientDataReason::HistoricalLibrary(
+                        HistoricalLibraryReason::NonFiniteEta {
+                            value,
+                            year,
+                            stage_id,
+                            hydro_id: hydro_id.0,
+                        },
+                    )
+                    .into());
                 }
             }
         }
@@ -640,14 +643,16 @@ pub fn validate_historical_library(
         library.max_order(),
     );
 
-    if library.n_windows() < forward_passes as usize {
+    let n_windows = library.n_windows();
+    if n_windows < forward_passes as usize {
         tracing::warn!(
-            n_windows = library.n_windows(),
-            forward_passes = forward_passes,
-            "historical library has fewer windows ({}) than forward passes ({}); \
-             windows will be reused across forward passes",
-            library.n_windows(),
+            code = "stochastic.sampling.historical_library_fewer_windows_than_forward_passes",
+            arg.n_windows = n_windows,
+            arg.forward_passes = forward_passes,
+            n_windows,
             forward_passes,
+            "historical library has fewer windows ({n_windows}) than forward passes \
+             ({forward_passes}); windows will be reused across forward passes",
         );
     }
 
@@ -1328,7 +1333,7 @@ mod tests {
 
         match result {
             Err(StochasticError::InsufficientData { context }) => assert_eq!(
-                context,
+                context.to_string(),
                 "missing inflow_history observation for hydro 2, year 1992, season 3 \
                  (window 1992); 3 observation(s) of the windows are missing"
             ),
@@ -1354,7 +1359,7 @@ mod tests {
 
         match result {
             Err(StochasticError::InsufficientData { context }) => assert_eq!(
-                context,
+                context.to_string(),
                 "missing inflow_history observation for hydro 2, year 1991, season 1 \
                  (window 1991); 1 observation(s) of the windows are missing"
             ),
@@ -1387,7 +1392,10 @@ mod tests {
 
         match result {
             Err(StochasticError::InsufficientData { context }) => {
-                assert_eq!(context, "no inflow_history row falls in a study season");
+                assert_eq!(
+                    context.to_string(),
+                    "no inflow_history row falls in a study season"
+                );
             }
             other => panic!("expected Err(InsufficientData), got: {other:?}"),
         }
@@ -1398,7 +1406,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     use super::validate_historical_library;
-    use crate::StochasticError;
+    use crate::{HistoricalLibraryReason, InsufficientDataReason, StochasticError};
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     fn make_validate_stage(index: usize, season_id: Option<usize>) -> Stage {
@@ -1455,16 +1463,13 @@ mod tests {
 
         let result = validate_historical_library(&structure, &lib, 1, None, 5);
         match result {
-            Err(StochasticError::InsufficientData { context }) => {
-                assert!(
-                    context.contains("V2.3"),
-                    "expected message to contain 'V2.3', got: {context}"
-                );
-                assert!(
-                    context.contains("non-finite eta -inf"),
-                    "expected message to name the value, got: {context}"
-                );
-            }
+            Err(StochasticError::InsufficientData {
+                context:
+                    InsufficientDataReason::HistoricalLibrary(HistoricalLibraryReason::NonFiniteEta {
+                        value,
+                        ..
+                    }),
+            }) => assert_eq!(value, f64::NEG_INFINITY),
             other => panic!("expected Err(InsufficientData), got: {other:?}"),
         }
     }
@@ -1487,11 +1492,15 @@ mod tests {
 
         let result = validate_historical_library(&structure, &lib, 1, None, 5);
         match result {
-            Err(StochasticError::InsufficientData { context }) => assert_eq!(
-                context,
-                "V2.3: historical library contains non-finite eta -inf at window year 1992, \
-                 stage id 106, hydro id 12"
-            ),
+            Err(StochasticError::InsufficientData {
+                context:
+                    InsufficientDataReason::HistoricalLibrary(HistoricalLibraryReason::NonFiniteEta {
+                        value,
+                        year: 1992,
+                        stage_id: 106,
+                        hydro_id: 12,
+                    }),
+            }) => assert_eq!(value, f64::NEG_INFINITY),
             other => panic!("expected Err(InsufficientData), got: {other:?}"),
         }
     }
@@ -1507,16 +1516,12 @@ mod tests {
 
         let result = check_historical_structure(&lib, &hydro_ids, &stages);
         match result {
-            Err(StochasticError::InsufficientData { context }) => {
-                assert!(
-                    context.contains("V2.1"),
-                    "expected message to contain 'V2.1', got: {context}"
-                );
-                assert!(
-                    context.contains("season_id"),
-                    "expected message to contain 'season_id', got: {context}"
-                );
-            }
+            Err(StochasticError::InsufficientData {
+                context:
+                    InsufficientDataReason::HistoricalLibrary(
+                        HistoricalLibraryReason::StageWithoutSeason { stage_index: 1, .. },
+                    ),
+            }) => {}
             other => panic!("expected Err(InsufficientData), got: {other:?}"),
         }
     }
@@ -1531,7 +1536,7 @@ mod tests {
         match result {
             Err(StochasticError::InsufficientData { context }) => {
                 assert!(
-                    context.contains("V2.9"),
+                    context.to_string().contains("V2.9"),
                     "expected message to contain 'V2.9', got: {context}"
                 );
             }

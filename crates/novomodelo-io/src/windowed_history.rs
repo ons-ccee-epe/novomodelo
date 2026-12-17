@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::legacy::LegacyReason;
 
 /// A windowed `[start_date, end_date)` observation over one physical
 /// quantity, keyed by `entity_id`. The shared post-parse view for Layer-1
@@ -30,7 +33,10 @@ pub(crate) fn parse_iso_date(field: &str, raw: &str, path: &Path) -> Result<Naiv
     NaiveDate::parse_from_str(raw, "%Y-%m-%d").map_err(|_| LoadError::SchemaError {
         path: path.to_path_buf(),
         field: field.to_string(),
-        message: format!("{field} '{raw}' is not a valid ISO 8601 date (expected YYYY-MM-DD)"),
+        reason: SchemaReason::Legacy(LegacyReason::InvalidWindowDate {
+            field: field.to_string(),
+            raw: raw.to_string(),
+        }),
     })
 }
 
@@ -50,8 +56,8 @@ pub(crate) fn parse_iso_date(field: &str, raw: &str, path: &Path) -> Result<Naiv
 pub(crate) fn validate_windowed_records(
     records: &[WindowedRecord],
     surface_label: &str,
-    entity_label: &str,
-    value_label: &str,
+    entity_label: &'static str,
+    value_label: &'static str,
     path: &Path,
 ) -> Result<(), LoadError> {
     for (i, r) in records.iter().enumerate() {
@@ -59,21 +65,26 @@ pub(crate) fn validate_windowed_records(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{surface_label}[{i}].end_date"),
-                message: format!(
-                    "{surface_label}[{i}]: end_date must be after start_date for \
-                     {entity_label} {} (start_date={}, end_date={})",
-                    r.entity_id, r.start_date, r.end_date
-                ),
+                reason: SchemaReason::Common(Box::new(CommonReason::WindowEndNotAfterStart {
+                    surface: surface_label.to_string(),
+                    index: i,
+                    entity_label,
+                    entity_id: r.entity_id,
+                    start_date: r.start_date,
+                    end_date: r.end_date,
+                })),
             });
         }
         if !r.value.is_finite() {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{surface_label}[{i}].{value_label}"),
-                message: format!(
-                    "{surface_label}[{i}].{value_label} must be a finite number, got {}",
-                    r.value
-                ),
+                reason: SchemaReason::Common(Box::new(CommonReason::WindowValueNotFinite {
+                    surface: surface_label.to_string(),
+                    index: i,
+                    value_label,
+                    value: r.value,
+                })),
             });
         }
     }
@@ -95,11 +106,15 @@ pub(crate) fn validate_windowed_records(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("{surface_label}[{i_curr}].start_date"),
-                    message: format!(
-                        "{surface_label}: overlapping windows for {entity_label} {entity_id}: \
-                         entry [{i_prev}] ends on {prev_end} but entry [{i_curr}] starts on \
-                         {curr_start}"
-                    ),
+                    reason: SchemaReason::Common(Box::new(CommonReason::OverlappingWindows {
+                        surface: surface_label.to_string(),
+                        entity_label,
+                        entity_id,
+                        previous_index: i_prev,
+                        previous_end: prev_end,
+                        current_index: i_curr,
+                        current_start: curr_start,
+                    })),
                 });
             }
         }
@@ -137,8 +152,9 @@ mod tests {
         let err =
             validate_windowed_records(&records, "surface", "hydro_id", "value_m3s", Path::new("x"))
                 .unwrap_err();
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("end_date"));
                 assert!(message.contains("end_date must be after start_date"));
                 assert!(
@@ -156,8 +172,9 @@ mod tests {
         let err =
             validate_windowed_records(&records, "surface", "hydro_id", "value_m3s", Path::new("x"))
                 .unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(message.contains("end_date must be after start_date"));
                 assert!(
                     message.contains("hydro_id 1"),
@@ -195,8 +212,9 @@ mod tests {
             Path::new("x"),
         )
         .unwrap_err();
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("value_mw"), "got: {field}");
                 assert!(!field.contains("value_m3s"), "got: {field}");
                 assert!(message.contains("value_mw"), "got: {message}");
@@ -216,8 +234,9 @@ mod tests {
             Path::new("x"),
         )
         .unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(message.contains("thermal_id 7"), "got: {message}");
                 assert!(!message.contains("hydro_id"), "got: {message}");
             }
@@ -251,8 +270,9 @@ mod tests {
         let err =
             validate_windowed_records(&records, "surface", "hydro_id", "value_m3s", Path::new("x"))
                 .unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(message.contains("overlapping windows"));
                 assert!(
                     message.contains("hydro_id 1"),
@@ -287,8 +307,9 @@ mod tests {
                 Path::new("x"),
             )
             .unwrap_err();
-            match err {
-                LoadError::SchemaError { message, .. } => {
+            match &err {
+                LoadError::SchemaError { .. } => {
+                    let message = err.schema_message().unwrap();
                     assert!(message.contains("hydro_id 1"), "got: {message}");
                 }
                 other => panic!("expected SchemaError, got: {other:?}"),

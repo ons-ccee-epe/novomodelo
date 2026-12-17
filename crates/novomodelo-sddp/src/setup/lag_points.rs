@@ -49,6 +49,8 @@ pub(super) fn classify_lag_points(
             let w = transition.accumulate_weight;
             let rule = if rebuilds {
                 tracing::warn!(
+                    code = "sddp.setup.inflow_lag_resolution_step",
+                    arg.stage_id = stage_id,
                     "stage {stage_id}: the inflow lags step from months to quarters here; cuts at \
                      this stage evaluate inflow lags as at a single-resolution stage"
                 );

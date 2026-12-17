@@ -44,6 +44,7 @@ use novomodelo_io::config::{
 use novomodelo_solver::ActiveProfile;
 use novomodelo_stochastic::DerivedInflowSeeds;
 use novomodelo_stochastic::DerivedSeed;
+use novomodelo_stochastic::EntityClass;
 use novomodelo_stochastic::derive_inflow_seeds;
 use novomodelo_stochastic::noise_entity_order;
 use novomodelo_stochastic::par::lag_transition::derive_downstream_par_order;
@@ -68,6 +69,9 @@ use crate::solve::solver_phase::{Phase, validate_phase_solver_config};
 use crate::stochastic::noise_key::build_noise_key_table;
 use crate::training::StorageGrid;
 use crate::training::forward_export::ForwardPassExport;
+use crate::validation_reason::{
+    EnumeratedAxis, LibraryScheme, LognormalConflict, ReplayLibrary, SetupReason, ValidationReason,
+};
 mod accessors;
 mod lag_points;
 pub(crate) mod lp_build_inputs;
@@ -104,8 +108,9 @@ use std::path::Path;
 
 use novomodelo_core::{
     AnticipatedConfig, EntityId, Hydro, HydroPastDefluence, ScalarParameter, Stage, StageId,
-    System, Thermal, deepest_uncovered_travel_time_arc,
+    System, Thermal, deepest_uncovered_travel_time_arc, hydro_label,
     scenario::{SamplingScheme, ScenarioSource},
+    thermal_label,
 };
 use novomodelo_io::StageIdResolver;
 use novomodelo_io::build_hydro_reference_volumes_resolved;
@@ -351,8 +356,8 @@ impl StudySetup {
     ///
     /// - [`SddpError::Validation`] — if the template list is empty ("system
     ///   has no study stages").
-    /// - [`SddpError::Validation`] — if `parse_cut_selection_config` returns
-    ///   an invalid config string.
+    /// - [`SddpError::Validation`] — if `parse_cut_selection_config` rejects
+    ///   the cut-selection config.
     /// - [`SddpError::Validation`] — if `stochastic`'s precomputed inflow
     ///   model shape does not match `system` (see `validate_par_shape`).
     pub fn new(
@@ -417,10 +422,10 @@ impl StudySetup {
         let sentinel_path = Path::new("config.json");
         let training_source = config
             .training_scenario_source(sentinel_path)
-            .map_err(|e| SddpError::Validation(e.to_string()))?;
+            .map_err(|e| SddpError::from(ValidationReason::Internal(e.to_string())))?;
         let simulation_source = config
             .simulation_scenario_source(sentinel_path)
-            .map_err(|e| SddpError::Validation(e.to_string()))?;
+            .map_err(|e| SddpError::from(ValidationReason::Internal(e.to_string())))?;
         Self::from_broadcast_params(
             system,
             stochastic,
@@ -473,7 +478,7 @@ impl StudySetup {
         let solve_order_keys = build_noise_key_table(system, &stochastic)?;
         stochastic
             .set_solve_order(&solve_order_keys)
-            .map_err(|e| SddpError::Validation(e.to_string()))?;
+            .map_err(|e| SddpError::from(ValidationReason::Internal(e.to_string())))?;
 
         let ResolvedStageInputs {
             stage_data,
@@ -946,9 +951,9 @@ fn build_ncs_entity_data(
     let mut allow_curtailment = Vec::with_capacity(stoch_ncs_ids.len());
     for slot_id in stoch_ncs_ids {
         let not_found = || {
-            SddpError::Validation(format!(
+            SddpError::from(ValidationReason::Internal(format!(
                 "stochastic NCS entity {slot_id:?} not found in system non_controllable_sources"
-            ))
+            )))
         };
         let dense_col = stage_data
             .entity_counts
@@ -1014,9 +1019,9 @@ fn build_postprocessed_templates(
     );
 
     if stage_templates.templates.is_empty() {
-        return Err(SddpError::Validation(
-            "system has no study stages".to_string(),
-        ));
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::NoStudyStages,
+        )));
     }
 
     Ok((stage_templates, scaling_report))
@@ -1081,7 +1086,7 @@ fn build_energy_conversion_and_resolved_parameters(
         Some(&hydro_models.productivity_override),
         Some(&hydro_models.production),
     )
-    .map_err(|e| SddpError::Validation(e.to_string()))?;
+    .map_err(|e| SddpError::from(ValidationReason::Setup(SetupReason::EnergyConversion(e))))?;
     let stage_block_counts: Vec<usize> = system
         .stages()
         .iter()
@@ -1098,7 +1103,7 @@ fn build_energy_conversion_and_resolved_parameters(
         &stage_block_counts,
         cost_scale_factor,
     )
-    .map_err(|e| SddpError::Validation(e.to_string()))?;
+    .map_err(|e| SddpError::from(ValidationReason::Setup(SetupReason::ResolvedParameters(e))))?;
 
     let bus_ids: Vec<EntityId> = system.buses().iter().map(|bus| bus.id).collect();
     let resolved_generic_coefficients = ResolvedGenericCoefficients::build_with_scenario(
@@ -1117,7 +1122,11 @@ fn build_energy_conversion_and_resolved_parameters(
         &study_stage_ids,
         &stage_block_counts,
     )
-    .map_err(|e| SddpError::Validation(e.to_string()))?;
+    .map_err(|e| {
+        SddpError::from(ValidationReason::Setup(SetupReason::GenericCoefficients(
+            e.naming_buses(system.buses()),
+        )))
+    })?;
 
     Ok((
         energy_conversion,
@@ -1178,10 +1187,10 @@ pub(crate) fn validate_par_shape(system: &System, par: &PrecomputedPar) -> Resul
     if par_stages == study_stages && par_hydros == hydros {
         return Ok(());
     }
-    Err(SddpError::Validation(format!(
+    Err(SddpError::from(ValidationReason::Internal(format!(
         "precomputed inflow model shape mismatch: the model covers {par_stages} stages x \
          {par_hydros} hydros, the study has {study_stages} stages x {hydros} hydros"
-    )))
+    ))))
 }
 
 /// Validate every per-phase solver-config override, then resolve the three
@@ -1236,16 +1245,17 @@ fn reject_violation_tolerance_below_a_phase_solver_tolerance(
         return Ok(());
     };
     for (phase, tolerance) in [
-        ("backward", backward),
-        ("forward", forward),
-        ("simulation", simulation),
+        (Phase::Backward, backward),
+        (Phase::Forward, forward),
+        (Phase::Simulation, simulation),
     ] {
         if *value < tolerance {
-            return Err(SddpError::Validation(format!(
-                "training.cut_selection.selection.violation_tolerance ({value}) is a relative \
-                 factor and must be at least the primal feasibility tolerance of the {phase} \
-                 solver profile ({tolerance}); raise it, or omit it to use each phase's solver \
-                 tolerance"
+            return Err(SddpError::from(ValidationReason::Setup(
+                SetupReason::ViolationToleranceBelowSolverTolerance {
+                    value: *value,
+                    phase,
+                    tolerance,
+                },
             )));
         }
     }
@@ -1307,11 +1317,10 @@ pub(crate) fn resolve_state_layout(
             plant_id.is_some(),
             "max_fanout > 1 must locate the fanning plant"
         );
-        return Err(SddpError::Validation(format!(
-            "anticipated thermal {}: LeadTime fan-out (a coarse decision stage anchoring \
-             several delivery stages) — per-delivery-stage fan-out simulation output is \
-             not yet supported",
-            plant_id.unwrap_or(EntityId(-1))
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::AnticipatedLeadTimeFanOut {
+                thermal: thermal_label(system.thermals(), plant_id.unwrap_or(EntityId(-1))),
+            },
         )));
     }
 
@@ -1402,11 +1411,13 @@ pub(crate) fn resolve_state_and_topology(
     if let WaterDeliveryBasis::Declared(water_stages) = basis
         && let Some(arc) = deepest_uncovered_travel_time_arc(system.hydros(), water_stages)
     {
-        return Err(SddpError::Validation(format!(
-            "hydro {} declares a travel time of {} h but the declared water_bucket_stages span \
+        return Err(SddpError::from(ValidationReason::Internal(format!(
+            "{} declares a travel time of {} h but the declared water_bucket_stages span \
              {} h; water_bucket_stages must cover the deepest travel time",
-            arc.hydro_id, arc.travel_time_hours, arc.declared_hours
-        )));
+            hydro_label(system.hydros(), arc.hydro_id),
+            arc.travel_time_hours,
+            arc.declared_hours
+        ))));
     }
     let topology =
         bucket_topology::build_transit_bucket_topology(system, water, basis, boundary_present);
@@ -1678,11 +1689,14 @@ fn warn_on_sub_stage_lead(thermals: &[&Thermal], resolution: &AnticipatedResolut
     for (thermal, point) in thermals.iter().zip(&resolution.per_plant) {
         for stage in point.self_delivered_stages() {
             tracing::warn!(
-                "anticipated thermal {} ({}): stage {stage} resolves to a K=0 sub-stage \
+                code = "sddp.setup.anticipated_thermal_sub_stage_lead",
+                arg.thermal_id = thermal.id.0,
+                arg.thermal_name = %thermal.name,
+                arg.stage = stage,
+                "anticipated {}: stage {stage} resolves to a K=0 sub-stage \
                  lead (lead_stages == 0 at this stage); no anticipation binds and this \
                  plant's generation dispatches as ordinary, unconstrained thermal output",
-                thermal.id,
-                thermal.name,
+                thermal.label(),
             );
         }
     }
@@ -1736,12 +1750,16 @@ fn warn_on_boundary_absent_post_study_delivery(
     if affected.is_empty() {
         return;
     }
+    let thermals = affected.join(", ");
     tracing::warn!(
+        code = "sddp.setup.post_study_delivery_without_boundary",
+        arg.count = affected.len(),
+        arg.thermals = %thermals,
         "{} anticipated thermal(s) resolve a post-study-targeted delivery with no \
          config.policy.boundary declared: {} — the delivery prices at zero terminal \
          value until a boundary policy is loaded",
         affected.len(),
-        affected.join(", "),
+        thermals,
     );
 }
 
@@ -1920,10 +1938,10 @@ fn resolve_phase_configs(
     };
     let max_iterations = max_iterations_from_rules(&config.stopping_rule_set)?;
     let io_channel_capacity = usize::try_from(config.io_channel_capacity).map_err(|_| {
-        SddpError::Validation(format!(
+        SddpError::from(ValidationReason::Internal(format!(
             "simulation.io_channel_capacity {} does not fit this platform's usize",
             config.io_channel_capacity
-        ))
+        )))
     })?;
     let storage_grid = match config.first_iteration_trial_storage {
         FirstIterationTrialStorage::Forward => None,
@@ -2397,11 +2415,12 @@ fn assert_external_library_widths(
             if lib.n_entities() == block_width {
                 Ok(())
             } else {
-                Err(SddpError::Validation(format!(
-                    "external {} library width mismatch: n_entities() = {} but the \
-                     noise_entity_order block width is {block_width}",
-                    lib.entity_class(),
-                    lib.n_entities(),
+                Err(SddpError::from(ValidationReason::Setup(
+                    SetupReason::ExternalLibraryWidthMismatch {
+                        class: lib.entity_class().to_owned(),
+                        n_entities: lib.n_entities(),
+                        block_width,
+                    },
                 )))
             }
         })
@@ -2432,10 +2451,10 @@ fn max_iterations_from_rules(rules: &StoppingRuleSet) -> Result<u64, SddpError> 
         })
         .max()
         .ok_or_else(|| {
-            SddpError::Validation(
+            SddpError::from(ValidationReason::Internal(
                 "the stopping rule set has no iteration_limit rule; every run needs one for its iteration budget"
                     .to_string(),
-            )
+            ))
         })
 }
 
@@ -2512,10 +2531,11 @@ fn reject_gap_under_effective_risk_aversion(
     }
     for (stage, measure) in risk_measures.iter().enumerate() {
         if is_effective_non_expectation(measure) {
-            return Err(SddpError::Validation(format!(
-                "gap stopping rule is inadmissible under the effective non-expectation \
-                 risk measure at stage {stage} ({measure:?}) with sampled forward selection; \
-                 enumerated forwards admit a gap rule under a uniform risk measure"
+            return Err(SddpError::from(ValidationReason::Setup(
+                SetupReason::GapUnderRiskAversion {
+                    stage,
+                    measure: *measure,
+                },
             )));
         }
     }
@@ -2544,12 +2564,12 @@ fn reject_gap_under_nonuniform_risk(risk_measures: &[RiskMeasure]) -> Result<(),
     let Some(stage) = risk_measures.iter().position(|m| m.effective() != first) else {
         return Ok(());
     };
-    Err(SddpError::Validation(format!(
-        "gap stopping rule under enumerated forwards requires a uniform risk measure \
-         across all stages; stage {stage} ({:?}) differs from stage 0 ({:?}). The \
-         risk-adjusted upper bound applies one static CVaR measure to the enumerated \
-         path costs, undefined when stages differ",
-        risk_measures[stage], risk_measures[0]
+    Err(SddpError::from(ValidationReason::Setup(
+        SetupReason::GapUnderNonuniformRisk {
+            stage,
+            measure: risk_measures[stage],
+            stage0_measure: risk_measures[0],
+        },
     )))
 }
 
@@ -2571,12 +2591,9 @@ fn reject_gap_under_sampled_selection(
         return Ok(());
     }
     if stopping_rules.rules.iter().any(rule_is_gap) {
-        return Err(SddpError::Validation(
-            "gap stopping rule is inadmissible under sampled forward selection; the upper \
-             bound is then a statistical estimate, not the exact bound a gap rule requires — \
-             a gap rule admits only enumerated forward selection"
-                .to_string(),
-        ));
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::GapUnderSampledSelection,
+        )));
     }
     Ok(())
 }
@@ -2602,14 +2619,9 @@ fn reject_dynamic_cut_selection_under_enumerated(
     training_enumerated: bool,
 ) -> Result<(), SddpError> {
     if training_enumerated && matches!(cut_selection, Some(CutSelectionStrategy::Dynamic { .. })) {
-        return Err(SddpError::Validation(
-            "dynamic cut selection is inadmissible under enumerated forward traversal; the \
-             enumerated backward never solves lazily and records no binding activity, so the \
-             seed window of the enumerated forward's lazy solve would never advance past a \
-             cut's generating iteration — pair enumerated forwards with the `level1` method, \
-             or with no selection method"
-                .to_string(),
-        ));
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::DynamicCutSelectionUnderEnumerated,
+        )));
     }
     Ok(())
 }
@@ -2627,13 +2639,9 @@ fn reject_budget_under_dynamic_cut_selection(
     budget: Option<u32>,
 ) -> Result<(), SddpError> {
     if budget.is_some() && matches!(cut_selection, Some(CutSelectionStrategy::Dynamic { .. })) {
-        return Err(SddpError::Validation(
-            "training.cut_selection.max_active_per_stage is inadmissible with the dynamic \
-             cut selection method; a lazy solve takes its candidates from the active rows and \
-             dynamic runs no selection pass, so an evicted row never returns — remove the cap, \
-             or use the `level1` method"
-                .to_string(),
-        ));
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::BudgetUnderDynamicCutSelection,
+        )));
     }
     Ok(())
 }
@@ -2652,13 +2660,9 @@ fn reject_budget_under_enumerated(
     training_enumerated: bool,
 ) -> Result<(), SddpError> {
     if budget.is_some() && training_enumerated {
-        return Err(SddpError::Validation(
-            "training.cut_selection.max_active_per_stage is inadmissible under enumerated \
-             forward traversal; enumerated traversal records no binding activity, so the cap \
-             would evict by generation order alone — remove the cap, or use sampled \
-             forward selection"
-                .to_string(),
-        ));
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::BudgetUnderEnumerated,
+        )));
     }
     Ok(())
 }
@@ -2697,12 +2701,14 @@ fn is_effective_non_expectation(measure: &RiskMeasure) -> bool {
 fn warn_on_enumeration_asymmetry(training_enumerated: bool, simulation_enumerated: bool) {
     match (training_enumerated, simulation_enumerated) {
         (true, false) => tracing::warn!(
+            code = "sddp.setup.training_enumerated_simulation_sampled",
             "training declares enumerated scenario selection but simulation declares \
              sampled: the exact lower bound from exhaustive training enumeration is \
              available, but the weighted census simulation statistics are not, since \
              simulation samples its scenarios"
         ),
         (false, true) => tracing::warn!(
+            code = "sddp.setup.simulation_enumerated_training_sampled",
             "simulation declares enumerated scenario selection but training declares \
              sampled: the weighted census simulation statistics are available, but the \
              exact lower bound is not, since training samples its scenarios"
@@ -2720,9 +2726,7 @@ fn warn_on_enumeration_asymmetry(training_enumerated: bool, simulation_enumerate
 /// via [`reject_within_node_opening_enumeration`], rejects a recombination
 /// join via [`reject_recombining_node_enumeration`] — the two preconditions
 /// exact node-dedup traversal needs, not merely a fence — then narrows the
-/// result to `u32`. `axis` and `count_noun` phrase only the caller's own
-/// overflow message (e.g. `("training", "forward-pass")`,
-/// `("simulation", "scenario")`).
+/// result to `u32`. `axis` phrases only the caller's own overflow message.
 ///
 /// # Errors
 ///
@@ -2732,16 +2736,14 @@ fn warn_on_enumeration_asymmetry(training_enumerated: bool, simulation_enumerate
 /// recombination join), or when the derived count exceeds `u32`.
 fn enumerated_admissible_count(
     node_graph: &NodeGraph,
-    axis: &str,
-    count_noun: &str,
+    axis: EnumeratedAxis,
 ) -> Result<u32, SddpError> {
     let derived = node_graph::enumerated_scenario_count(node_graph)?;
     reject_within_node_opening_enumeration(node_graph)?;
     reject_recombining_node_enumeration(node_graph)?;
     u32::try_from(derived).map_err(|_| {
-        SddpError::Validation(format!(
-            "{axis} enumerated scenario selection derived {derived} paths from the policy \
-             graph, exceeding the u32 {count_noun} count the engine addresses"
+        SddpError::from(ValidationReason::Setup(
+            SetupReason::EnumeratedCountExceedsU32 { axis, derived },
         ))
     })
 }
@@ -2755,7 +2757,7 @@ fn enumerated_admissible_count(
 ///
 /// See [`enumerated_admissible_count`].
 fn resolve_enumerated_training_count(node_graph: &NodeGraph) -> Result<u32, SddpError> {
-    enumerated_admissible_count(node_graph, "training", "forward-pass")
+    enumerated_admissible_count(node_graph, EnumeratedAxis::Training)
 }
 
 /// Resolve the `enumerated`-declared SIMULATION scenario count once the node
@@ -2768,7 +2770,7 @@ fn resolve_enumerated_training_count(node_graph: &NodeGraph) -> Result<u32, Sddp
 ///
 /// See [`enumerated_admissible_count`].
 fn resolve_enumerated_simulation_count(node_graph: &NodeGraph) -> Result<u32, SddpError> {
-    enumerated_admissible_count(node_graph, "simulation", "scenario")
+    enumerated_admissible_count(node_graph, EnumeratedAxis::Simulation)
 }
 
 /// Resolve the `replay`-declared SIMULATION scenario count: the common size of
@@ -2779,57 +2781,48 @@ fn resolve_enumerated_simulation_count(node_graph: &NodeGraph) -> Result<u32, Sd
 /// Returns [`SddpError::Validation`] when no class has a library, when the
 /// libraries differ in size, or when the size exceeds `u32`.
 fn resolve_replay_simulation_count(libraries: PhaseLibraryRefs<'_>) -> Result<u32, SddpError> {
-    let sizes: Vec<(&str, usize)> = [
+    let sizes: Vec<(ReplayLibrary, usize)> = [
         (
-            "inflow historical",
+            ReplayLibrary::InflowHistorical,
             libraries
                 .historical
                 .map(HistoricalScenarioLibrary::n_windows),
         ),
         (
-            "inflow external",
+            ReplayLibrary::InflowExternal,
             libraries
                 .external_inflow
                 .map(ExternalScenarioLibrary::n_scenarios),
         ),
         (
-            "load external",
+            ReplayLibrary::LoadExternal,
             libraries
                 .external_load
                 .map(ExternalScenarioLibrary::n_scenarios),
         ),
         (
-            "ncs external",
+            ReplayLibrary::NcsExternal,
             libraries
                 .external_ncs
                 .map(ExternalScenarioLibrary::n_scenarios),
         ),
     ]
     .into_iter()
-    .filter_map(|(class, size)| size.map(|size| (class, size)))
+    .filter_map(|(library, size)| size.map(|size| (library, size)))
     .collect();
     let Some(&(_, count)) = sizes.first() else {
-        return Err(SddpError::Validation(
-            "simulation.selection.method = \"replay\" needs a simulation class with a `historical` \
-             or `external` scenario scheme, and none has one"
-                .to_string(),
-        ));
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::ReplayWithoutLibrary,
+        )));
     };
     if sizes.iter().any(|&(_, size)| size != count) {
-        let found: Vec<String> = sizes
-            .iter()
-            .map(|(class, size)| format!("{class} = {size}"))
-            .collect();
-        return Err(SddpError::Validation(format!(
-            "simulation.selection.method = \"replay\" needs every class with a library to hold \
-             the same number of scenarios, found {}",
-            found.join(", ")
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::ReplayLibrarySizesDiffer { sizes },
         )));
     }
     u32::try_from(count).map_err(|_| {
-        SddpError::Validation(format!(
-            "simulation.selection.method = \"replay\" resolved {count} scenarios, exceeding the \
-             u32 scenario count the engine addresses"
+        SddpError::from(ValidationReason::Setup(
+            SetupReason::ReplayCountExceedsU32 { count },
         ))
     })
 }
@@ -2865,10 +2858,11 @@ fn reject_scenario_id_under_sampled_selection(
         return Ok(());
     }
     if let Some((pos, node)) = find_external_bound_node(node_graph) {
-        return Err(SddpError::Validation(format!(
-            "node {} (stage {}) declares a scenario_id but training uses sampled forward \
-             selection; scenario_id requires enumerated selection",
-            node_graph.node_ids[pos], node.stage
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::ScenarioIdUnderSampledSelection {
+                node: node_graph.node_ids[pos],
+                stage: node.stage,
+            },
         )));
     }
     Ok(())
@@ -2898,47 +2892,40 @@ fn reject_unsupported_combinations_under_lognormal(
         return Ok(());
     }
     let given_scheme = |scheme| match scheme {
-        SamplingScheme::External => Some("external"),
-        SamplingScheme::Historical => Some("historical"),
+        SamplingScheme::External => Some(LibraryScheme::External),
+        SamplingScheme::Historical => Some(LibraryScheme::Historical),
         SamplingScheme::InSample | SamplingScheme::OutOfSample => None,
     };
     let mut conflicts = Vec::new();
     if let Some((node, stage)) = scenario_id_node {
-        conflicts.push(format!(
-            "policy_graph.nodes[].scenario_id (node {node}, stage {stage})"
-        ));
+        conflicts.push(LognormalConflict::ScenarioId { node, stage });
     }
     if let Some(scheme) = given_scheme(training_scheme) {
-        conflicts.push(format!(
-            "training.scenario_source.inflow.scheme = \"{scheme}\""
-        ));
+        conflicts.push(LognormalConflict::TrainingInflowScheme { scheme });
     }
     if let Some(scheme) = simulation_scheme
         .filter(|scheme| *scheme != training_scheme)
         .and_then(given_scheme)
     {
-        conflicts.push(format!(
-            "simulation.scenario_source.inflow.scheme = \"{scheme}\""
-        ));
+        conflicts.push(LognormalConflict::SimulationInflowScheme { scheme });
     }
     if let Some(stage) = historical_residuals_stage {
-        conflicts.push(format!(
-            "stages[].sampling_method = \"historical_residuals\" (stage {stage})"
-        ));
+        conflicts.push(LognormalConflict::HistoricalResiduals { stage });
     }
     if training_enumerated {
-        conflicts.push("training.selection.method = \"enumerated\"".to_string());
+        conflicts.push(LognormalConflict::TrainingEnumerated);
     }
     if simulation_enumerated {
-        conflicts.push("simulation.selection.method = \"enumerated\"".to_string());
+        conflicts.push(LognormalConflict::SimulationEnumerated);
     }
     if conflicts.is_empty() {
         return Ok(());
     }
-    Err(SddpError::Validation(format!(
-        "modeling.inflow_residual.distribution = \"{}\" does not support {}",
-        distribution.as_str(),
-        conflicts.join("; ")
+    Err(SddpError::from(ValidationReason::Setup(
+        SetupReason::LognormalUnsupportedCombinations {
+            distribution,
+            conflicts,
+        },
     )))
 }
 
@@ -2968,14 +2955,19 @@ fn reject_insample_class_under_external_nodes(
     let Some((pos, node)) = find_external_bound_node(node_graph) else {
         return Ok(());
     };
-    for (class, (scheme, count)) in [("inflow", inflow), ("load", load), ("ncs", ncs)] {
+    for (class, (scheme, count)) in [
+        (EntityClass::Inflow, inflow),
+        (EntityClass::Load, load),
+        (EntityClass::Ncs, ncs),
+    ] {
         if count > 0 && scheme == Some(SamplingScheme::InSample) {
-            return Err(SddpError::Validation(format!(
-                "node {} (stage {}) pins an external scenario column, but the {class} class draws \
-                 {count} entities under in-sample selection; an external-column node graph admits \
-                 only all-external non-empty classes (a zero-entity class is exempt) — set the \
-                 {class} class to external selection",
-                node_graph.node_ids[pos], node.stage
+            return Err(SddpError::from(ValidationReason::Setup(
+                SetupReason::InSampleClassUnderExternalNodes {
+                    node: node_graph.node_ids[pos],
+                    stage: node.stage,
+                    class,
+                    count,
+                },
             )));
         }
     }
@@ -3001,12 +2993,12 @@ fn reject_within_node_opening_enumeration(node_graph: &NodeGraph) -> Result<(), 
         .iter_indexed()
         .find(|(_, n)| n.openings.len > 1)
     {
-        return Err(SddpError::Validation(format!(
-            "enumerated scenario selection requires a singleton within-node opening set at \
-             every node, but node id {} (stage {}) carries {} openings; within-node weighted \
-             opening enumeration is not yet wired — declare the branching structurally (one \
-             realization per node) or use sampled selection",
-            node_graph.node_ids[pos], node.stage, node.openings.len
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::WithinNodeOpeningsUnderEnumeration {
+                node: node_graph.node_ids[pos],
+                stage: node.stage,
+                openings: node.openings.len,
+            },
         )));
     }
     Ok(())
@@ -3035,13 +3027,12 @@ fn reject_recombining_node_enumeration(node_graph: &NodeGraph) -> Result<(), Sdd
         in_degree[succ.child] += 1;
     }
     if let Some(pos) = in_degree.iter().position(|&d| d >= 2).map(NodePos) {
-        return Err(SddpError::Validation(format!(
-            "enumerated scenario selection requires a single-predecessor (tree) policy graph, \
-             but node id {} (stage {}) is reached from {} predecessor nodes (a recombination \
-             join); per-prefix state reconstruction for a multi-parent node is not yet wired — \
-             use sampled selection, which handles recombination, or declare a non-recombining \
-             graph (sibling requirement: a singleton within-node opening set at every node)",
-            node_graph.node_ids[pos], node_graph.nodes[pos].stage, in_degree[pos]
+        return Err(SddpError::from(ValidationReason::Setup(
+            SetupReason::RecombiningGraphUnderEnumeration {
+                node: node_graph.node_ids[pos],
+                stage: node_graph.nodes[pos].stage,
+                predecessors: in_degree[pos],
+            },
         )));
     }
     Ok(())
@@ -3838,7 +3829,7 @@ mod scalar_parameter_construction_tests {
         })];
         let err = build(&system, &config, table).expect_err("must reject the season gap");
         assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("season")),
+            matches!(err, SddpError::Validation(ref msg) if msg.to_string().contains("season")),
             "expected a MissingSeason message, got: {err:?}"
         );
     }
@@ -3854,7 +3845,7 @@ mod scalar_parameter_construction_tests {
         })];
         let err = build(&system, &config, table).expect_err("must reject the coverage gap");
         assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("not covered")),
+            matches!(err, SddpError::Validation(ref msg) if msg.to_string().contains("not covered")),
             "expected a PerStageBlockCoverage message, got: {err:?}"
         );
     }
@@ -3883,7 +3874,7 @@ mod scalar_parameter_construction_tests {
         })];
         let err = build(&system, &config, table).expect_err("must reject the missing rho_esp");
         assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("specific productivity")),
+            matches!(err, SddpError::Validation(ref msg) if msg.to_string().contains("specific productivity")),
             "expected a MissingSpecificProductivity message, got: {err:?}"
         );
     }
@@ -3895,7 +3886,7 @@ mod scalar_parameter_construction_tests {
         let err = build(&system, &config, Vec::new())
             .expect_err("must reject the unresolved parameter reference before the LP builds");
         assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains("999")),
+            matches!(err, SddpError::Validation(ref msg) if msg.to_string().contains("probe_constraint") && msg.to_string().contains("999")),
             "expected the fail-loud check naming the constraint and id=999, got: {err:?}"
         );
     }
@@ -3914,7 +3905,7 @@ mod scalar_parameter_construction_tests {
         )
         .expect_err("the validate-time guard must reject the unresolved reference");
         assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains("999")),
+            matches!(err, SddpError::Validation(ref msg) if msg.to_string().contains("probe_constraint") && msg.to_string().contains("999")),
             "expected the same fail-loud message the construction path emits, got: {err:?}"
         );
     }
@@ -3965,9 +3956,10 @@ mod scalar_parameter_construction_tests {
             block_id: None,
         })
         .expect_err("the load of a bus without load must reject before any template builds");
-        assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains("reads the load of bus 99, which has no load")),
-            "expected the rejection naming the constraint and the bus, got: {err:?}"
+        assert_eq!(
+            err.to_string(),
+            "configuration validation error: generic constraint 500 'probe_constraint' reads the \
+             load of Bus (id=99), which has no load"
         );
     }
 
@@ -3987,7 +3979,7 @@ mod scalar_parameter_construction_tests {
         )
         .expect_err("a NaN bound at a stage the constraint is inactive at must still reject");
         assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains("the lower bound") && msg.contains("non-finite")),
+            matches!(err, SddpError::Validation(ref msg) if msg.to_string().contains("probe_constraint") && msg.to_string().contains("the lower bound") && msg.to_string().contains("non-finite")),
             "expected the non-finite bound message naming the constraint, got: {err:?}"
         );
     }
@@ -4036,13 +4028,15 @@ mod scalar_parameter_construction_tests {
         )
         .expect_err("the expression parameter holding the quotient by zero must reject");
 
-        let (SddpError::Validation(inline_msg), SddpError::Validation(expression_msg)) =
+        let (SddpError::Validation(inline_reason), SddpError::Validation(expression_reason)) =
             (&inline_err, &expression_err)
         else {
             panic!(
                 "non-finite twin: both forms must fail with SddpError::Validation, got: {inline_err:?} and {expression_err:?}"
             );
         };
+        let (inline_msg, expression_msg) =
+            (inline_reason.to_string(), expression_reason.to_string());
         assert!(
             inline_msg.contains("probe_constraint") && inline_msg.contains("the lower bound"),
             "non-finite twin: the inline message must name the constraint and the bound, got: {inline_msg}"
@@ -4121,6 +4115,7 @@ mod admission_gate_dcs_tests {
 
         match admission_gate(&measures, &rules, true, Some(&dcs), None) {
             Err(SddpError::Validation(msg)) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("dynamic cut selection"),
                     "names dynamic cut selection: {msg}"
@@ -4159,6 +4154,7 @@ mod admission_gate_dcs_tests {
 
         match admission_gate(&measures, &rules, false, Some(&dcs), Some(5)) {
             Err(SddpError::Validation(msg)) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("max_active_per_stage"),
                     "names the budget key: {msg}"
@@ -4192,6 +4188,7 @@ mod admission_gate_dcs_tests {
 
         match admission_gate(&measures, &rules, true, None, Some(5)) {
             Err(SddpError::Validation(msg)) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("max_active_per_stage"),
                     "names the budget key: {msg}"
@@ -4229,7 +4226,7 @@ mod admission_gate_dcs_tests {
                 forward,
                 simulation,
             ) {
-                Err(SddpError::Validation(msg)) => msg,
+                Err(SddpError::Validation(msg)) => msg.to_string(),
                 other => panic!("expected a Validation reject for {value}, got {other:?}"),
             }
         };

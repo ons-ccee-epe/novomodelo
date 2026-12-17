@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::str::CharIndices;
 
 use super::Diagnostic;
+use crate::schema_reason::expression::ExpressionReason;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Token {
@@ -64,21 +65,20 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, Diagnostic> {
                 let keyword = if c == '&' { "and" } else { "or" };
                 return Err(Diagnostic {
                     span: start..start + c.len_utf8(),
-                    message: format!(
-                        "unexpected character '{c}' at position {}; conditions join comparisons \
-                         with '{keyword}'",
-                        char_position(src, start)
-                    ),
+                    reason: ExpressionReason::UnexpectedJoinCharacter {
+                        ch: c,
+                        position: char_position(src, start),
+                        keyword,
+                    },
                 });
             }
             '@' => {
                 let Some((_, first)) = chars.next_if(|&(_, next)| is_ident_start(next)) else {
                     return Err(Diagnostic {
                         span: start..start + c.len_utf8(),
-                        message: format!(
-                            "@ must be followed by an identifier at position {}",
-                            char_position(src, start)
-                        ),
+                        reason: ExpressionReason::AtWithoutIdentifier {
+                            position: char_position(src, start),
+                        },
                     });
                 };
                 TokenKind::ParamRef(take_while(&mut chars, first, |_, next| {
@@ -95,16 +95,16 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, Diagnostic> {
                 let Ok(value) = text.parse::<f64>() else {
                     return Err(Diagnostic {
                         span,
-                        message: format!(
-                            "invalid number literal \"{text}\" at position {}",
-                            char_position(src, start)
-                        ),
+                        reason: ExpressionReason::InvalidNumberLiteral {
+                            text,
+                            position: char_position(src, start),
+                        },
                     });
                 };
                 if !value.is_finite() {
                     return Err(Diagnostic {
                         span,
-                        message: format!("numeric literal {text} is not finite"),
+                        reason: ExpressionReason::NonFiniteLiteral { text },
                     });
                 }
                 TokenKind::Number(value)
@@ -120,10 +120,10 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, Diagnostic> {
             other => {
                 return Err(Diagnostic {
                     span: start..start + other.len_utf8(),
-                    message: format!(
-                        "unexpected character '{other}' at position {}",
-                        char_position(src, start)
-                    ),
+                    reason: ExpressionReason::UnexpectedCharacter {
+                        ch: other,
+                        position: char_position(src, start),
+                    },
                 });
             }
         };
@@ -364,7 +364,7 @@ mod tests {
         ] {
             let err = tokenize(src).unwrap_err();
             assert_eq!(
-                (err.span, err.message.as_str()),
+                (err.span, err.reason.to_string().as_str()),
                 (at..at + 1, message),
                 "{src:?}"
             );
@@ -399,7 +399,10 @@ mod tests {
     fn tokenize_rejects_non_finite_literal() {
         let err = tokenize("1e999").unwrap_err();
         assert_eq!(err.span, 0..5);
-        assert_eq!(err.message, "numeric literal 1e999 is not finite");
+        assert_eq!(
+            err.reason.to_string(),
+            "numeric literal 1e999 is not finite"
+        );
     }
 
     #[test]
@@ -418,7 +421,7 @@ mod tests {
             ),
         ] {
             let err = tokenize(src).unwrap_err();
-            assert_eq!(err.message, message, "message for {src:?}");
+            assert_eq!(err.reason.to_string(), message, "message for {src:?}");
             assert_eq!(
                 src.get(err.span.clone()),
                 Some(fragment),

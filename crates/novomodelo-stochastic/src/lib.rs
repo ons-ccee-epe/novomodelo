@@ -37,13 +37,19 @@ pub mod seeds;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod tree;
+pub(crate) mod warning_codes;
 
 pub use context::{
     ClassSchemes, NoiseEntityOrder, OpeningTreeInputs, StochasticContext, build_inflow_par,
     build_stochastic_context, noise_entity_order,
 };
 pub use correlation::{DecomposedCorrelation, EntityClass, GroupFactor, SpectralFactor};
-pub use error::StochasticError;
+pub use error::{
+    CorrelationResolveReason, EstimationReason, ExternalLibraryReason, HistoricalLibraryReason,
+    InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
+    OpeningTreeDataReason, OpeningTreeMethodReason, ParValidationReason, SeasonAggregationReason,
+    StochasticError, UnsupportedNoiseMethodReason,
+};
 pub use fnv1a::{FNV1A_OFFSET, fnv1a_fold};
 pub use noise::quantile::norm_quantile;
 pub use noise::rng::rng_from_seed;
@@ -70,6 +76,7 @@ pub use seeds::{DerivedInflowSeeds, DerivedSeed, derive_inflow_seeds};
 pub use tree::{
     ClassDimensions, NoisePointSpec, OpeningTree, OpeningTreeView, generate_opening_tree,
 };
+pub use warning_codes::WARNING_CODES;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,7 @@
+error: unrecognized subcommand 'valdate'
+
+  tip: a similar subcommand exists: 'validate'
+
+Usage: novomodelo [OPTIONS] <COMMAND>
+
+For more information, try '--help'.

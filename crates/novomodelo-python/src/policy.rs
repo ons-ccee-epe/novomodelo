@@ -511,7 +511,7 @@ fn build_stage_cuts_data(
             let reserved =
                 reserve_boundary_inflow_lag_slots(&manifest, &coefficients, &cut_lag, depth)
                     .map_err(|e| match e {
-                        SddpError::Validation(msg) => PyValueError::new_err(msg),
+                        SddpError::Validation(reason) => PyValueError::new_err(reason.to_string()),
                         other => PyValueError::new_err(other.to_string()),
                     })?;
             Ok(StageCutsData {
