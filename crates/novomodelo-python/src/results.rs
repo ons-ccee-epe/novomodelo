@@ -1054,7 +1054,7 @@ fn load_entity_type(py: Python<'_>, entity_dir: &Path) -> PyResult<Py<PyList>> {
 /// - `entity_type` — optional entity type name (`"costs"`, `"buses"`, `"hydros"`,
 ///   `"thermals"`, `"exchanges"`, `"pumping_stations"`, `"contracts"`,
 ///   `"non_controllables"`, `"inflow_lags"`, `"violations/generic"`,
-///   `"generic_activation"`, or `"duals"`). When
+///   `"generic_activation"`, or `"other_duals"`). When
 ///   provided, only that entity type is loaded and a flat list of dicts is
 ///   returned. When `None`, all available entity types are loaded and a dict of
 ///   lists is returned.
@@ -1282,7 +1282,7 @@ fn ipc_bytes_to_py_table<'py>(
 /// - `entity_type` — optional entity type name (`"costs"`, `"buses"`, `"hydros"`,
 ///   `"thermals"`, `"exchanges"`, `"pumping_stations"`, `"contracts"`,
 ///   `"non_controllables"`, `"inflow_lags"`, `"violations/generic"`,
-///   `"generic_activation"`, or `"duals"`). When
+///   `"generic_activation"`, or `"other_duals"`). When
 ///   provided, only that entity type is loaded and a single `pyarrow.Table` is
 ///   returned. When `None`, all available entity types are loaded and a
 ///   `dict[str, pyarrow.Table]` is returned.

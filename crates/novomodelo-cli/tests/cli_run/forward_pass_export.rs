@@ -86,20 +86,20 @@ fn cli_run_writes_the_forward_pass_duals_only_where_exports_duals_asks() {
     );
     let out = out.path();
     for relative in [
-        "training/forward_passes/duals/iteration=0002/forward_pass=0000/data.parquet",
-        "simulation/duals",
+        "training/forward_passes/other_duals/iteration=0002/forward_pass=0000/data.parquet",
+        "simulation/other_duals",
     ] {
         assert!(exists(out, relative), "missing {relative}");
     }
     assert!(
-        !exists(out, "training/forward_passes/duals/iteration=0001"),
+        !exists(out, "training/forward_passes/other_duals/iteration=0001"),
         "iteration 1 was not selected but duals holds it"
     );
 
     let out = run_one_d_toy(Some(selected));
     assert!(
-        !exists(out.path(), "training/forward_passes/duals"),
-        "default exports no family of the duals table"
+        !exists(out.path(), "training/forward_passes/other_duals"),
+        "default exports no family of the other_duals table"
     );
 }
 

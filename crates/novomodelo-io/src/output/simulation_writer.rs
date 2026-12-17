@@ -21,7 +21,7 @@
 //!   violations/generic/scenario_id=0000/data.parquet
 //!   generic_activation/scenario_id=0000/data.parquet
 //!   anticipated_lanes/scenario_id=0000/data.parquet
-//!   duals/scenario_id=0000/data.parquet
+//!   other_duals/scenario_id=0000/data.parquet
 //! ```
 //!
 //! The `in_transit/` and `transit_seed/` partitions are present only when the
@@ -30,7 +30,7 @@
 //! the system declares post-study stages; without them, no such directory or
 //! file is written. The `generic_activation/` partition appears only for a
 //! scenario that carries activation records, and its directory is created by
-//! the first partition written; so does the `duals/` partition, for a scenario
+//! the first partition written; so does the `other_duals/` partition, for a scenario
 //! that carries dual records.
 //! [`SIMULATION_FAMILIES`] is the single table of every family and the
 //! condition that declares it.
@@ -1437,7 +1437,7 @@ const SIMULATION_FAMILIES: &[SimulationFamily] = &[
         build: scenario_batch_anticipated_lanes,
     },
     SimulationFamily {
-        subpath: "duals",
+        subpath: "other_duals",
         declared: family_declared_by_its_rows,
         build: scenario_batch_duals,
     },
@@ -2826,7 +2826,7 @@ fn build_duals_batch<'a>(
             Arc::new(unit.finish()),
         ],
     )
-    .map_err(|e| OutputError::serialization("duals", e.to_string()))
+    .map_err(|e| OutputError::serialization("other_duals", e.to_string()))
 }
 
 #[allow(clippy::cast_possible_wrap)]
@@ -4806,7 +4806,7 @@ mod tests {
 
         let duals = read_first_batch(
             &tmp.path()
-                .join("simulation/duals/scenario_id=0002/data.parquet"),
+                .join("simulation/other_duals/scenario_id=0002/data.parquet"),
         );
         assert_eq!(duals.schema().fields(), duals_schema().fields());
         assert_eq!(duals.num_rows(), 2);
@@ -4871,8 +4871,8 @@ mod tests {
             .expect("write_scenario must succeed");
 
         assert!(
-            !tmp.path().join("simulation/duals").exists(),
-            "simulation/duals must not exist without dual records"
+            !tmp.path().join("simulation/other_duals").exists(),
+            "simulation/other_duals must not exist without dual records"
         );
     }
 
@@ -4934,7 +4934,7 @@ mod tests {
             "transit_seed",
             "generic_activation",
             "anticipated_lanes",
-            "duals",
+            "other_duals",
         ] {
             assert!(
                 subpaths.contains(&expected),

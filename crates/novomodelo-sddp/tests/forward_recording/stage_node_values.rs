@@ -161,7 +161,7 @@ fn forward_and_simulation_values_agree_on_costs() {
     }
 }
 
-/// Every number at a dual of `stage`: the `duals` rows and the `*_dual` columns of
+/// Every number at a dual of `stage`: the `other_duals` rows and the `*_dual` columns of
 /// the entity tables, keyed by where it sits.
 fn dual_values(stage: &Value) -> Vec<(String, Option<f64>)> {
     let mut out = Vec::new();

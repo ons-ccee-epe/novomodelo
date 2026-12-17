@@ -22,9 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `*_dual` columns at the end of `hydros`, `thermals`, `exchanges` and
   `hydro_bus_generation`, null unless their family is exported; the columns
   that already existed keep their order and type.
-- `simulation/duals/` holds the duals no table has a column for, one row per
-  LP row: generic constraints, FPHA planes, cuts, travel time and anticipated
-  dispatch.
+- `simulation/other_duals/` holds the duals no table has a column for, one row
+  per LP row: generic constraints, FPHA planes, cuts, travel time and
+  anticipated dispatch.
 - `direct_capacity_mw`, `reverse_capacity_mw` and `loading_percent` in
   `exchanges`: the line's capacity in each direction for the block and its
   loading in percent of that capacity.
@@ -32,8 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A study with travel time, anticipated dispatch or line flow bounds writes
-  more by default: `simulation/duals/` and the flow-bound dual columns of
-  `exchanges`.
+  more by default: `simulation/other_duals/` and the flow-bound dual columns
+  of `exchanges`.
 
 ## [0.23.2] - 2026-12-08
 

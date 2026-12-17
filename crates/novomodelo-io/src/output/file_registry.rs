@@ -174,13 +174,13 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         schema: "generic_activation",
     },
     FileRegistryEntry {
-        path: "simulation/duals",
+        path: "simulation/other_duals",
         layout: FileLayout::Hive {
             partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
-        schema: "duals",
+        schema: "other_duals",
     },
     FileRegistryEntry {
         path: "simulation/paths.parquet",
@@ -472,13 +472,13 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         schema: "forward_pass_generic_activation",
     },
     FileRegistryEntry {
-        path: "training/forward_passes/duals",
+        path: "training/forward_passes/other_duals",
         layout: FileLayout::Hive {
             partition_by: &["iteration", "forward_pass"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Training,
-        schema: "forward_pass_duals",
+        schema: "forward_pass_other_duals",
     },
     FileRegistryEntry {
         path: "training/forward_passes/anticipated_lanes",

@@ -512,7 +512,7 @@ pub struct SimulationGenericActivationResult {
 
 /// One exported LP dual that no entity table carries a column for.
 ///
-/// Corresponds to one row in the `duals` output schema.
+/// Corresponds to one row in the `other_duals` output schema.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SimulationDualResult {
     /// Stage index (0-based).

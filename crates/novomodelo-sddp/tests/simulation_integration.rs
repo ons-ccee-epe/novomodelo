@@ -3352,7 +3352,7 @@ mod duals_export {
         assert!(written > 0, "d44 has transit-bucket rows");
     }
 
-    /// The families written to the `duals` table under a method, by name.
+    /// The families written to the `other_duals` table under a method, by name.
     fn duals_families(duals: DualsExportConfig) -> std::collections::BTreeSet<&'static str> {
         simulate_d13(duals)
             .iter()
@@ -3461,7 +3461,7 @@ mod duals_export {
         }
     }
 
-    /// T6: the `duals` rows of every scenario are the same, bit for bit, whether
+    /// T6: the `other_duals` rows of every scenario are the same, bit for bit, whether
     /// the study runs on one thread or on four.
     #[test]
     fn the_duals_rows_are_the_same_on_one_and_four_threads() {
