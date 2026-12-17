@@ -579,12 +579,14 @@ impl PeriodicCheckpoint {
 /// through the caller-supplied `on_warning` callback and does not prevent
 /// the remaining files (or training) from proceeding.
 ///
-/// The three inflow files hold [`StochasticContext::inflow_models`], not the declared
-/// ones, so an `in_sample` study that reads them draws from the model training used.
+/// The three inflow files hold [`StochasticContext::inflow_models`] and
+/// `load_seasonal_stats.parquet` holds [`StochasticContext::load_models`], not the
+/// declared ones, so an `in_sample` study that reads them draws from the model
+/// training used.
 ///
 /// Every file is written unconditionally except `load_seasonal_stats.parquet`
-/// (only when a load model has `std_mw > 0`) and `fitting_report.json` (only
-/// when `estimation_report` is `Some`).
+/// (only when one of those load models has `std_mw > 0`) and `fitting_report.json`
+/// (only when `estimation_report` is `Some`).
 pub fn export_stochastic_artifacts(
     output_dir: &Path,
     stochastic: &StochasticContext,
@@ -610,9 +612,9 @@ pub fn export_stochastic_artifacts(
         on_warning(&format!("correlation: {e}"));
     }
 
-    let has_stochastic_load = system.load_models().iter().any(|m| m.std_mw > 0.0);
+    let has_stochastic_load = stochastic.load_models().iter().any(|m| m.std_mw > 0.0);
     if has_stochastic_load {
-        let load_rows: Vec<LoadSeasonalStatsRow> = system
+        let load_rows: Vec<LoadSeasonalStatsRow> = stochastic
             .load_models()
             .iter()
             .map(|m| LoadSeasonalStatsRow {
@@ -675,7 +677,9 @@ mod tests {
 
     use arrow::util::pretty::pretty_format_batches;
     use chrono::NaiveDate;
-    use novomodelo_core::scenario::{AnnualComponent, ExternalScenarioRow, SamplingScheme};
+    use novomodelo_core::scenario::{
+        AnnualComponent, ExternalLoadRow, ExternalScenarioRow, LoadModel, SamplingScheme,
+    };
     use novomodelo_core::temporal::Block;
     use novomodelo_core::{
         EntityId, HorizonGraph, SeasonDefinition, SeasonMap, Stage, SystemBuilder,
@@ -1309,7 +1313,7 @@ mod tests {
             .expect("test system must be valid")
     }
 
-    fn stochastic_context(system: &System, inflow_scheme: SamplingScheme) -> StochasticContext {
+    fn context_with(system: &System, schemes: ClassSchemes) -> StochasticContext {
         build_stochastic_context(
             system,
             42,
@@ -1317,48 +1321,62 @@ mod tests {
             &[],
             &[],
             OpeningTreeInputs::default(),
+            schemes,
+        )
+        .expect("test context must build")
+    }
+
+    fn stochastic_context(system: &System, inflow_scheme: SamplingScheme) -> StochasticContext {
+        context_with(
+            system,
             ClassSchemes {
                 inflow: Some(inflow_scheme),
                 load: None,
                 ncs: None,
             },
         )
-        .expect("test context must build")
+    }
+
+    fn export_to(system: &System, stochastic: &StochasticContext) -> tempfile::TempDir {
+        let output = tempfile::tempdir().expect("tempdir");
+        let mut warnings = Vec::new();
+        export_stochastic_artifacts(output.path(), stochastic, system, None, &mut |message| {
+            warnings.push(message.to_string());
+        });
+        assert!(warnings.is_empty(), "the export warned: {warnings:?}");
+        output
+    }
+
+    /// The rows of an exported `stochastic/` file, in file order.
+    fn exported_rows(output: &tempfile::TempDir, file: &str) -> Vec<String> {
+        let reader = std::fs::File::open(output.path().join("stochastic").join(file))
+            .unwrap_or_else(|error| panic!("{file} is exported: {error}"));
+        let batches: Vec<_> = ParquetRecordBatchReaderBuilder::try_new(reader)
+            .expect("parquet metadata")
+            .build()
+            .expect("parquet reader")
+            .collect::<Result<_, _>>()
+            .expect("parquet rows");
+        pretty_format_batches(&batches)
+            .expect("printable rows")
+            .to_string()
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .skip(1)
+            .map(|line| line.split_whitespace().collect::<String>())
+            .collect()
     }
 
     /// The rows of the three exported inflow files, in file order.
     fn exported_inflow_rows(system: &System, inflow_scheme: SamplingScheme) -> [Vec<String>; 3] {
-        let stochastic = stochastic_context(system, inflow_scheme);
-        let output = tempfile::tempdir().expect("tempdir");
-        let mut warnings = Vec::new();
-        export_stochastic_artifacts(output.path(), &stochastic, system, None, &mut |message| {
-            warnings.push(message.to_string());
-        });
-        assert!(warnings.is_empty(), "the export warned: {warnings:?}");
+        let output = export_to(system, &stochastic_context(system, inflow_scheme));
 
         [
             "inflow_seasonal_stats.parquet",
             "inflow_ar_coefficients.parquet",
             "inflow_annual_component.parquet",
         ]
-        .map(|file| {
-            let file = std::fs::File::open(output.path().join("stochastic").join(file))
-                .expect("every inflow file is exported");
-            let batches: Vec<_> = ParquetRecordBatchReaderBuilder::try_new(file)
-                .expect("parquet metadata")
-                .build()
-                .expect("parquet reader")
-                .collect::<Result<_, _>>()
-                .expect("parquet rows");
-            pretty_format_batches(&batches)
-                .expect("printable rows")
-                .to_string()
-                .lines()
-                .filter(|line| line.starts_with('|'))
-                .skip(1)
-                .map(|line| line.split_whitespace().collect::<String>())
-                .collect()
-        })
+        .map(|file| exported_rows(&output, file))
     }
 
     #[test]
@@ -1428,6 +1446,140 @@ mod tests {
             "correlation.json",
         ] {
             assert!(exported.join(file).is_file(), "{file}");
+        }
+    }
+
+    const LOAD_FILE: &str = "load_seasonal_stats.parquet";
+
+    fn load_model(bus_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64) -> LoadModel {
+        LoadModel {
+            bus_id: EntityId(bus_id),
+            stage_id,
+            mean_mw,
+            std_mw,
+        }
+    }
+
+    /// External load samples as `(stage_id, bus_id, value per scenario)`, out of
+    /// canonical order, over buses 1 to 3 and stages 0 and 1.
+    const SCATTERED_LOAD_SAMPLES: [(i32, i32, [f64; 2]); 6] = [
+        (1, 3, [7.0, 7.0]),
+        (0, 2, [500.0, 700.0]),
+        (0, 1, [10.0, 30.0]),
+        (1, 1, [40.0, 60.0]),
+        (0, 3, [1.0, 5.0]),
+        (1, 2, [500.0, 700.0]),
+    ];
+
+    fn external_load_system(declared: Vec<LoadModel>, samples: &[(i32, i32, [f64; 2])]) -> System {
+        let external_rows = samples
+            .iter()
+            .flat_map(|&(stage_id, bus_id, values)| {
+                (0..)
+                    .zip(values)
+                    .map(move |(scenario_id, value_mw)| ExternalLoadRow {
+                        stage_id,
+                        scenario_id,
+                        bus_id: EntityId(bus_id),
+                        value_mw,
+                    })
+            })
+            .collect();
+        SystemBuilder::new()
+            .buses((0..=3).map(deficit_bus).collect())
+            .hydros(vec![sized_hydro(1)])
+            .stages(vec![saa_stage(0, 0, 2), saa_stage(1, 1, 2)])
+            .inflow_models(vec![inflow_model(1, 0, vec![]), inflow_model(1, 1, vec![])])
+            .load_models(declared)
+            .external_load_scenarios(external_rows)
+            .build()
+            .expect("test system must be valid")
+    }
+
+    fn exported_with_load_scheme(
+        system: &System,
+        load_scheme: SamplingScheme,
+    ) -> tempfile::TempDir {
+        let schemes = ClassSchemes {
+            inflow: None,
+            load: Some(load_scheme),
+            ncs: None,
+        };
+        export_to(system, &context_with(system, schemes))
+    }
+
+    #[test]
+    fn external_export_writes_the_effective_load_model_sorted_by_bus_and_stage() {
+        let declared = [
+            vec![],
+            vec![load_model(1, 0, 999.0, 0.0), load_model(1, 1, 999.0, 0.0)],
+            vec![load_model(1, 0, 999.0, 5.0), load_model(1, 1, 999.0, 5.0)],
+        ];
+
+        for declared in declared {
+            let system = external_load_system(declared.clone(), &SCATTERED_LOAD_SAMPLES);
+
+            let output = exported_with_load_scheme(&system, SamplingScheme::External);
+
+            assert_eq!(
+                exported_rows(&output, LOAD_FILE),
+                [
+                    "|1|0|20.0|10.0|",
+                    "|1|1|50.0|10.0|",
+                    "|2|0|600.0|100.0|",
+                    "|2|1|600.0|100.0|",
+                    "|3|0|3.0|2.0|",
+                    "|3|1|7.0|0.0|",
+                ],
+                "{declared:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_sample_export_writes_the_declared_load_model() {
+        let declared = vec![
+            load_model(1, 0, 999.0, 5.0),
+            load_model(1, 1, 999.0, 0.0),
+            load_model(2, 0, 111.0, 0.0),
+        ];
+        let system = external_load_system(declared, &SCATTERED_LOAD_SAMPLES);
+
+        let output = exported_with_load_scheme(&system, SamplingScheme::InSample);
+
+        assert_eq!(
+            exported_rows(&output, LOAD_FILE),
+            ["|1|0|999.0|5.0|", "|1|1|999.0|0.0|", "|2|0|111.0|0.0|"]
+        );
+    }
+
+    #[test]
+    fn the_load_file_is_written_only_when_the_effective_load_model_is_stochastic() {
+        let deterministic = vec![load_model(1, 0, 999.0, 0.0), load_model(1, 1, 999.0, 0.0)];
+        let stochastic = vec![load_model(1, 0, 999.0, 5.0), load_model(1, 1, 999.0, 5.0)];
+        let constant_samples = [(0, 1, [50.0, 50.0]), (1, 1, [60.0, 60.0])];
+        let cases = [
+            (
+                deterministic,
+                SCATTERED_LOAD_SAMPLES.to_vec(),
+                SamplingScheme::InSample,
+            ),
+            (
+                stochastic,
+                constant_samples.to_vec(),
+                SamplingScheme::External,
+            ),
+        ];
+
+        for (declared, samples, scheme) in cases {
+            let system = external_load_system(declared, &samples);
+
+            let output = exported_with_load_scheme(&system, scheme);
+
+            assert!(
+                !output.path().join("stochastic").join(LOAD_FILE).exists(),
+                "{scheme:?}"
+            );
         }
     }
 }
