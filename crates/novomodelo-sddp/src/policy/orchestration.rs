@@ -26,7 +26,7 @@ use novomodelo_io::scenarios::LoadSeasonalStatsRow;
 use novomodelo_io::scenarios::estimation::EstimationReport;
 use novomodelo_io::scenarios::resolve_model_stage_seasons;
 use novomodelo_io::{EntitySlot, SOFTWARE_NAME, SOFTWARE_VERSION};
-use novomodelo_stochastic::{StochasticContext, effective_inflow_models};
+use novomodelo_stochastic::StochasticContext;
 
 use crate::TrainingResult;
 use crate::cut::FutureCostFunction;
@@ -579,7 +579,7 @@ impl PeriodicCheckpoint {
 /// through the caller-supplied `on_warning` callback and does not prevent
 /// the remaining files (or training) from proceeding.
 ///
-/// The three inflow files hold the [`effective_inflow_models`], not the declared
+/// The three inflow files hold [`StochasticContext::inflow_models`], not the declared
 /// ones, so an `in_sample` study that reads them draws from the model training used.
 ///
 /// Every file is written unconditionally except `load_seasonal_stats.parquet`
@@ -601,10 +601,7 @@ pub fn export_stochastic_artifacts(
         on_warning(&format!("noise_openings: {e}"));
     }
 
-    match effective_inflow_models(system, stochastic.provenance().inflow_scheme) {
-        Ok(models) => write_inflow_model_files(&stochastic_dir, &models, on_warning),
-        Err(e) => on_warning(&format!("inflow models: {e}")),
-    }
+    write_inflow_model_files(&stochastic_dir, stochastic.inflow_models(), on_warning);
 
     if let Err(e) = write_correlation_json(
         &stochastic_dir.join("correlation.json"),
@@ -1407,27 +1404,30 @@ mod tests {
 
     #[test]
     fn an_inflow_model_error_warns_and_leaves_the_other_files_written() {
-        let stochastic =
-            stochastic_context(&mixed_order_external_system(), SamplingScheme::External);
-        let seasonless = SystemBuilder::new()
-            .buses(vec![deficit_bus(0)])
-            .hydros(vec![sized_hydro(1)])
-            .stages(vec![stage_with_season(0, None)])
-            .inflow_models(vec![inflow_model(1, 0, vec![0.4])])
-            .build()
-            .expect("test system must be valid");
+        let system = mixed_order_external_system();
+        let stochastic = stochastic_context(&system, SamplingScheme::External);
         let output = tempfile::tempdir().expect("tempdir");
+        let exported = output.path().join("stochastic");
+        std::fs::create_dir_all(exported.join("inflow_seasonal_stats.parquet"))
+            .expect("a directory where the stats file goes");
         let mut warnings = Vec::new();
 
-        export_stochastic_artifacts(output.path(), &stochastic, &seasonless, None, &mut |m| {
+        export_stochastic_artifacts(output.path(), &stochastic, &system, None, &mut |m| {
             warnings.push(m.to_string());
         });
 
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].starts_with("inflow models: "), "{warnings:?}");
-        let exported = output.path().join("stochastic");
-        assert!(!exported.join("inflow_seasonal_stats.parquet").exists());
-        assert!(exported.join("noise_openings.parquet").exists());
-        assert!(exported.join("correlation.json").exists());
+        assert!(
+            warnings[0].starts_with("inflow_seasonal_stats: "),
+            "{warnings:?}"
+        );
+        for file in [
+            "noise_openings.parquet",
+            "inflow_ar_coefficients.parquet",
+            "inflow_annual_component.parquet",
+            "correlation.json",
+        ] {
+            assert!(exported.join(file).is_file(), "{file}");
+        }
     }
 }

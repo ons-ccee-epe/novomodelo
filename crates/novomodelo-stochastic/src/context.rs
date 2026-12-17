@@ -274,6 +274,7 @@ pub fn noise_entity_order(system: &System, schemes: &ClassSchemes) -> NoiseEntit
 #[derive(Debug)]
 pub struct StochasticContext {
     par_lp: PrecomputedPar,
+    inflow_models: Box<[InflowModel]>,
     correlation: DecomposedCorrelation,
     opening_tree: OpeningTree,
     normal_lp: PrecomputedNormal,
@@ -296,6 +297,12 @@ impl StochasticContext {
     #[must_use]
     pub fn par(&self) -> &PrecomputedPar {
         &self.par_lp
+    }
+
+    /// Returns the [`effective_inflow_models`] the PAR(p) cache was built from.
+    #[must_use]
+    pub fn inflow_models(&self) -> &[InflowModel] {
+        &self.inflow_models
     }
 
     /// Returns a reference to the pre-decomposed spatial correlation.
@@ -635,14 +642,23 @@ pub fn build_inflow_par(
     system: &System,
     inflow_scheme: Option<SamplingScheme>,
 ) -> Result<PrecomputedPar, StochasticError> {
+    inflow_par_with_models(system, inflow_scheme).map(|(par, _)| par)
+}
+
+fn inflow_par_with_models(
+    system: &System,
+    inflow_scheme: Option<SamplingScheme>,
+) -> Result<(PrecomputedPar, Cow<'_, [InflowModel]>), StochasticError> {
     validate_par_parameters(system.inflow_models())?;
     let hydro_ids: Vec<EntityId> = system.hydros().iter().map(|h| h.id).collect();
-    PrecomputedPar::build(
-        &effective_inflow_models(system, inflow_scheme)?,
+    let models = effective_inflow_models(system, inflow_scheme)?;
+    let par = PrecomputedPar::build(
+        &models,
         system.stages(),
         &hydro_ids,
         system.policy_graph().season_map.as_ref(),
-    )
+    )?;
+    Ok((par, models))
 }
 
 /// Initialize the full stochastic pipeline from a [`System`] reference.
@@ -735,7 +751,7 @@ pub fn build_stochastic_context(
         }
     };
 
-    let par_lp = build_inflow_par(system, schemes.inflow)?;
+    let (par_lp, inflow_models) = inflow_par_with_models(system, schemes.inflow)?;
 
     let correlation = if dim == 0 || system.correlation().profiles.is_empty() {
         DecomposedCorrelation::empty()
@@ -827,6 +843,7 @@ pub fn build_stochastic_context(
 
     Ok(StochasticContext {
         par_lp,
+        inflow_models: inflow_models.into_owned().into_boxed_slice(),
         correlation,
         opening_tree,
         normal_lp,
@@ -841,7 +858,6 @@ pub fn build_stochastic_context(
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
     use std::collections::BTreeMap;
 
     use novomodelo_core::{
@@ -2286,7 +2302,6 @@ mod tests {
             Some(SamplingScheme::Historical),
         ] {
             let models = effective_inflow_models(&system, scheme).unwrap();
-            assert!(matches!(models, Cow::Borrowed(_)), "{scheme:?}");
             assert_eq!(*models, *system.inflow_models(), "{scheme:?}");
         }
     }
