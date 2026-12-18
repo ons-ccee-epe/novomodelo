@@ -29,7 +29,9 @@ use novomodelo_io::output::simulation_writer::{
     HydroBusWriteRecord, HydroWriteRecord, LoadWriteRecord, ScenarioWritePayload,
     SimulationParquetWriter, StageWritePayload, write_paths,
 };
-use novomodelo_io::test_support::{make_bus_with_deficit, make_stage};
+use novomodelo_io::test_support::{
+    make_bus_with_deficit, make_load_series_batch, make_stage, write_parquet_at,
+};
 use novomodelo_io::{LoadedCase, load_case, validate_case, validate_case_with_artifacts};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use tempfile::TempDir;
@@ -2065,9 +2067,10 @@ fn generic_contract_bounds() -> Vec<GenericConstraintBoundsRow> {
         .collect()
 }
 
-/// A case with the entities the generic contract fixture names (buses 0 and 1, line 0 from bus 0
-/// to bus 1, hydros 0 and 1 with unit group 0, thermal 0, source 0), the parameter
-/// `reserve_margin` with id 0, six stages of two blocks, and the fixture pair as its constraints.
+/// A case with the entities the generic contract fixture names (buses 0 and 1, loads 0 and 1 with
+/// the id of their bus and a series over the six stages, line 0 from bus 0 to bus 1, hydros 0 and 1
+/// with unit group 0, thermal 0, source 0), the parameter `reserve_margin` with id 0, six stages of
+/// two blocks, and the fixture pair as its constraints.
 fn write_generic_contract_case(dir: &TempDir) {
     use serde_json::json;
 
@@ -2101,6 +2104,25 @@ fn write_generic_contract_case(dir: &TempDir) {
     let bus =
         |id: i32| json!({ "id": id, "name": format!("BUS_{id}"), "operational_start_date": start });
     write("system/buses.json", json!({ "buses": [bus(0), bus(1)] }));
+    write(
+        "system/loads.json",
+        json!({ "loads": [
+            { "id": 0, "name": "LOAD_0", "bus_id": 0 },
+            { "id": 1, "name": "LOAD_1", "bus_id": 1 }
+        ] }),
+    );
+    let (load_ids, stage_ids): (Vec<i32>, Vec<i32>) = (0..2)
+        .flat_map(|load_id| (0..6).map(move |stage_id| (load_id, stage_id)))
+        .unzip();
+    let values_mw: Vec<f64> = load_ids
+        .iter()
+        .map(|&load_id| if load_id == 0 { 40000.0 } else { 45000.0 })
+        .collect();
+    write_parquet_at(
+        root,
+        "system/load_series.parquet",
+        &make_load_series_batch(&load_ids, &stage_ids, &values_mw),
+    );
     write(
         "system/lines.json",
         json!({ "lines": [{
@@ -2229,11 +2251,11 @@ fn generic_constraints_contract_fixture_loads_and_resolves() {
 
     let scenario = &artifacts.generic_scenario;
     let atoms: Vec<&DataAtom> = scenario.data_atoms.iter().map(|(_, atom)| atom).collect();
-    let bus_load_value = |bus_id| DataAtom::BusLoadValue {
-        bus_id: EntityId(bus_id),
+    let load_value = |load_id| DataAtom::LoadValue {
+        load_id: EntityId(load_id),
         block_id: None,
     };
-    assert_eq!(atoms, [&bus_load_value(0), &bus_load_value(1)]);
+    assert_eq!(atoms, [&load_value(0), &load_value(1)]);
     assert!(scenario.availability_atoms.is_empty());
     assert_eq!(scenario.selectors.len(), 1);
 
@@ -2252,7 +2274,7 @@ fn generic_constraints_contract_fixture_loads_and_resolves() {
         entries,
         [(EntityId(103), false, true), (EntityId(104), true, false)]
     );
-    let bus_one_load = scenario.data_atoms[1].0;
+    let load_one = scenario.data_atoms[1].0;
     let mut shift_reads: Vec<EntityId> = scenario.constraints[0]
         .endpoint_shift
         .as_ref()
@@ -2260,7 +2282,7 @@ fn generic_constraints_contract_fixture_loads_and_resolves() {
         .params()
         .collect();
     shift_reads.sort_unstable();
-    assert_eq!(shift_reads, [EntityId(0), bus_one_load]);
+    assert_eq!(shift_reads, [EntityId(0), load_one]);
 }
 
 /// `generic_constraints.json` in the field order of the file's serde types, an absent option

@@ -94,6 +94,17 @@ blast:     crates/novomodelo-stochastic (par/lag_transition.rs, season_cast, par
 origin:    recorded on branch test/lag-fronteira-mes-civil by the boundary-lag-period-dating plan, found by the stamp-to-kernel cross-link on d28; reproduction: the d28 row of the test with the slot-content check (exact shares and contributing periods) enabled
 note:      the same `candidate_year + 1` fallback in `find_season_year_monthly` also resolves a label that disagrees with its stage dates to the next year, which blocks shifted-label decks: a stage declaring another month than its dates give is refused at load, and a stage shortened to pass that check puts the declared month, which has no day in the stage, a year late and out of reach of the lag-seed observations (the load refusal is pinned by `destination_with_season_id_disagreeing_with_start_date_is_refused_at_load` in crates/novomodelo-sddp/tests/cut_basis/boundary_period_dated_load.rs)
 
+### DEBT-008
+what:      training/dictionaries/entities.csv (crates/novomodelo-io/src/output/dictionary.rs:write_entities_csv) has no rows per load: there is no load entity_type_code, so a consumer cannot find the name or the bus of a load in the output dictionary
+why-now:   deliberate — a new entity_type_code is a one-way door in the dictionary format (consumers already read the existing codes); the only consumer today, the novomodelo-bridge panel, maps load to bus from the case's system/loads.json
+quadrant:  deliberate x prudent
+interest:  each consumer that needs the name or the bus of a load from the outputs alone has to open the input case; it does not accumulate while only the bridge consumes
+payoff:    choose and document an entity_type_code for a load (carrying the load's bus_id), write the rows in write_entities_csv, update the dictionary schema and description and the CHANGELOG, and switch the bridge panel's map to the dictionary
+trigger:   the first consumer that needs load rows in this CSV
+owner:     novomodelo-io maintainers, with data-model-format-specialist
+blast:     crates/novomodelo-io/src/output/dictionary.rs and the dictionary tests; consumers of entities.csv (the novomodelo-bridge panel)
+origin:    recorded on branch feat/entidade-carga by the load-as-entity plan, when the bridge panel began mapping load to bus from system/loads.json
+
 ## Paid
 
 ### DEBT-007
