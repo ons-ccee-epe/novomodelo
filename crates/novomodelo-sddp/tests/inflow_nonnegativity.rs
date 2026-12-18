@@ -1645,6 +1645,7 @@ mod water_balance_closure {
         scenario: i32,
         release: f64,
         z: f64,
+        inflow: f64,
         slack: f64,
         evaporation: f64,
         withdrawal_pos: f64,
@@ -1699,6 +1700,7 @@ mod water_balance_closure {
                         release: f64_col(&batch, "turbined_m3s").value(i)
                             + f64_col(&batch, "spillage_m3s").value(i),
                         z: f64_col(&batch, "incremental_inflow_m3s").value(i),
+                        inflow: f64_col(&batch, "inflow_m3s").value(i),
                         slack: f64_col(&batch, "inflow_nonnegativity_slack_m3s").value(i),
                         evaporation: if evaporation.is_null(i) {
                             0.0
@@ -1753,10 +1755,14 @@ mod water_balance_closure {
     }
 
     /// Per (block mode, residual) of one run, from the written outputs only: a
-    /// parallel stage closes `Δv = ζ·(z + slack − e − (W − w⁻ + w⁺)) − Σ_k τ_k·(q_k + s_k)`
+    /// parallel stage closes `Δv = ζ·(inflow − e − (W − w⁻ + w⁺)) − Σ_k τ_k·(q_k + s_k)`
     /// once per (scenario, stage, hydro); a chronological stage closes the same with
-    /// its own `τ_k` and storage pair per block.
-    fn residuals(spec: &ChronologicalNoiseSpec, rows: &[HydroRow]) -> Vec<(BlockMode, f64, f64)> {
+    /// its own `τ_k` and storage pair per block. `inflow` is the row's inflow \[m³/s\].
+    fn residuals(
+        spec: &ChronologicalNoiseSpec,
+        rows: &[HydroRow],
+        inflow: impl Fn(&HydroRow) -> f64,
+    ) -> Vec<(BlockMode, f64, f64)> {
         let tau: Vec<f64> = CHRONOLOGICAL_NOISE_BLOCK_HOURS
             .iter()
             .map(|h| h * M3S_TO_HM3)
@@ -1780,7 +1786,7 @@ mod water_balance_closure {
                     .push(row),
                 BlockMode::Chronological => {
                     let tau_k = tau[usize::try_from(row.block).expect("chronological block id")];
-                    let net = row.z + row.slack
+                    let net = inflow(row)
                         - row.evaporation
                         - (withdrawal(row.stage, row.hydro) - row.withdrawal_neg
                             + row.withdrawal_pos)
@@ -1797,7 +1803,7 @@ mod water_balance_closure {
                 .iter()
                 .map(|r| tau[usize::try_from(r.block).expect("parallel block id")] * r.release)
                 .sum();
-            let net = first.z + first.slack
+            let net = inflow(first)
                 - first.evaporation
                 - (withdrawal(stage, hydro) - first.withdrawal_neg + first.withdrawal_pos);
             let res = first.storage_final - first.storage_initial - (zeta * net - released);
@@ -1845,7 +1851,7 @@ mod water_balance_closure {
                     *uses_correction.entry(key).or_default() |= mode_rows().any(|r| r.slack > 0.0);
                 }
                 let mut max_by_mode: BTreeMap<String, f64> = BTreeMap::new();
-                for (mode, res, scale) in residuals(&spec, &rows) {
+                for (mode, res, scale) in residuals(&spec, &rows, |r| r.z + r.slack) {
                     let key = format!("{mode:?}");
                     let entry = max_by_mode.entry(key.clone()).or_insert(0.0);
                     *entry = entry.max(res.abs());
@@ -1884,6 +1890,31 @@ mod water_balance_closure {
         );
     }
 
+    /// derived: the balance closes with `inflow_m3s` as its whole inflow side, and under
+    /// `truncation` a headwater plant's total inflow is `max(z, 0)`.
+    #[test]
+    fn the_written_inflow_closes_the_water_balance() {
+        let spec = ChronologicalNoiseSpec {
+            inflow_nonnegativity_cost: 1.0,
+            load_mw: [LOAD_MW; 2],
+            hydro_productivity_mw_per_m3s: PRODUCTIVITY_MW_PER_M3S,
+            initial_storage_hm3: INITIAL_STORAGE_HM3,
+            ..negative_draw_par1_spec(CfgInflowMethod::Truncation)
+        };
+        let rows = simulate_and_read_back(&spec, None);
+        for (mode, res, scale) in residuals(&spec, &rows, |r| r.inflow) {
+            assert!(
+                res.abs() <= 1e-6 * scale,
+                "{mode:?}: residual {res:e} hm3 > 1e-6*{scale}"
+            );
+        }
+        assert!(
+            rows.iter()
+                .any(|r| r.z < 0.0 && r.inflow.abs() <= 1e-6 * r.z.abs().max(1.0)),
+            "no row has a negative incremental inflow truncated to a zero total"
+        );
+    }
+
     /// On the water-value study each hydro turbines its stored water for the stage-1 load and
     /// hydro id 1 withholds its stage-0 withdrawal, so the balance closes with a non-zero
     /// release and a withdrawal violation, for both block-mode assignments and both
@@ -1906,7 +1937,7 @@ mod water_balance_closure {
                     ..negative_draw_water_value_spec(method)
                 };
                 let rows = simulate_and_read_back(&spec, None);
-                for (mode, res, scale) in residuals(&spec, &rows) {
+                for (mode, res, scale) in residuals(&spec, &rows, |r| r.z + r.slack) {
                     assert!(
                         res.abs() <= 1e-6 * scale,
                         "{case} {mode:?}: residual {res:e} hm3 > 1e-6*{scale}"

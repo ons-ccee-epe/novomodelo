@@ -1070,6 +1070,11 @@ fn build_geometry(
         plant_max_turbine: 0..0,
         plant_max_generation: 0..0,
         per_solve_rows: Vec::new(),
+        #[expect(
+            clippy::default_trait_access,
+            reason = "the field's type is not re-exported, so a test cannot name it"
+        )]
+        hydro_inflow_terms: Default::default(),
         n_blks,
         storage_internal_start: 0,
         block_mode: BlockMode::Parallel,

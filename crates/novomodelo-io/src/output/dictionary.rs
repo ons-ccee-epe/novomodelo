@@ -544,7 +544,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "hydros",
         "inflow_m3s",
-        "Incremental (local) inflow, the same value as incremental_inflow_m3s",
+        "Total inflow of the plant in the block: its incremental inflow plus the upstream releases, travel-time arrivals and diversions that reach it. Not summable over plants (m3/s)",
     ),
     (
         "hydros",
@@ -4956,13 +4956,16 @@ mod tests {
     }
 
     #[test]
-    fn hydros_inflow_m3s_description_states_the_incremental_inflow() {
-        let desc = description_for("hydros", "inflow_m3s");
+    fn hydros_inflow_m3s_description_states_the_total_inflow() {
+        let total = description_for("hydros", "inflow_m3s");
         assert!(
-            desc.starts_with("Incremental (local) inflow")
-                && !desc.contains("Total")
-                && !desc.contains("upstream"),
-            "hydros.inflow_m3s holds the incremental (local) inflow, got: {desc:?}"
+            total.contains("Total inflow") && total.contains("Not summable over plants"),
+            "hydros.inflow_m3s holds the total inflow of the plant, got: {total:?}"
+        );
+        let incremental = description_for("hydros", "incremental_inflow_m3s");
+        assert!(
+            incremental.starts_with("Incremental (local) inflow: the raw PAR value"),
+            "hydros.incremental_inflow_m3s holds the raw PAR value, got: {incremental:?}"
         );
     }
 
