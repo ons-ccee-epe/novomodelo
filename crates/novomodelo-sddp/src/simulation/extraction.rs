@@ -902,6 +902,20 @@ impl HydroStageContext {
     }
 }
 
+/// Total inflow \[m³/s\] of one `(hydro, block)` slot of `StageGeometry::hydro_inflow_terms`.
+/// `view.primal` is already unscaled, so no `col_scale` factor enters.
+fn total_inflow_m3s(view: &SolutionView<'_>, spec: &StageExtractionSpec<'_>, slot: usize) -> f64 {
+    let (realized_inflows, columns) = spec.geometry.hydro_inflow_terms.slot(slot);
+    let mut total = 0.0;
+    for &(h, coefficient) in realized_inflows {
+        total += coefficient * spec.inflow_m3s_per_hydro[h];
+    }
+    for &(col, coefficient) in columns {
+        total += coefficient * view.primal[col];
+    }
+    total
+}
+
 /// Extract per-block hydro results for one hydro plant (turbined/spillage branch).
 fn extract_hydro_per_block<'a>(
     view: &'a SolutionView<'a>,
@@ -1039,7 +1053,7 @@ fn extract_hydro_per_block<'a>(
             diverted_inflow_m3s: Some(diverted_inflow),
             diverted_outflow_m3s: Some(diverted_outflow),
             incremental_inflow_m3s: ctx.incremental_inflow,
-            inflow_m3s: ctx.incremental_inflow,
+            inflow_m3s: total_inflow_m3s(view, spec, h * n_blks + b),
             storage_initial_hm3: storage_initial,
             storage_final_hm3: storage_final,
             generation_mw,
