@@ -723,6 +723,18 @@ fn setup_over_generic_system(
     .expect("setup")
 }
 
+fn bus_1_load_value_atoms() -> Vec<(EntityId, novomodelo_io::constraints::scenario::DataAtom)> {
+    use novomodelo_io::constraints::scenario::DataAtom;
+
+    vec![(
+        EntityId(1000),
+        DataAtom::BusLoadValue {
+            bus_id: EntityId(1),
+            block_id: None,
+        },
+    )]
+}
+
 /// The scenario layer of [`setup_with_a_generic_constraint`] gating constraint 800 by
 /// `bus_load_value(1) > 100`.
 fn load_value_gate() -> novomodelo_io::constraints::ScenarioLayer {
@@ -736,16 +748,10 @@ fn load_value_gate_at(
 ) -> novomodelo_io::constraints::ScenarioLayer {
     use novomodelo_core::ScalarExpr;
     use novomodelo_io::constraints::ConstraintScenario;
-    use novomodelo_io::constraints::scenario::{DataAtom, ResolvedCondition};
+    use novomodelo_io::constraints::scenario::ResolvedCondition;
 
     novomodelo_io::constraints::ScenarioLayer {
-        data_atoms: vec![(
-            EntityId(1000),
-            DataAtom::BusLoadValue {
-                bus_id: EntityId(1),
-                block_id: None,
-            },
-        )],
+        data_atoms: bus_1_load_value_atoms(),
         constraints: vec![ConstraintScenario {
             constraint_id: EntityId(800),
             active_when: Some(ResolvedCondition::Compare {
@@ -797,7 +803,6 @@ fn the_stage_context_lends_the_generic_row_owner() {
 #[test]
 fn a_bus_load_read_of_a_mixed_bus_reads_the_bus_sum() {
     use novomodelo_core::{GenericConstraint, ScalarExpr};
-    use novomodelo_io::constraints::scenario::DataAtom;
 
     use crate::policy::resolved_generic_coefficients::LoadSource;
 
@@ -816,13 +821,7 @@ fn a_bus_load_read_of_a_mixed_bus_reads_the_bus_sum() {
         vec![series_row(2, 0, 40.0), series_row(2, 1, 40.0)],
     );
     let layer = ScenarioLayer {
-        data_atoms: vec![(
-            EntityId(1000),
-            DataAtom::BusLoadValue {
-                bus_id: EntityId(1),
-                block_id: None,
-            },
-        )],
+        data_atoms: bus_1_load_value_atoms(),
         ..ScenarioLayer::default()
     };
 
@@ -890,7 +889,6 @@ fn a_gate_at_a_deterministic_load_holds_under_a_non_dyadic_row_scale() {
 fn a_bound_a_zero_load_makes_non_finite_stops_the_solve_that_reads_it() {
     use novomodelo_comm::LocalBackend;
     use novomodelo_core::{GenericConstraint, ScalarExpr};
-    use novomodelo_io::constraints::scenario::DataAtom;
     use novomodelo_solver::ActiveSolver;
 
     use crate::SimulationError;
@@ -900,13 +898,7 @@ fn a_bound_a_zero_load_makes_non_finite_stops_the_solve_that_reads_it() {
         ..hydro_3_floor()
     };
     let layer = ScenarioLayer {
-        data_atoms: vec![(
-            EntityId(1000),
-            DataAtom::BusLoadValue {
-                bus_id: EntityId(1),
-                block_id: None,
-            },
-        )],
+        data_atoms: bus_1_load_value_atoms(),
         ..ScenarioLayer::default()
     };
     let system = system_with_generic_constraints_and_load(vec![constraint], 1, (0.0, 0.0));
@@ -1274,7 +1266,6 @@ fn a_generic_slack_reaches_the_simulation_cost_breakdown() {
 /// reverse when `reversed`, trained and simulated over two scenarios.
 fn simulate_two_gated_generic_rows(reversed: bool) -> Vec<SimulationScenarioResult> {
     use novomodelo_core::ScalarExpr;
-    use novomodelo_io::constraints::scenario::DataAtom;
 
     let capped = |id, cap| {
         generic_constraint(
@@ -1292,13 +1283,7 @@ fn simulate_two_gated_generic_rows(reversed: bool) -> Vec<SimulationScenarioResu
     train_and_simulate(setup_with_generic_constraints(
         constraints,
         novomodelo_io::constraints::ScenarioLayer {
-            data_atoms: vec![(
-                EntityId(1000),
-                DataAtom::BusLoadValue {
-                    bus_id: EntityId(1),
-                    block_id: None,
-                },
-            )],
+            data_atoms: bus_1_load_value_atoms(),
             constraints: vec![
                 active_while_load_value_at_most(800, 1e9),
                 active_while_load_value_at_most(801, 0.0),
@@ -1604,7 +1589,6 @@ fn the_generic_echo_of_a_constraint_with_no_term_and_no_capacity_has_only_its_ro
 #[test]
 fn the_stage_solve_bounds_a_generic_row_by_the_load_value_of_its_bus() {
     use novomodelo_core::ScalarExpr;
-    use novomodelo_io::constraints::scenario::DataAtom;
 
     let mut setup = setup_with_generic_constraint(
         generic_constraint(
@@ -1615,13 +1599,7 @@ fn the_stage_solve_bounds_a_generic_row_by_the_load_value_of_its_bus() {
             Some(ScalarExpr::literal(200.0) - ScalarExpr::param(EntityId(1000))),
         ),
         novomodelo_io::constraints::ScenarioLayer {
-            data_atoms: vec![(
-                EntityId(1000),
-                DataAtom::BusLoadValue {
-                    bus_id: EntityId(1),
-                    block_id: None,
-                },
-            )],
+            data_atoms: bus_1_load_value_atoms(),
             ..Default::default()
         },
     );

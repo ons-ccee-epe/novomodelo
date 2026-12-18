@@ -483,10 +483,10 @@ where
     );
     let mut models = Vec::with_capacity(study_stages.len() * n_entities);
     for (stage_idx, stage) in study_stages.iter().enumerate() {
-        for (entity_idx, &bus_id) in entity_ids.iter().enumerate() {
+        for (entity_idx, &entity_id) in entity_ids.iter().enumerate() {
             let (mean, std) = moments[stage_idx * n_entities + entity_idx];
             models.push(LoadModel {
-                load_id: bus_id,
+                load_id: entity_id,
                 stage_id: stage.id,
                 mean_mw: mean,
                 std_mw: std,

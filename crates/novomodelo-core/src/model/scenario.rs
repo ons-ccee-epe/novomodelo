@@ -15,7 +15,7 @@
 //!   `residual_std_ratio` (`σ_m` / `s_m`) captures the remaining variance not
 //!   explained by the AR model. Downstream crates recover the runtime residual
 //!   std as `std_m3s * residual_std_ratio`.
-//! - [`LoadModel`] — seasonal load statistics per (bus, stage)
+//! - [`LoadModel`] — seasonal load statistics per (load, stage)
 //! - [`LoadSeriesRow`] — deterministic load demand per (load, stage)
 //! - [`CorrelationModel`] — named correlation profiles with entity groups
 //!   and correlation matrices
