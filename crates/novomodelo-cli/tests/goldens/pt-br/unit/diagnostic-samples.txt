@@ -1,0 +1,262 @@
+# case: Structural
+structural.RemovedFilePresent = constraints/exchange_factors.json não é mais lido; a capacidade da linha por patamar agora é declarada em MW absolutos em constraints/line_bounds.parquet, por meio de linhas direct_mw / reverse_mw que trazem um block_id (use base_capacity * factor para cada patamar). Remova o arquivo.
+structural.RequiredFileMissing = arquivo obrigatório 'system/hydros.json' não encontrado no diretório do caso
+structural.BoundaryFileMissing = arquivo obrigatório 'boundary_conditions.json' (ou o 'initial_conditions.json' obsoleto) não encontrado no diretório do caso
+structural.BoundaryFileSetsMixed = 'boundary_conditions.json' está presente junto com os arquivos obsoletos 'initial_conditions.json' e 'post_study_stages.json'; mantenha um só conjunto: 'boundary_conditions.json', ou o 'initial_conditions.json' obsoleto com um 'post_study_stages.json' opcional
+structural.LegacyBoundaryFileSet = o caso lê suas condições de contorno do arquivo obsoleto 'initial_conditions.json'; 'boundary_conditions.json' o substitui: mova os valores iniciais e pós-estudo de cada usina para ele e qualquer calendário pós-estudo para `post_study_thermal_stages` ou `post_study_water_stages` em 'stages.json'
+
+# case: Schema
+schema.FileUnreadable = erro de E/S ao ler o arquivo: Permission denied (os error 13)
+schema.FileUnparsable = erro de análise sintática: dado inválido: unexpected token
+schema.FileNonconforming = campo hydros[3].bus_id: dado inválido: duplicate id
+schema.FileConstraintViolated = constraint violation: cascade has a cycle
+
+# case: Dimensional
+dimensional.InflowStatsMissing = UHE "ITAIPU" (id=2) sem estatísticas sazonais de afluência para o estágio 1
+dimensional.LoadStatsMissing = barramento "SUDESTE" (id=4) sem estatísticas sazonais de carga para o estágio 1
+dimensional.CorrelationRowCountMismatch = Grupo de correlação 'Southeast' no perfil 'wet': a matriz tem 2 linhas, mas o grupo tem 3 entidades
+dimensional.CorrelationRowLengthMismatch = Grupo de correlação 'Southeast' no perfil 'wet': a linha 1 da matriz tem 2 colunas, mas o grupo tem 3 entidades
+dimensional.CorrelationProfileUnknown = O cronograma de correlação referencia o perfil 'dry', que não existe em profiles
+dimensional.FphaHyperplanesMissing = UHE "FURNAS" (id=2) tem o modelo FPHA configurado, mas não tem hiperplanos da FPHA
+dimensional.GeometryRowsMissing = UHE "FURNAS" (id=2) usa o modelo de produção fpha, mas não tem linhas de geometria do reservatório (exige-se no mínimo 1)
+
+# case: ProductivityResolution
+productivity_resolution.SuppliedTwice = conflito para a UHE "FURNAS" (id=3) em stage_id=5: o valor 0.9 de system/hydro_energy_productivity.parquet conflita com o valor 1.1 de system/hydro_production_models.json; forneça o valor em apenas uma das fontes
+productivity_resolution.NotSupplied = nenhum valor de productivity_mw_per_m3s disponível para a UHE "FURNAS" (id=3) em stage_id=5: não informado em system/hydro_production_models.json e ausente de system/hydro_energy_productivity.parquet
+
+# case: ScalarParameters
+scalar_parameters.UndeclaredHydro = o parâmetro 'eta' referencia o id de usina hidrelétrica 99, que não existe
+scalar_parameters.StageCountMismatch = o parâmetro 'eta' tem 2 valores, mas o esperado é 3 (n_stages)
+scalar_parameters.DuplicateId = id de parâmetro duplicado 7 (nome: 'eta')
+scalar_parameters.DuplicateName = nome de parâmetro duplicado 'eta'
+
+# case: Referential
+referential.UndeclaredEntity = linha 5 referencia, pelo campo 'source_bus_id', o barramento 99, que não existe
+referential.UnknownCorrelationEntityType = entity_type 'wind' desconhecido; os tipos válidos são: inflow, load, ncs
+referential.UndeclaredUnitGroup = HydroUnitGroupBoundsRow[2] referencia, pelo campo 'hydro_unit_group_id', o grupo de unidades geradoras 7, que não existe na UHE "FURNAS" (id=3); os ids de grupo de unidades geradoras são únicos dentro de uma usina, não globalmente
+referential.GenericBoundsWithoutEndpoint = GenericConstraintBoundsRow[1] na restrição 4 não tem bound_lower nem bound_upper: é necessário ao menos um extremo
+referential.GenericBoundsInverted = GenericConstraintBoundsRow[1] na restrição 4 tem bound_upper=10.5 menor que bound_lower=20: um intervalo invertido não é permitido
+referential.GenericBoundReferenceWithoutRows = restrição genérica 4 declara uma referência de limite, mas não tem linhas de ativação em generic_constraint_bounds.parquet: a referência não se aplicaria a nada
+referential.NcsBoundsInvalidStage = NcsBoundsRow[3] tem stage_id 99 inválido (não é um estágio válido do estudo)
+referential.NcsFactorInvalidStage = NcsFactorEntry[3] tem stage_id 99 inválido (não é um estágio válido do estudo)
+referential.UndeclaredTermEntity = restrição genérica 7 termo[2] referencia a UHE 99, que não existe
+referential.BusWithoutUnitGroup = restrição genérica 7 termo[3] referencia, pelo campo 'bus_id', o barramento "SUDESTE" (id=5), no qual a UHE "FURNAS" (id=14) não tem grupo de unidades geradoras; um seletor de barramento indica um dos lados de uma usina dividida entre barramentos, e não qualquer barramento do sistema
+referential.UndeclaredStubContract = restrição genérica 7 termo[1] referencia o contrato de energia 5, que é uma entidade fictícia (stub) sem efeito no PL
+
+# case: Hydro
+hydro.CascadeCycle = a cascata de usinas hidrelétricas contém um ciclo envolvendo: [UHE "FURNAS" (id=2), UHE "ITAIPU" (id=5), UHE "TUCURUI" (id=9)]
+hydro.StorageBoundsInverted = UHE "FURNAS" (id=3): min_storage_hm3 (500.5) > max_storage_hm3 (100); os limites de armazenamento são inconsistentes
+hydro.TurbinedBoundsInverted = UHE "FURNAS" (id=3): min_turbined_m3s (80.5) > max_turbined_m3s (40); os limites de vazão turbinada são inconsistentes
+hydro.OutflowBoundsInverted = UHE "FURNAS" (id=3): min_outflow_m3s (60.5) > max_outflow_m3s (30); os limites de vazão defluente são inconsistentes
+hydro.SpillageBoundsInverted = UHE "FURNAS" (id=3): min_spillage_m3s (20.5) > max_spillage_m3s (10); os limites de vertimento são inconsistentes
+hydro.GenerationBoundsInverted = UHE "FURNAS" (id=3): min_generation_mw (90.5) > max_generation_mw (45); os limites de geração são inconsistentes
+hydro.StageStorageBoundsInverted = min_storage_hm3 excede max_storage_hm3 em 2 pares (UHE, estágio), de modo que nenhum armazenamento satisfaz esses estágios: UHE "FURNAS" (id=1) no estágio 2 (150.5 > 120), UHE "ITAIPU" (id=4) no estágio 3 (80 > 60.25)
+hydro.DiversionWithoutChannel = UHE "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 block_id=1 define min_diversion_m3s=12.5, mas a usina hidrelétrica não declara canal de desvio; sem canal, a coluna de desvio é [0, 0]
+hydro.EntryNotBeforeExit = UTE "ANGRA 1" (id=7): entry_stage_id (5) >= exit_stage_id (3); a entrada deve preceder a saída
+hydro.FillingStartStageUnknown = UHE "FURNAS" (id=3): filling.start_stage_id (99) não é um id de estágio válido do estudo
+hydro.FillingWithoutEntry = UHE "FURNAS" (id=3): filling está definido, mas entry_stage_id está ausente; uma configuração de filling exige um entry_stage_id como destino do enchimento (um entry_stage_id sozinho, sem filling, é uma janela de entrada em operação válida, sem fase de enchimento)
+hydro.FillingStartNotBeforeEntry = UHE "FURNAS" (id=3): filling.start_stage_id (4) deve ser menor que entry_stage_id (4); a fase de enchimento deve preceder a operação
+hydro.FillingSeedNotBelowDeadVolume = UHE "FURNAS" (id=3): valor inicial de filling_storage (120.5) deve estar em [0, min_storage_hm3) = [0, 100); o valor inicial deve ser estritamente menor que o volume morto
+hydro.FillingHydroHasExit = UHE "FURNAS" (id=3): exit_stage_id (8) está definido em uma usina hidrelétrica com fase de enchimento; uma usina com fase de enchimento só tem entrada, e a saída é mal posta para um reservatório que carrega estado
+hydro.FillingSeedNotEmpty = UHE "FURNAS" (id=3): valor inicial de storage_hm3 em boundary_conditions.json (5.5) deve ser 0 (reservatório vazio) quando start_stage_id (2) > 0; uma fase PreFilling mantém o armazenamento fixo no valor inicial antes de a barragem existir
+hydro.InitialStorageOutOfRange = UHE "FURNAS" (id=3): armazenamento inicial (900.5) deve estar em [min_storage_hm3, max_storage_hm3] = [100, 800]
+hydro.FillingHydroSeedInStorage = UHE "FURNAS" (id=3): tem uma configuração de filling, então seu armazenamento inicial pertence a filling_storage, não a storage
+hydro.NonFillingHydroSeedInFillingStorage = UHE "FURNAS" (id=3): não tem configuração de filling, então seu armazenamento inicial pertence a storage, não a filling_storage
+hydro.InitialStorageBelowFirstStageMinimum = UHE "FURNAS" (id=3): armazenamento inicial (storage_hm3 = 50.5) está abaixo do armazenamento mínimo (80) ao fim do estágio 2, seu primeiro estágio em operação; esse estágio deve atingi-lo com a própria afluência
+hydro.InitialStorageAboveFirstStageMaximum = UHE "FURNAS" (id=3): armazenamento inicial (950.5) está acima do armazenamento máximo (900) ao fim do estágio 2, seu primeiro estágio em operação; esse estágio deve liberar o excedente
+hydro.HardStorageFloorRises = O armazenamento mínimo sobe acima do piso do estágio anterior em 2 pares (UHE, estágio), de modo que um estágio cuja afluência não consiga cobrir a elevação é inviável: UHE "FURNAS" (id=1) no estágio 2 (150.5 > 120), UHE "ITAIPU" (id=4) no estágio 3 (80 > 60.25)
+hydro.PrefillingMinOutflowIgnored = Uma vazão defluente mínima não tem efeito antes de uma usina hidrelétrica entrar em operação ou iniciar o enchimento, ou depois de ela sair de operação, em 2 pares (UHE, estágio): UHE "FURNAS" (id=1) no estágio 2 (30.5), UHE "ITAIPU" (id=4) no estágio 3 (12)
+hydro.GeometryVolumeNotIncreasing = UHE "FURNAS" (id=3): os valores de volume_hm3 não são estritamente crescentes (200.5 e depois 200.5); a curva de geometria deve ter volume estritamente crescente
+hydro.GeometryHeightDecreasing = UHE "FURNAS" (id=3): os valores de height_m decrescem (310.5 e depois 305); a curva de geometria deve ter altura não decrescente com o volume
+hydro.GeometryAreaDecreasing = UHE "FURNAS" (id=3): os valores de area_km2 decrescem (40.5 e depois 38); a curva de geometria deve ter área não decrescente com o volume
+hydro.EvaporationWithoutGeometry = UHE "FURNAS" (id=3) tem evaporation_coefficients_mm, mas não tem dados de geometria em hydro_geometry.parquet; a linearização da evaporação exige dados da curva área-volume
+hydro.FphaGeometryDoesNotCoverStorage = UHE "FURNAS" (id=3): o intervalo de volume de hydro_geometry.parquet [200.5, 700] hm³ não cobre seu intervalo de armazenamento [100, 800] hm³, no qual seus planos da FPHA calculados são ajustados; estenda a geometria para cobri-lo
+hydro.FphaVolumeCoefficientNegative = UHE "FURNAS" (id=3) (estágio=2, plano=1): gamma_v (-0.5) deve ser não negativo (>= 0); a potência não deve diminuir com o volume/a queda (zero é válido para usinas de queda constante)
+hydro.FphaSpillageCoefficientPositive = UHE "FURNAS" (id=3) (estágio=todos, plano=2): gamma_s (0.25) deve ser não positivo (<= 0); a potência não deve aumentar com o vertimento
+hydro.FphaStageWithoutPlanes = UHE "FURNAS" (id=3) (estágio=4): nenhum plano da FPHA definido; é necessário pelo menos 1 plano
+hydro.TailraceFlowNoEffect = UHE "FURNAS" (id=3): tailrace_flow não tem efeito porque a usina hidrelétrica não usa a FPHA em nenhum estágio do estudo; selecione a FPHA em extensions/production_models.json ou remova tailrace_flow
+hydro.UnitGroupDuplicateId = UHE "FURNAS" (id=3): o id de grupo de unidades geradoras 2 é declarado mais de uma vez; os ids de grupo de unidades geradoras devem ser únicos dentro de uma usina
+hydro.UnitGroupTurbinedBoundsInverted = grupo de unidades geradoras 2 da UHE "FURNAS" (id=3): min_turbined_m3s (80.5) > max_turbined_m3s (40); os limites de vazão turbinada do grupo de unidades geradoras são inconsistentes
+hydro.UnitGroupGenerationBoundsInverted = grupo de unidades geradoras 2 da UHE "FURNAS" (id=3): min_generation_mw (90.5) > max_generation_mw (45); os limites de geração do grupo de unidades geradoras são inconsistentes
+hydro.UnitGroupTurbinedMaximaExceedPlant = UHE "FURNAS" (id=3): a soma de max_turbined_m3s de 2 grupos de unidades geradoras é 250.5, excedendo o max_turbined_m3s da própria usina (200); o valor da usina é o envelope, então declarar grupos de unidades geradoras não pode aumentar a capacidade de uma usina
+hydro.UnitGroupGenerationMaximaExceedPlant = UHE "FURNAS" (id=3): a soma de max_generation_mw de 2 grupos de unidades geradoras é 550.5, excedendo o max_generation_mw da própria usina (500); o valor da usina é o envelope, então declarar grupos de unidades geradoras não pode aumentar a capacidade de uma usina
+hydro.UnitGroupTurbinedMinimaBelowPlant = UHE "FURNAS" (id=3): a soma de min_turbined_m3s de 2 grupos de unidades geradoras é 20.5, abaixo do min_turbined_m3s da própria usina (50); o mínimo declarado da usina é um piso que seus grupos de unidades geradoras devem conseguir cobrir
+hydro.UnitGroupGenerationMinimaBelowPlant = UHE "FURNAS" (id=3): a soma de min_generation_mw de 2 grupos de unidades geradoras é 30.5, abaixo do min_generation_mw da própria usina (60); o mínimo declarado da usina é um piso que seus grupos de unidades geradoras devem conseguir cobrir
+
+# case: Stages
+stages.TransitionSourceNotAStage = source_id 7 da transição não se refere a um id de estágio válido
+stages.TransitionTargetNotAStage = target_id 8 da transição não se refere a um id de estágio válido
+stages.TransitionProbabilitySum = as probabilidades das transições de saída do estágio 1 somam 0.90000000 (esperado 1.0 ±0.000001); a probabilidade deve somar 1.0
+stages.CyclicGraphDiscountRate = um grafo da política cíclico exige annual_discount_rate > 0.0 para a convergência, mas o valor recebido é 0
+stages.InflowLagsDisabledUnderArModel = as defasagens de afluência estão desativadas em todos os estágios do estudo (state_variables.inflow_lags = false) apesar de um modelo de afluência PAR(p>0) (ordem do modelo AR 2), de modo que as dimensões de defasagem de afluência são omitidas do estado de cada estágio. Esta é uma configuração válida para a interoperabilidade com solvers externos; fora desse caso, provavelmente é um erro de configuração
+stages.NodeStageNotDeclared = o nó 4 referencia o stage_id 9, que não é um estágio declarado do estudo; ids declarados de estágio do estudo: [0, 1, 2]
+stages.NodeIdDuplicate = o id de nó 3 do grafo da política está duplicado
+stages.TransitionSourceNotANode = source_id 7 da transição não se refere a um nó declarado
+stages.TransitionTargetNotANode = target_id 8 da transição não se refere a um nó declarado
+stages.NodeScenarioIdMissing = o nó 2 no estágio 1 tem uma classe externa que ocupa slot, mas não tem scenario_id; scenario_id é obrigatório nesse estágio
+stages.NodeScenarioIdUnexpected = o nó 2 no estágio 1 declara scenario_id 5, mas seu estágio não tem classe externa que ocupe slot; scenario_id não tem sentido nesse estágio
+stages.NodeScenarioIdOutOfRange = scenario_id 5 do nó 2 está fora do intervalo para a classe externa 'inflow' no estágio 1: deve estar em [0, 3)
+stages.StageWithoutNode = o estágio do estudo 2 não tem nó no grafo da política; todo estágio deve ter pelo menos um nó
+stages.EdgeSkipsStage = a transição do nó 10 (estágio 0) para o nó 12 (estágio 2) não avança exatamente um estágio; toda aresta deve ir de t -> t+1
+stages.NodeGraphCycle = os nós do grafo da política contêm um ciclo; o grafo de nós deve ser acíclico
+stages.NodeUnreachable = o nó 6 (estágio 2) não é alcançável a partir do estágio raiz
+stages.NodeMidHorizonLeaf = o nó 6 no estágio 1 não tem sucessores, mas não está no estágio final (folha no meio do horizonte); um nó sem sucessores deve ser terminal
+stages.RecombinableSubtrees = o estágio 2 tem vários nós com subárvores estruturalmente idênticas (mesma forma e mesmos ponteiros de realização); sem recombinação, isso treina cadeias independentes com menos cortes em cada uma
+stages.NumOpeningsMissing = o estágio 1 tem aberturas geradas, mas não declara num_openings; num_openings é obrigatório nesse estágio
+stages.NumOpeningsUnexpected = o estágio 1 tem apenas aberturas externas, mas declara num_openings; num_openings não tem sentido nesse estágio
+stages.EdgeDiscountOverrideUnderNodes = a transição 1 -> 2 declara annual_discount_rate_override em um grafo de nós; declare-o em stages[].annual_discount_rate_override
+stages.FileOpeningsWithNodeGraph = openings = {source: file} fornece uma árvore de aberturas do usuário, o que conflita com um grafo da política nodes[] declarado (nodes[] declara o conjunto de aberturas); declare um ou outro
+stages.FileOpeningsWithEnumeratedForwards = openings = {source: file} fornece uma árvore de aberturas backward gerada, que não é consumida com a seleção forward enumerada; use a seleção amostrada
+stages.SamplingMethodInert = estágio 1: sampling_method é ignorado aqui (inerte com aberturas externas, mal definido em um estágio com vários nós)
+stages.StageWithoutBlocks = o estágio 3 não declara patamares; todo estágio do estudo deve declarar pelo menos um patamar
+stages.BlockDurationInvalid = o patamar 1 do estágio 3 tem duration_hours -2.5, que deve ser finito e > 0.0
+
+# case: Season
+season.StageSeasonUndefined = o estágio 4 tem season_id 9, que não está definido em season_definitions; os ids de período sazonal válidos são [0, 1, 2]
+season.SeasonDurationSpread = os estágios que compartilham o season_id 2 têm durações incompatíveis: estágio 1 (45d), estágio 10 (31d), estágio 2 (30d); cada estágio deve abranger todo o seu período sazonal (com tolerância de 7 dias) ou ser uma fração que se sobrepõe a ele e é pelo menos 7 dias mais curta; o estágio 1 não atende a nenhuma das duas condições
+season.HistoryFinerThanSeason = UHE "LAJES" (id=3) tem 2 observações para o período sazonal 5 do ano 2015 em inflow_history.parquet; elas serão agregadas à resolução do período sazonal durante a estimação do modelo PAR
+season.HistoryCoarserThanSeason = UHE "LAJES" (id=3) não tem observações para o período sazonal 5 do ano 2015 em inflow_history.parquet, o que sugere uma resolução de observação mais grossa que a do período sazonal; observações mais grossas que o período sazonal não podem ser desagregadas e não são suportadas
+season.SeasonWithoutObservations = o período sazonal 2 ('Wet') não tem observações de afluência em inflow_history.parquet; a estimação do modelo PAR para esse período sazonal ficará sem dados, a menos que todos os estágios usem cenários External
+season.SeasonUnreferenced = o período sazonal 6 está definido em season_definitions, mas não é referenciado por nenhum estágio; esse período sazonal não terá parâmetros do modelo PAR
+
+# case: Thermal
+thermal.GenerationBoundsInverted = UTE "ANGRA 1" (id=7): min_generation_mw (250.5) > max_generation_mw (100); os limites de geração são inconsistentes
+thermal.LeadTimeExceedsHorizon = UTE "ANGRA 1" (id=7): lead_time excede o horizonte de estudo (lead_time=1500.5, total_horizon_hours=744); a usina nunca consegue entregar dentro do horizonte de estudo
+thermal.LeadStagesZero = UTE "ANGRA 1" (id=7): anticipated_config.lead_stages deve ser >= 1, mas o valor recebido é 0
+thermal.LeadStagesExceedHorizon = UTE "ANGRA 1" (id=7): lead_stages excede o horizonte de estudo (lead_stages=6, n_stages=4); a usina nunca consegue entregar dentro do horizonte de estudo
+thermal.CommitmentsMissing = UTE "ANGRA 1" (id=7): nenhum compromisso de despacho em boundary_conditions.json; toda usina termelétrica com despacho antecipado deve ter ao menos uma janela de compromisso
+thermal.CommitmentsForUnanticipatedThermal = UTE "ANGRA 1" (id=7): é referenciada em commitments, mas não é uma usina termelétrica com despacho antecipado (anticipated_config é None ou a usina termelétrica não existe)
+thermal.CadenceTransitionInLeadWindow = UTE "ANGRA 1" (id=7): a janela ativa de anticipated_config.lead_stages=2 abrange uma transição de cadência de estágios entre o estágio 3 (168h) e o estágio 4 (720.5h); uma antecedência fixa em número de estágios corresponde a uma antecedência física diferente de cada lado da transição. Considere anticipated_config.lead_time, que ancora a antecedência em horas físicas em vez de um número de estágios.
+thermal.CommitmentWindowStraddlesHorizon = UTE "ANGRA 1" (id=7): commitments: a janela [2024-01-31, 2024-03-31) atravessa o fim do horizonte de estudo (2024-03-01); uma única janela não pode cobrir ao mesmo tempo a entrega dentro do estudo e a entrega pós-estudo. Em vez disso, declare duas janelas divididas no fim do horizonte: uma terminando em 2024-03-01, para a cobertura dentro do estudo, e outra começando em 2024-03-01, para a cobertura pós-estudo.
+thermal.CommitmentsDoNotTileLeadingStages = UTE "ANGRA 1" (id=7): commitments não cobrem os 3 estágios de entrega iniciais com cobertura 1.0; os ids de estágio do estudo [1, 2] não são cobertos exatamente uma vez. Escreva uma janela de compromisso (um compromisso de 0 MW é explícito) para cada estágio de entrega inicial.
+thermal.CommitmentsCoverStagesBeyondLead = UTE "ANGRA 1" (id=7): commitments cobrem os ids de estágio do estudo [2, 3], além dos 2 estágios de entrega iniciais derivados do calendário; uma janela de compromisso não pode cobrir um estágio do estudo que o próprio estudo decide. Encurte a antecedência de anticipated_config da usina para que sua janela fique dentro dos 2 estágios de entrega iniciais.
+thermal.CommittedValueOutsidePlantBounds = UTE "ANGRA 1" (id=7): commitments: a janela [2024-01-01, 2024-01-31) tem value_mw = 600.5, fora dos limites de geração da usina [0, 500]; a igualdade de entrega do PL nos estágios cobertos não pode ser satisfeita e o PL será inviável
+thermal.DeliveryBoxEmpty = UTE "ANGRA 1" (id=7): commitments: a janela [2024-01-01, 2024-01-31) — no estágio de entrega com id 2, a faixa de geração resolvida [300.5, 200] está vazia (inferior > superior); o valor comprometido não pode ser entregue.
+thermal.CommittedValueOutsideDeliveryBox = UTE "ANGRA 1" (id=7): commitments: a janela [2024-01-01, 2024-01-31) tem value_mw = 600.5, fora da faixa de geração resolvida [0, 500] no estágio de entrega com id 2; a igualdade de entrega do PL nesse estágio não pode ser satisfeita e o PL será inviável.
+thermal.CommittedValueOutsideCommissioningWindow = UTE "ANGRA 1" (id=7): commitments: a janela [2024-01-01, 2024-01-31) tem value_mw = 100.5, que chega à maturação no estágio do estudo com id 0, fora da janela de entrada em operação da usina [entry=Some(2), exit=None); a coluna de geração maturada é fixada em [0, 0] nesse estágio, de modo que a igualdade de entrega (fishing) fica 0 == 100.5 e o PL é inviável. Comprometa uma taxa zero nesse estágio ou amplie a janela.
+thermal.FixedCommitmentOutsideCommissioningWindow = UTE "ANGRA 1" (id=7): commitments: a janela [2024-01-01, 2024-01-31) tem value_mw = 100.5 e cobre o estágio pós-estudo 5, que está fora da janela de entrada em operação da usina [entry=Some(2), exit=Some(4)); a usina não está em operação nesse estágio e o compromisso fixo não pode ser entregue. Declare um compromisso zero nesse estágio ou amplie a janela de entrada em operação.
+thermal.AnticipatedDecisionOnUnanticipatedThermal = Constraint "cap": anticipated_decision(7) referencia a UTE "ANGRA 1" (id=7), que não é uma usina termelétrica com despacho antecipado (anticipated_config é None). A coluna anticipated_decision só existe para usinas com anticipated_config definido.
+thermal.ThermalGenerationOnAnticipatedThermal = Constraint "cap": thermal_generation(7) referencia a UTE "ANGRA 1" (id=7), uma usina termelétrica com despacho antecipado. thermal_generation se refere à geração por patamar no estágio de entrega, e não ao compromisso antecipado. Para restringir o próprio compromisso, use anticipated_decision(7).
+thermal.PostStudyBoundMissing = UTE "ANGRA 1" (id=7): o estágio 5 é decidido dentro do estudo e precisa de uma linha de post_study_bounds em boundary_conditions.json.
+thermal.FixedCommitmentsDoNotTilePostStudyStages = UTE "ANGRA 1" (id=7): commitments não cobrem os estágios pós-estudo [4, 5] com cobertura 1.0; declare o compromisso fixo de cada um (um compromisso de 0 MW é explícito).
+thermal.CommitmentsCoverStudyDecidedStages = UTE "ANGRA 1" (id=7): commitments cobrem os estágios pós-estudo [4, 5], que o próprio estudo decide; um valor fixo declarado ali contradiz a decisão do próprio estudo. Remova a janela ou aumente a antecedência de anticipated_config para que a entrega passe a ser decidida antes do estudo.
+thermal.CommitmentsCoverStagesBeyondReach = UTE "ANGRA 1" (id=7): commitments cobrem os estágios pós-estudo [4, 5], além do alcance de decisão da usina, onde a representação não é possível. Remova a janela ou encurte a antecedência de anticipated_config para que a entrega fique dentro do alcance.
+
+# case: Pumping
+pumping.SameEndpoints = usina elevatória 4 tem source_hydro_id == destination_hydro_id (10): uma usina elevatória deve transferir água entre dois reservatórios distintos
+pumping.EndpointNotOperating = usina elevatória 4: ativa no estágio 3 enquanto sua usina de origem UHE "FURNAS" (id=10) não está em operação nesse estágio (antes de entry_stage_id, a partir de exit_stage_id, ou em enchimento); uma usina elevatória só pode operar dentro das janelas de operação das usinas hidrelétricas de origem e de destino
+
+# case: BlockBounds
+block_bounds.BlockIdOutOfRange = UTE "ANGRA 1" (id=3): a linha de thermal_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+block_bounds.StageUnknown = UTE "ANGRA 1" (id=3): a substituição de thermal_bounds indica stage_id=9, que não é um estágio declarado do estudo
+block_bounds.BusDeficitSegmentDuplicate = barramento "SUDESTE" (id=1): penalty_overrides_bus_deficit define depth_mw de segment_index=0 duas vezes para stage_id=2, no nível do estágio
+block_bounds.ColumnDuplicate = UTE "ANGRA 1" (id=3): thermal_bounds define max_generation_mw duas vezes para stage_id=2, no nível do estágio
+block_bounds.BlockIdOnStorageBound = UHE "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 define min_storage_hm3 com block_id=1, mas os limites de armazenamento ficam no nível do estágio e não têm variável por patamar; remova o block_id ou mova o valor para uma linha no nível do estágio
+block_bounds.BlockIdOnFillingRate = UHE "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 define filling_min_rate_m3s com block_id=1, mas o cronograma de enchimento fica no nível do estágio e não tem variável por patamar; remova o block_id ou mova o valor para uma linha no nível do estágio
+block_bounds.BlockIdOnWaterWithdrawal = UHE "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 define water_withdrawal_m3s com block_id=1, mas a retirada de água fica no nível do estágio e não tem variável por patamar; remova o block_id ou mova o valor para uma linha no nível do estágio
+block_bounds.BlockIdOnAnticipatedThermal = UTE "ANGRA 1" (id=3): a linha de thermal_bounds em stage_id=2 traz block_id=1, mas a usina termelétrica declara anticipated_config; a sua decisão de compromisso é tomada no nível do estágio, enquanto a reconciliação do estágio de entrega compara os limites de cada patamar, de modo que limites por patamar podem tornar um compromisso válido impossível de satisfazer durante o treinamento
+block_bounds.BoundRaisesPlantCapacity = UHE "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 define max_turbined_m3s=600.5, acima do valor declarado de max_turbined_m3s da usina (500) em system/hydros.json; declare a usina com o valor final de max_turbined_m3s (pós-repotenciação) e adicione linhas de hydro_bounds que restrinjam os estágios anteriores ao seu valor real
+block_bounds.BoundAboveReservoirMaximum = UHE "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 define max_storage_hm3=1200.5, acima do max_storage_hm3 do reservatório (1000) em system/hydros.json; os limites de armazenamento de um estágio devem estar dentro do intervalo do reservatório
+block_bounds.BoundBelowReservoirMinimum = UHE "FURNAS" (id=3): a linha de hydro_bounds em stage_id=2 define min_storage_hm3=50.5, abaixo do min_storage_hm3 do reservatório (100) em system/hydros.json; os limites de armazenamento de um estágio devem estar dentro do intervalo do reservatório
+block_bounds.BoundRaisesGroupCapacity = grupo de unidades geradoras 2 da UHE "FURNAS" (id=3): a linha de hydro_unit_group_bounds em stage_id=1 define max_generation_mw=350.5, acima do valor declarado de max_generation_mw do grupo (300) em system/hydros.json; declare o grupo com o valor final de max_generation_mw (pós-repotenciação) e adicione linhas de hydro_unit_group_bounds que restrinjam os estágios anteriores ao seu valor real
+
+# case: BusDeficitOverrides
+bus_deficit_overrides.KeyIncomplete = barramento "SUDESTE" (id=1): curva de penalty_overrides_bus_deficit (stage_id=0, no nível do estágio) lista segment_index [0], mas o barramento tem 2 segmentos de déficit (intervalo válido: 0..2, cada um exatamente uma vez)
+bus_deficit_overrides.CurveInvalid = barramento "SUDESTE" (id=1): curva de penalty_overrides_bus_deficit (stage_id=0, block_id=1): segment_index=0: depth_mw deve ser >= 0.0; recebido -5
+
+# case: Scenarios
+scenarios.DeficitNotAboveGenerationViolation = Violação da ordenação de penalidades: max(deficit_segment_costs) (100.5) deve ser > generation_violation_below_cost (150.25) (ambos em $/MWh) -- 2 UHEs afetadas, pior caso: UHE "FURNAS" (id=3)
+scenarios.FlowViolationNotAboveResource = Violação da ordenação de penalidades: min(flow_violation_costs) (0.5) deve ser > max(resource_costs) (1) (ambos em $/(m³/s·h)) -- 2 UHEs afetadas, pior caso: UHE "FURNAS" (id=3)
+scenarios.FphaPriceNotAboveDeficitPlusGeneration = Violação da ordenação de preços da FPHA: fpha_violation_cost (5000) deve ser > max(deficit_segment_costs) (4000) + generation_violation_below_cost (2000) (todos em $/MWh) -- 6 pares (UHE, estágio) em estágios com FPHA, 2 UHEs afetadas, menor margem: UHE "FURNAS" (id=3) no estágio 1
+scenarios.FphaPlaneNegativeAtZeroTurbining = Plano da FPHA abaixo de zero com vazão turbinada nula: UHE "FURNAS" (id=3) -- 4 pares (estágio, plano) nos estágios 0-2, 5 ficam abaixo de 0 MW sem vazão turbinada e sem vertimento; o menor valor é -12.5 MW (estágio 1, plano 2, armazenamento 100 hm³), de modo que a usina hidrelétrica turbina água gerando 0 MW ou reporta fpha_violation_mw onde a vazão turbinada não consegue elevar o plano a 0 MW
+scenarios.InflowStdZero = UHE "FURNAS" (id=3) estágio 1: std_m3s é 0.0, o que indica afluência determinística (sem componente estocástico); verifique se isso é intencional
+scenarios.ArCoefficientSeasonUnresolved = UHE "FURNAS" (id=3): a verificação de estacionariedade do PAR não consegue resolver um período sazonal para os estágios [1, 2] com coeficientes AR de ordem não nula (sem season_definitions e sem season_id por estágio); adicione season_definitions a stages.json ou um season_id nos estágios afetados
+scenarios.ArCoefficientClosureSingular = UHE "FURNAS" (id=3): a verificação de estacionariedade do PAR constatou que o fechamento da autocorrelação periódica é singular para os coeficientes AR em inflow_ar_coefficients.parquet
+scenarios.ArCoefficientAutocorrelationOutOfRange = UHE "FURNAS" (id=3) período sazonal 2: a verificação de estacionariedade do PAR rejeitou inflow_ar_coefficients.parquet -- a autocorrelação implícita ρ(defasagem 1) = 1.5 está fora de [-1, 1]
+scenarios.ArCoefficientResidualVarianceNotPositive = UHE "FURNAS" (id=3) período sazonal 2: a verificação de estacionariedade do PAR rejeitou inflow_ar_coefficients.parquet -- a variância residual implícita r² = -0.25 é igual ou inferior ao piso numérico
+scenarios.ArCoefficientMonodromyNotStable = UHE "FURNAS" (id=3): a verificação de estacionariedade do PAR rejeitou inflow_ar_coefficients.parquet -- o raio espectral da monodromia periódica = 1.25 é igual ou superior a 1
+scenarios.ExternalSchemeWithoutData = a classe inflow usa o esquema 'external', mas nenhum dado de external_inflow_scenarios.parquet foi encontrado; o esquema external exige o arquivo de cenários correspondente
+scenarios.ExternalStageUnresolved = stage_id 5 não corresponde a nenhum estágio declarado do estudo; ids declarados de estágio do estudo: [0, 1]
+scenarios.ExternalDuplicateRow = a biblioteca externa de inflow tem uma linha duplicada no estágio 2 para scenario_id 1, entidade 5; cada (entidade, scenario_id) deve aparecer exatamente uma vez por estágio
+scenarios.ExternalScenarioIdSetMismatch = a biblioteca externa de inflow no estágio 2, entidade 5: o conjunto de scenario_id deve ser exatamente {0..2} (3 realizações); fora do intervalo [3], ausentes [1]
+scenarios.ExternalColumnCountDisagreement = as classes externas 'inflow' e 'load' divergem na contagem bruta de colunas no estágio 2: 3 vs 4; todas as classes externas que ocupam slot devem declarar um único eixo de realizações compartilhado
+scenarios.ExternalPrefixIncoherent = coerência de prefixo: as colunas 0 e 1 da classe externa 'inflow' (aresta 2->3) divergem no estágio 1, entidade 5: 1 vs 2.5; um nó reproduz o próprio histórico da coluna para a qual aponta, não o caminho misto
+scenarios.LoadFactorBlockNotInStage = LoadFactorEntry[4] tem block_id 9, que não está no conjunto de patamares [0, 1, 2] do estágio 1
+scenarios.EstimationWithoutSeasonDefinitions = season_definitions é obrigatório em stages.json ao estimar a partir de inflow_history.parquet; adicione uma seção season_definitions a stages.json
+scenarios.EstimationHydroWithoutHistory = UHE "FURNAS" (id=3) não tem observações em inflow_history.parquet, mas a estimação é necessária; adicione dados históricos de afluência para essa usina
+scenarios.EstimationFewObservations = UHE "FURNAS" (id=3) tem 2 observações no período sazonal 5 (mínimo recomendado: 5); a precisão da estimação pode ser insuficiente com tão poucas observações
+scenarios.EstimationHistoryYearsOutsideHistory = estimation.history_years (1990 a 2030) ultrapassa os anos de scenarios/inflow_history.parquet (2000 a 2020); restrinja o intervalo a esses anos
+scenarios.FillingScheduleShortOfDeadVolume = UHE "FURNAS" (id=3): o cronograma de enchimento é insuficiente para atingir o volume morto antes do estágio 4; a capacidade acumulada à taxa mínima nos estágios [1, 4) é 20.5 hm3, mas são necessários 80 hm3 (min_storage 100 - valor inicial 20)
+
+# case: Correlation
+correlation.DiagonalNotOne = grupo de correlação 'Basin': a entrada diagonal matrix[1][1] é 0.9, esperado 1.0 (±0.000000001); a diagonal da matriz de correlação deve ser 1.0
+correlation.OffDiagonalOutOfRange = grupo de correlação 'Basin': a entrada fora da diagonal matrix[0][1] é 1.5, fora do intervalo válido [-1.0, 1.0]; os coeficientes de correlação devem estar em [-1.0, 1.0]
+correlation.NotSymmetric = grupo de correlação 'Basin': a matriz de correlação não é simétrica em (0,1): matrix[0][1]=0.8, mas matrix[1][0]=0.5; a tolerância é 0.000000001
+correlation.MixedEntityTypes = grupo de correlação 'Basin': a entidade 1 tem o tipo 'inflow', mas a entidade 4 tem o tipo 'load'; todas as entidades de um grupo devem compartilhar o mesmo entity_type
+
+# case: Sobol
+sobol.OpeningCountNotPowerOfTwo = estágio 3: qmc_sobol com num_openings=50, que não é uma potência de 2; as sequências de Sobol têm uniformidade ótima em potências de 2 (considere 32 ou 64)
+
+# case: InflowSeeding
+inflow_seeding.NegativeRecord = 2 valores de inflow_history são negativos (o mais negativo é -30 m³/s em UHE "ITAIPU" (id=2)); aceitos como vazão incremental, e o método de não negatividade da afluência `truncation_with_penalty` permite que o PL eleve a afluência negativa até zero ao custo de penalties.json hydro.inflow_nonnegativity_cost
+inflow_seeding.AnnualComponentNotMonthly = o estudo fornece 12 linhas de componente anual de afluência com um ciclo sazonal semanal; o modelo PAR(p)-A (a extensão anual, de memória longa) é, por concepção, exclusivo do ciclo mensal — declare um ciclo sazonal mensal (`cycle_type` igual a `monthly` em `season_definitions` de 'stages.json') ou remova o componente anual
+inflow_seeding.ReadSlotUncovered = a tendência hidrológica do slot de defasagem 3 exige cobertura total (coverage == 1.0) na carga de dados, mas não está totalmente coberta para: UHE "FURNAS" (id=1), UHE "LAJES" (id=7); forneça janelas de inflow_history/recent_inflows que abranjam a ocorrência do período sazonal do slot 3
+inflow_seeding.UnreadSlotUncovered = a tendência hidrológica do slot de defasagem 11 não está totalmente coberta para: UHE "FURNAS" (id=1), UHE "LAJES" (id=7); o slot 11 excede max(max_AR_order, L_state - n_fin) e nunca é lido na fronteira terminal, de modo que a tendência parcial ou nula nele é inofensiva
+inflow_seeding.ConditioningPastStudyStart = UHE "FURNAS" (id=1): a janela de recent_inflows [2025-12-01, 2026-02-01) se estende além do início do estudo 2026-01-01, para dentro do próprio estudo resolvido; uma janela de condicionamento deve ficar inteiramente no período pré-estudo
+inflow_seeding.PartialCurrentPeriod = UHE "FURNAS" (id=1): o período em andamento [2026-01-01, 2026-01-15) tem apenas a fração 0.5 coberta por inflow_history/recent_inflows; a tendência hidrológica do acumulador reflete esse período parcial
+inflow_seeding.FirstSeasonUnresolved = UHE "FURNAS" (id=1), UHE "LAJES" (id=7): as defasagens iniciais de afluência são inicializadas em 0 — nenhum período sazonal pode ser resolvido; forneça season_map/season_id ou recent_inflows
+
+# case: PostStudyCalendar
+post_study_calendar.StageSpanNotPositive = o estágio pós-estudo que começa em 2024-02-01 tem duration_hours 0.5, valor que é arredondado para um intervalo não positivo de dias inteiros; declare uma duração de pelo menos um dia.
+post_study_calendar.FirstStageNotAtStudyEnd = o primeiro estágio pós-estudo começa em 2024-02-01, mas o horizonte de estudo termina em 2024-01-01; o calendário pós-estudo deve começar exatamente no fim do horizonte de estudo.
+post_study_calendar.CalendarWithoutStudyStages = stages.json declara um calendário pós-estudo, mas o estudo não tem estágios do estudo para ancorar o calendário pós-estudo.
+post_study_calendar.StagesNotContiguous = os estágios pós-estudo não são contíguos em datas: o estágio que começa em 2024-02-01 termina em 2024-02-15, mas o próximo estágio começa em 2024-03-01; cada estágio deve terminar exatamente onde o próximo começa.
+
+# case: PostStudyFormat
+post_study_format.TravelTimeArcWithoutWaterCalendar = o caso declara um arco com tempo de viagem sem um calendário da água, de modo que o calendário térmico é estendido para cobrir o tempo de viagem; esse comportamento alternativo está obsoleto e 'boundary_conditions.json' o recusa: ao converter o caso, declare `post_study_water_stages` em 'stages.json' (o calendário térmico estendido com cópias do seu último estágio dá os mesmos resultados)
+post_study_format.ThermalPairIncomplete = post_study_stages.json declara `thermal_stages` sem `thermal_bounds`; `thermal_stages` e `thermal_bounds` devem ser declarados juntos (uma lista vazia conta como declarada).
+post_study_format.CalendarsWithLegacyFileSet = stages.json declara uma lista post_study_*, mas o caso lê suas condições de contorno do conjunto de arquivos obsoleto initial_conditions.json, que a ignora; mova as condições de contorno para boundary_conditions.json ou remova a lista.
+post_study_format.ThermalCalendarUnused = stages.json declara `post_study_thermal_stages`, mas nenhuma usina termelétrica tem despacho antecipado; a chave não tem efeito sem uma usina termelétrica com despacho antecipado.
+post_study_format.WaterCalendarMissing = stages.json omite `post_study_water_stages`, mas a UHE "LAJES" (id=3) declara um arco com tempo de viagem; declare um calendário da água que cubra o seu travel_time_hours.
+post_study_format.WaterCalendarUnused = stages.json declara `post_study_water_stages`, mas nenhuma usina hidrelétrica declara um arco com tempo de viagem; a chave não tem efeito sem um arco com tempo de viagem.
+post_study_format.WaterCalendarShort = `post_study_water_stages` cobre 48 h, mas a UHE "LAJES" (id=3) declara um arco com tempo de viagem de 72.5 h; estenda o calendário da água para pelo menos 72.5 h.
+
+# case: TravelTime
+travel_time.NotFiniteOrNegative = UHE "FURNAS" (id=3): travel_time_hours deve ser finito e >= 0.0, mas o valor recebido é -1.5
+travel_time.ZeroTreatedAsUndeclared = UHE "FURNAS" (id=3): travel_time_hours == 0.0 é tratado como não declarado (transferência instantânea); nenhum arco entre estágios é criado
+travel_time.Negligible = UHE "FURNAS" (id=3): travel_time_hours (2.5) é desprezível em relação à duração de todos os estágios do estudo (máx t_v/h_t = 0.0035 < 0.01); considere não declarar esse arco
+travel_time.BeyondHorizon = UHE "FURNAS" (id=3): travel_time_hours (2000) excede o horizonte de estudo restante a partir do estágio 1; o arco é economicamente inerte do estágio 1 em diante
+travel_time.DefluencesUncovered = UHE "FURNAS" (id=3): o arco declarado (travel_time_hours=72) exige janelas de past_defluences que cubram (0, 72] horas antes do início do estudo 2024-01-01; a cobertura alcança apenas 48 horas, deixando (48, 72] sem cobertura — forneça janelas de defluência pré-estudo contíguas que terminem em 2024-01-01 e recuem 72 horas
+travel_time.DefluenceFutureDated = UHE "FURNAS" (id=3): a janela de past_defluences [2023-12-25, 2024-01-08) termina após o início do estudo 2024-01-01; uma janela de defluência deve ser inteiramente pré-estudo
+travel_time.HeterogeneousConfluence = UHE "ITAIPU" (id=9): a confluência cronológica com tempos de viagem heterogêneos não é suportada na v1 — 2 arcos declarados alimentam essa usina de jusante com travel_time_hours diferentes (UHE "FURNAS" (id=3) (travel_time_hours=24), UHE "TUCURUI" (id=4) (travel_time_hours=48.5)); alinhe os travel_time_hours dos arcos ou mantenha todos os estágios do estudo no modo paralelo
+travel_time.DownstreamNotOperating = UHE "ITAIPU" (id=9): o arco declarado da UHE "FURNAS" (id=3) (travel_time_hours=72) libera água no estágio 0 (janela de chegada [estágio 0, estágio 1]) enquanto a UHE "ITAIPU" (id=9) ainda não entrou em operação (Operating) nesse estágio (PreFilling/Filling, ou antes de entry_stage_id); um curto-circuito no mesmo estágio não consegue levar uma entrega atrasada a uma linha de balanço inexistente
+
+# case: Constraints
+constraints.BlockReferenceOutOfRange = Constraint "storage_cap": o termo de expressão `hydro_turbined(3, 5)` referencia o patamar 5, que não existe no estágio 2 (K = 3)
+constraints.EvaporationBlockPastStageLevel = Constraint "storage_cap": a referência de evaporação por patamar `hydro_evaporation(3, 2)` no estágio 2 indica o patamar 2, além da evaporação no nível do estágio, o que exige o modo de patamares cronológicos (o estágio 2 é paralelo, com 3 patamares); use o patamar 0 ou nenhum patamar
+constraints.EvaporationReferenceAmbiguous = Constraint "storage_cap": a referência `hydro_evaporation(3)` no nível do estágio, no estágio cronológico 2, é ambígua — a evaporação é por patamar nesse estágio (K = 3); nomeie um patamar, por exemplo `hydro_evaporation(3, 0)`
+constraints.StorageReferenceInterior = Constraint "storage_cap": a referência de armazenamento por patamar `hydro_storage_initial(3, 1)` no estágio 2 corresponde a uma fronteira interior, o que exige o modo de patamares cronológicos (o estágio 2 é paralelo, com 3 patamares)
+constraints.CeilingProductivityMismatch = Constraint "storage_cap": combina max_stored_energy(3) com equivalent_productivity(3) para a UHE "FURNAS" (id=3); os dois diferem em escopo ou avaliador e não se cancelariam. O coeficiente correspondente a max_stored_energy é integrated_accumulated_productivity.
+constraints.MixedEnergyUnits = Constraint "storage_cap": mistura tags em MWh (max_stored_energy_mwh) com tags brutas de produtibilidade (accumulated_productivity, equivalent_productivity); as duas unidades diferem por um fator de 10^6/3600. Use uma única família em toda a restrição.
+constraints.StageVolumeNonAmountTerm = Constraint "storage_cap": `hydro_turbined(3, 0)` (de @outflow, @spill) não pode aparecer junto de um termo de volume do estágio; uma restrição assim aceita apenas volumes do estágio, hydro_storage e hydro_storage_* ou hydro_useful_volume_* sem argumento de patamar
+constraints.StageVolumePerBlockParameter = Constraint "storage_cap": o parâmetro `@cap` é per_stage_block; uma restrição com um termo de volume do estágio não aceita coeficiente nem limite que varie por patamar
+constraints.StageVolumeBlockDataRead = Constraint "storage_cap": `hydro_availability(3)` não pode aparecer junto de um termo de volume do estágio; uma restrição assim não lê hydro_availability nem bus_load_value sem argumento de patamar
+constraints.StageVolumeBlockBoundRow = Constraint "storage_cap": a linha de limites em stage_id=2 tem block_id=1; uma restrição com um termo de volume do estágio aceita uma linha por estágio com block_id nulo
+
+# case: extra
+block_bounds.BlockIdOutOfRange subject=Named(EntityLabel { kind: Thermal, name: Some("ANGRA 1"), id: EntityId(3) }) group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = UTE "ANGRA 1" (id=3): a linha de bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+block_bounds.BlockIdOutOfRange subject=Named(EntityLabel { kind: Hydro, name: Some("FURNAS"), id: EntityId(3) }) group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = UHE "FURNAS" (id=3): a linha de bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+block_bounds.BlockIdOutOfRange subject=Named(EntityLabel { kind: Bus, name: Some("SE"), id: EntityId(3) }) group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = barramento "SE" (id=3): a linha de bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+block_bounds.BlockIdOutOfRange subject=ById { family: Line, id: 3 } group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = linha 3: a linha de bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+block_bounds.BlockIdOutOfRange subject=ById { family: Pumping, id: 3 } group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = usina elevatória 3: a linha de bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+block_bounds.BlockIdOutOfRange subject=ById { family: Contract, id: 3 } group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = contrato de energia 3: a linha de bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+block_bounds.BlockIdOutOfRange subject=ById { family: GenericConstraint, id: 3 } group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = restrição genérica 3: a linha de bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+block_bounds.BlockIdOutOfRange subject=ById { family: NonControllableSource, id: 3 } group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = fonte não despachável 3: a linha de bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+thermal.CommitmentsCoverStagesBeyondLead thermal=ANGRA 1 (id=7) legacy_format=false leading_stage_count=1 stage_ids=[1] = UTE "ANGRA 1" (id=7): commitments cobrem o id de estágio do estudo [1], além do 1 estágio de entrega inicial derivado do calendário; uma janela de compromisso não pode cobrir um estágio do estudo que o próprio estudo decide. Encurte a antecedência de anticipated_config da usina para que sua janela fique dentro do 1 estágio de entrega inicial.
+thermal.CommitmentsMissing thermal=ANGRA 1 (id=7) legacy_format=true = UTE "ANGRA 1" (id=7): falta uma entrada em initial_conditions.past_anticipated_commitments; toda usina termelétrica com despacho antecipado deve ter ao menos uma janela de compromisso
+thermal.CommitmentsForUnanticipatedThermal thermal=ANGRA 1 (id=7) legacy_format=true = UTE "ANGRA 1" (id=7): é referenciada em past_anticipated_commitments, mas não é uma usina termelétrica com despacho antecipado (anticipated_config é None ou a usina termelétrica não existe)
+thermal.CommitmentsMissing thermal=ANGRA 1 (id=7) legacy_format=false = UTE "ANGRA 1" (id=7): nenhum compromisso de despacho em boundary_conditions.json; toda usina termelétrica com despacho antecipado deve ter ao menos uma janela de compromisso
+thermal.CommitmentsForUnanticipatedThermal thermal=ANGRA 1 (id=7) legacy_format=false = UTE "ANGRA 1" (id=7): é referenciada em commitments, mas não é uma usina termelétrica com despacho antecipado (anticipated_config é None ou a usina termelétrica não existe)
+hydro.FillingSeedNotBelowDeadVolume hydro=FURNAS (id=3) legacy_format=true seed=120.5 min_storage_hm3=100.0 = UHE "FURNAS" (id=3): valor inicial de filling_storage (120.5) deve estar em [0, min_storage_hm3) = [0, 100); o valor inicial deve ser estritamente menor que o volume morto
+hydro.FillingSeedNotBelowDeadVolume hydro=FURNAS (id=3) legacy_format=false seed=120.5 min_storage_hm3=100.0 = UHE "FURNAS" (id=3): valor inicial de storage_hm3 em boundary_conditions.json (120.5) deve estar em [0, min_storage_hm3) = [0, 100); o valor inicial deve ser estritamente menor que o volume morto
+library_warning sddp.setup.anticipated_thermal_sub_stage_lead thermal_id=7 thermal_name=Angra stage=3 = Some("usina termelétrica com despacho antecipado 7 (Angra): o estágio 3 resulta em uma antecedência de subestágio K=0 (lead_stages == 0 neste estágio); nenhuma antecipação se aplica e a geração desta usina é despachada como geração térmica comum, sem restrições")

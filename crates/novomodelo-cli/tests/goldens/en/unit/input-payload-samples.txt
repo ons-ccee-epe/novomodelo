@@ -1,0 +1,310 @@
+# case: parse-detail
+ParseDetail::Json = expected value at line 1 column 7
+ParseDetail::Parquet = Parquet error: bad footer
+ParseDetail::ReportSerialization = JSON serialization failed: key must be a string
+
+# case: schema-reason.Common
+InvalidIsoDate = '2024-13-01' is not a valid ISO-8601 date (YYYY-MM-DD)
+DuplicateId = duplicate id 7 in thermals array
+MustBeNonNegative = limits.min_mw must be >= 0.0, got -2.5
+UpperBelowLower = max_mw (5) must be >= min_mw (10)
+MustBeFinitePositive = lead_time_hours must be finite and > 0.0, got 0
+ValueNotFinite = value must be finite, got NaN
+WindowEndNotAfterStart = post_study_stages[2]: end_date must be after start_date for thermal_id 4 (start_date=2024-02-01, end_date=2024-01-01)
+WindowValueNotFinite = post_study_stages[1].min_mw must be a finite number, got inf
+OverlappingWindows = post_study_stages: overlapping windows for thermal_id 4: entry [0] ends on 2024-03-01 but entry [1] starts on 2024-02-01
+ValueNotNonNegativeFinite = value must be non-negative and finite, got -1
+ValueNull = value must not be null
+DuplicateStartDate = duplicate start_date 2024-01-01 in stages
+ReferenceCycle = named-expression reference cycle detected: a -> b -> a
+
+# case: schema-reason.Boundary
+DuplicateWindowStart = duplicate (thermal_id 7, start_date 2026-01-01) in thermals[0].commitments
+BoundValueNotFinite = min_mw must be a finite number, got NaN
+MaxBelowMinForCell = max_mw (5) must be >= min_mw (10) for thermal_id 1, stage_id 3
+DuplicateListId = duplicate hydro_id 5 in hydros
+UnknownPostStudyStage = stage_id 99 is not a post_study_thermal_stages id in stages.json (declared: [121, 122])
+
+# case: schema-reason.Column
+RetiredColumn = column "residual_std_ratio" is no longer read; it is derived from the AR coefficients at load; remove the column
+UnknownColumnSuggestion = unknown column "max_turbined_m3"; did you mean "max_turbined_m3s"?
+UnknownColumn = unknown column "spill"; the columns this file may carry are hydro_id, stage_id, mean_m3s
+MissingColumn = missing required column "hydro_id"
+WrongColumnType = column "hydro_id" has type Utf8 but Int32 is required
+
+# case: schema-reason.Config
+ForwardPassCountMissing = a forward-pass count is required via training.selection
+RequiredFieldMissing = required field is missing
+IterationLimitRuleMissing = must contain an iteration_limit rule
+OpeningsOutsideTraining = openings is only valid under training.scenario_source, not simulation.scenario_source
+HistoricalYearsUnused = historical_years is specified but no class uses the 'historical' scheme
+HistoricalSchemeNotInflow = historical scheme is only valid for the inflow class
+SeedRequired = seed is required when any class uses out_of_sample or external scheme
+RangeFromAfterTo = range 'from' (2010) must be <= 'to' (1990)
+CheckpointIntervalZero = must be at least 1 when policy.checkpointing.enabled is true; got 0
+OverrideBaseNotObject = base config must be a JSON object
+OverrideKeyEmptySegment = override key has an empty path segment: `training..seed`
+CheckpointForeignEntry = refusing to write a checkpoint: out/policy/notes.txt, found in out/policy, is not part of a checkpoint (manifest.bin, metadata.json, cuts/, basis/, states/); move it elsewhere or write the checkpoint to another directory
+PolicyPathCoversOutputDir = ".." names the output directory or one of its ancestors, which a checkpoint write would replace; choose another directory, such as "./policy"
+PolicyPathInRemovedDir = "training" lies inside training, which a run removes whole before writing its outputs; choose a directory that neither contains nor lies inside it, such as "./policy"
+PolicyPathInWrittenDir = "simulation" names simulation, which holds files a run writes and a checkpoint write would replace; choose a directory that neither names nor contains it, such as "./policy"
+ForwardPassExportWithoutTraining = forward passes are exported only by a run that trains, but training.enabled is false; set training.enabled to true or remove exports.forward_passes
+IterationCountZero = count must be at least 1
+IterationIntervalZero = interval_iterations must be at least 1
+IterationListEmpty = values is empty; list at least one iteration
+IterationListHoldsZero = iterations start at 1; remove 0 from values
+IterationListedTwice = iteration 3 is listed more than once; list each iteration once
+IterationListNotIncreasing = values must be in increasing order, but 2 follows 4; sort the list
+IterationAboveLimit = iteration 6 is above the largest iteration_limit (5) in training.stopping_rules, so the run never reaches it; remove it or raise the limit
+
+# case: schema-reason.Constraints
+NoRoomForDataIds = the scalar-parameter ids leave no room for the data terms and selectors of the constraints
+NoRoomForSelectors = the scalar-parameter ids leave no room for the selectors of the constraints
+SlackSetWhileDisabled = slack.penalty_basis is set but slack.enabled is false
+SlackPenaltyMissing = slack.enabled is true but slack.penalty is absent
+SlackPenaltyNotPositive = slack.penalty must be > 0.0 when enabled, got -3.5
+SlackPenaltyBasisMissing = slack.enabled is true but slack.penalty_basis is absent: use "per_hour" for a row in MW or m³/s, "per_unit" for a row in MWh or hm³
+DuplicateNamedExpression = duplicate named expression "total_flow" in expressions array
+NameSharedWithParameter = name "total_flow" is declared as both a scalar parameter and a named expression; the "@name" namespace is shared
+ValueBelowZero = value must be >= 0.0, got -2.5
+ValueNotFiniteNonNegative = value must be finite and >= 0.0, got -50
+
+# case: schema-reason.Expression
+UnexpectedJoinCharacter = `@vaz`: unexpected character '&' at position 8; conditions join comparisons with 'and'
+AtWithoutIdentifier = `@vaz`: @ must be followed by an identifier at position 7
+InvalidNumberLiteral = `@vaz`: invalid number literal "1.2.3" at position 4
+NonFiniteLiteral = `@vaz`: numeric literal 1e999 is not finite
+UnexpectedCharacter = `@vaz`: unexpected character '#' at position 2
+ChainedComparison = `@vaz`: a comparison relates exactly two expressions; join comparisons with 'and' or 'or'
+EmptyExpression = `@vaz`: expression must not be empty
+UnexpectedAfterCondition = `@vaz`: unexpected name "hydro_generation" after a complete condition
+UnexpectedInsteadOfComparison = `@vaz`: unexpected name "hydro_generation"; expected a comparison operator (<, <=, >, >=, ==)
+ExpectedComparison = `@vaz`: expected a comparison operator (<, <=, >, >=, ==)
+SecondRelationalOperator = `@vaz`: a generic constraint expression carries at most one relational operator (<=, >=, ==); an inline double-relational range is not supported — split into two constraints
+BareComparison = `@vaz`: bare '<' is not a valid operator in a constraint expression; use '<=' for a relational bound
+UnexpectedAfterExpression = `@vaz`: unexpected name "hydro_generation" after a complete expression
+ExpectedOperand = `@vaz`: expected an operand
+ExpectedOpenParenthesis = `@vaz`: expected '(' after variable name "hydro_generation"
+MissingClosingParenthesis = `@vaz`: missing closing parenthesis
+NestingTooDeep = `@vaz`: expression nests deeper than 256 levels
+RelationalNotAtTopLevel = `@vaz`: a relational operator is only allowed at the top level
+UnexpectedToken = `@vaz`: unexpected name "hydro_generation"
+IfArity = `@vaz`: if() takes exactly three arguments: a condition and two expressions
+PairSharedByLines = `@vaz`: buses 3 and 7 are connected by more than one line, so (source_bus=3, target_bus=7) does not identify a single line; reference the intended line by its id, or sum the lines with a named expression
+NoLineForPair = `@vaz`: no line connects buses source_bus=3 and target_bus=7
+AnticipatedDecisionBlock = `@vaz`: variable "anticipated_decision" is a stage-level scalar and does not accept a block_id — write "anticipated_decision(5)", not "anticipated_decision(5, ...)"
+UnknownVariable = `@vaz`: unknown variable name "no_such_term": not a recognised LP variable name
+BlockArgumentRejected = `@vaz`: variable "hydro_storage" does not accept a block argument
+BusSelectorRejected = `@vaz`: variable "hydro_generation" does not accept a bus selector; only "hydro_turbined" and "hydro_generation" accept a "bus=" argument
+ArgumentNotNonNegativeInteger = `@vaz`: entity_id must be a non-negative integer, got -1.5 in variable "hydro_generation"
+EmptyArgumentList = `@vaz`: variable "hydro_generation" has an empty argument list
+EntityIdExpected = `@vaz`: expected integer entity_id in variable "hydro_generation"
+BlockAfterBus = `@vaz`: positional block argument must precede the named "bus=" argument in variable "hydro_generation"
+RepeatedBlockArgument = `@vaz`: repeated block argument in variable "hydro_generation"
+RepeatedBusArgument = `@vaz`: repeated "bus=" argument in variable "hydro_generation"
+PairFormAfterPositional = `@vaz`: the (source_bus=, target_bus=) pair form is only accepted on "line_exchange" or "line_flow" as its sole argument, e.g. "line_exchange(source_bus=3, target_bus=7)"; it cannot follow a positional argument in "hydro_generation"
+UnknownNamedArgument = `@vaz`: unknown named argument "unit_group" in variable "hydro_generation": only "bus" is supported
+DataTermNotVariable = `@vaz`: "bus_load_value" is a data term, not an LP variable
+NotADataTerm = `@vaz`: "hydro_generation" is not a data term
+ScalarParameterCannotRead = `@vaz`: "hydro_availability" reads a plant capacity, which a scalar parameter cannot read
+DataTermWithoutId = `@vaz`: data term "bus_load_value" has no parameter id
+PairFormNotAccepted = `@vaz`: the (source_bus=, target_bus=) pair form addresses a line by its endpoint buses and is only accepted on "line_exchange" or "line_flow", not "hydro_generation"
+PairFormKeyExpected = `@vaz`: expected "source_bus" or "target_bus" in "line_flow" pair form; write "line_flow(source_bus=X, target_bus=Y)"
+PairBusNotNonNegativeInteger = `@vaz`: source_bus must be a non-negative integer, got 2.5 in "line_flow"
+RepeatedPairArgument = `@vaz`: repeated "target_bus=" argument in "line_flow"
+PairFormIncomplete = `@vaz`: the "line_flow" pair form requires both "source_bus=" and "target_bus="; write "line_flow(source_bus=X, target_bus=Y)"
+RelationalInNamedExpression = `@vaz`: a named expression cannot contain a relational operator
+RelationalInScalarExpression = `@vaz`: a scalar-parameter expression cannot contain a relational operator
+IfInActivationCondition = `@vaz`: an activation condition cannot use if()
+NoRoomForIfSelectors = `@vaz`: the scalar-parameter ids leave no room for the if() selectors of this constraint
+IfConditionReadsVariable = `@vaz`: an if() condition may read only data, not an LP variable
+UnknownName = `@vaz`: unknown name "@E": no scalar parameter or named expression with this name was declared
+NotLinearThroughNamed = `@vaz`: product of LP variables is not linear ("@E" is the named expression at expressions[1], which contains LP variables)
+IfNotSupportedHere = `@vaz`: `if()` is not supported in this expression context
+ConditionReadsVariable = `@vaz`: a condition may read only data, not an LP variable
+BranchesDiffer = `@vaz`: the branches of if() may differ only in constants and data
+CapacityScalesVariable = `@vaz`: hydro_availability cannot scale an LP variable: a plant capacity moves only into the bounds
+CapacityInCondition = `@vaz`: a condition cannot read hydro_availability: it is the capacity of a plant, resolved per stage and block, not a scenario value
+UnknownScalarParameter = `@vaz`: unknown scalar parameter "@E"; a named expression cannot appear in a scalar-parameter expression
+VariableInScalarExpression = `@vaz`: an LP variable cannot appear in a scalar-parameter expression
+ProductOfVariables = `@vaz`: product of LP variables is not linear
+DivisionByVariable = `@vaz`: division by an expression containing LP variables
+ComposingNamed = `@vaz`: the branches of if() may differ only in constants and data (composing "@E", the named expression at expressions[1])
+NamedReferenceTooLarge = `@vaz`: named-expression reference "@E" expands to more than 100000 coefficient operations; this indicates an exponential reference pattern (e.g. a doubling chain "@e = @prev + @prev")
+ExpressionTooLarge = `@vaz`: expression expands to more than 100000 coefficient operations
+NamedExpressionCycle = `@vaz`: named-expression reference cycle detected
+NonFiniteValue = `@vaz`: evaluates to a non-finite value (inf)
+DivisionByZero = `@vaz`: division by zero
+
+# case: schema-reason.HydroPhysics
+TailraceOutflowBoundsInverted = upper bound must be >= lower bound, got outflow_max_m3s=500 < outflow_min_m3s=1000
+CoefficientNotFinite = coefficient must be finite, got NaN
+
+# case: schema-reason.Hydros
+UnitGroupsRequired = unit_groups is required: declare at least one group with id, name, bus_id, min/max_generation_mw and min/max_turbined_m3s
+MustBeAtLeastZero = min_storage_hm3 must be >= 0, got -1.5
+StorageBoundsInverted = min_storage_hm3 (200) must be <= max_storage_hm3 (100)
+MustBeFiniteAtLeastZero = own_outflow_factor must be finite and >= 0, got NaN
+InfluenceListedTwice = Hydro "LAJES" (id=3) is listed more than once in outflow_influences
+InfluenceListsItself = the hydro lists itself in outflow_influences; a hydro's own outflow is set by own_outflow_factor, not by listing itself
+EvaporationArrayLength = evaporation coefficients_mm must have exactly 12 elements (one per calendar month), got 11
+ReferenceVolumeNotFinite = evaporation reference_volumes_hm3[4] must be finite, got inf
+ReferenceVolumeBelowMin = evaporation reference_volumes_hm3[0] (5) must be >= min_storage_hm3 (10)
+ReferenceVolumeAboveMax = evaporation reference_volumes_hm3[11] (150.5) must be <= max_storage_hm3 (100)
+
+# case: schema-reason.Legacy
+InvalidWindowDate = recent_observations[0].start_date '2024-13-01' is not a valid ISO 8601 date (expected YYYY-MM-DD)
+DurationNotPositive = duration_hours must be a finite number > 0.0, got 0
+StageIndexOutOfRange = post_study_stage_index 3 is out of range for 2 post-study stage(s)
+DuplicateThermalBound = duplicate (thermal_id 4, post_study_stage_index 1) in thermal_bounds
+DuplicateHydroId = duplicate hydro_id 7 in storage
+HydroInBothArrays = hydro_id 7 appears in both storage and filling_storage; a hydro must appear in exactly one of the two arrays
+
+# case: schema-reason.Penalties
+Penalty = penalty value must be > 0.0, got 0
+LinePenalty = penalty value must be > 0.0, got 0 (line 7, stage 4)
+NcsPenalty = penalty value must be >= 0.0, got -1.5 (ncs 3)
+StagePenalty = Hydro (id=124), stage 4: penalty value must be finite, got NaN
+DeficitCurve = depth_mw must be >= 0.0, got -5
+
+# case: schema-reason.Production
+DuplicateHydro = duplicate hydro_id 7 — each hydro may appear at most once
+StageRangeInverted = stage_ranges entry has start_stage_id (10) > end_stage_id (5); start_stage_id must be <= end_stage_id
+ProductivityWithFpha = productivity_mw_per_m3s must not be set when model is 'fpha'
+ProductivityInvalid = productivity_mw_per_m3s must be finite and non-negative, got -1.5
+FphaCountNegative = volume_discretization_points must be non-negative, got -3 for hydro_id 7
+FphaValueNotPositive = spillage_fit_max_m3s must be finite and > 0.0, got 0 for hydro_id 7
+VolumeBoundAndPercentile = mutually exclusive bounds: volume_min_hm3 and volume_min_percentile cannot both be set; use absolute bounds OR percentiles, not both
+ReferenceVolumeBoth = mutually exclusive fields: volume_hm3 and percentile cannot both be set; use an absolute volume OR a percentile, not both
+ReferenceVolumeNeither = reference_volume must set exactly one of volume_hm3 or percentile
+PercentileOutOfRange = percentile must be finite and in [0.0, 1.0], got 1.5
+AngleToleranceOutOfRange = angle tolerance_deg must be finite and in [0, 90], got 95
+DistanceToleranceInvalid = distance tolerance_pct must be finite and >= 0, got -1
+DistanceSamplesZero = distance n_samples must be >= 1, got 0
+ProductivityValueInvalid = value must be finite and non-negative (>= 0.0), got -2
+DuplicateProductivityKey = duplicate (hydro_id=3, stage_id=NULL) key
+
+# case: schema-reason.ScalarParameters
+DuplicateParameterId = duplicate id 7
+EmptyName = name must not be empty
+NameHasOuterWhitespace = name must not have leading or trailing whitespace, got " rho "
+DuplicateName = duplicate name "rho_eq_h1"
+PayloadFieldForOtherKind = "values" is only valid for kind "per_stage" or "seasonal", not "constant"
+KindRequiresField = "expression" kind requires an "expression" field
+KindRequiresEntry = "per_stage" kind requires at least one entry
+DuplicateStageValue = duplicate stage_id 3 in per_stage values
+StageValuesNotContiguous = per_stage values must have contiguous stage_ids starting at 0; expected stage_id 1 but got 2
+StageValueNotFinite = value for stage_id 4 must be finite, got NaN
+DuplicateSeasonValue = duplicate season_id 5 in seasonal values
+SeasonValueNotFinite = value for season_id 6 must be finite, got inf
+DuplicateStageBlockValue = duplicate (stage_id, block_id) pair (0, 2) in per_stage_block values
+StageBlockValueNotFinite = value for (stage_id 1, block_id 0) must be finite, got -inf
+
+# case: schema-reason.Scenarios
+MeanOutOfUnitRange = value must be finite and in [0, 1], got 1.5
+WindowedColumnsRequired = scenarios/inflow_history.parquet must carry windowed "start_date"/"end_date" columns; a point-dated "date" column is not read
+InvalidDate32 = cannot convert date32 value 2147483647 to a valid calendar date
+DuplicateFactorEntry = duplicate (bus_id=3, stage_id=12) in load_factors
+BlockFactorInvalid = factor must be finite, >= 0.0 and not -0.0, got -0
+DuplicateAnnualRow = duplicate row for (hydro_id=1, stage_id=0)
+OrphanedRows = orphaned AR coefficients for (hydro_id=5, stage_id=0), (hydro_id=7, stage_id=3) have no matching inflow_seasonal_stats row
+NullInNonNullColumn = null value in non-null column annual_mean_m3s
+ValueNotFiniteStrict = value must be finite (NaN and ±infinity are rejected), got NaN
+AnnualStdNotPositive = value must be finite and > 0.0 (sample std must be positive), got 0
+LagBelowOne = lag must be >= 1 (1-based), got 0
+EntityCountMismatch = dimension mismatch: expected 2 entities, found 3
+StageCountMismatch = stage count mismatch: expected 3 stages, found 2
+OpeningCountMismatch = opening count mismatch for stage 1: declared 2 openings, found 3
+OpeningCountOverflow = opening count 4294967296 exceeds u32::MAX
+MissingOpeningIndices = missing opening indices for stage 1
+
+# case: schema-reason.ScenariosExternal
+NegativeStageId = stage_id must be >= 0, got -2
+NegativeScenarioId = scenario_id must be >= 0 (0-based), got -1
+FieldNotFinite = value_m3s must be finite, got NaN
+DuplicateRow = duplicate row: stage_id=3, scenario_id=1, hydro_id=7
+NoProfiles = at least one correlation profile must be defined
+UnknownProfile = profile_name "nonexistent" not found in profiles
+RowCountMismatch = matrix row count (2) must equal entity count (3)
+MatrixNotSquare = matrix is not square: row 1 has 1 columns but expected 2
+CorrelationOutOfRange = correlation value -1.5 is outside [-1.0, 1.0]
+DiagonalNotOne = diagonal entry at [0][0] must be 1.0, got 0.9
+MatrixNotSymmetric = matrix is not symmetric: m[0][1]=0.8 vs m[1][0]=0.7
+
+# case: schema-reason.Stages
+ScenarioSourceMoved = the 'scenario_source' field has moved from stages.json to config.json (training.scenario_source / simulation.scenario_source). Remove it from stages.json.
+PreStudyIdCollides = pre_study_stages id -1 collides with a study stage id
+StageIdCollides = post_study_water_stages id 5 collides with another stage id
+StageIdNotAboveStudy = post_study_water_stages id 3 must exceed the largest study stage id 11
+NumOpeningsZero = num_openings must be > 0
+NumOpeningsMissing = num_openings is required
+BlockHoursNotPositive = block hours must be > 0.0, got 0
+BlockIdsNotContiguous = block ids must be contiguous (0..2), got [0, 2]
+UnknownRiskMeasure = unrecognized risk measure string 'cvar'; expected "expectation" or a CVaR object
+CvarAlphaOutOfRange = cvar alpha must be in (0.0, 1.0], got 0
+CvarLambdaOutOfRange = cvar lambda must be in [0.0, 1.0], got 1.5
+PostStudyIdOutOfOrder = stage starting 2025-01-01 has id 13, expected 12 (the largest study stage id + 1 + its position in start_date order)
+TransitionWeightsInvalid = outgoing transition probabilities from source 0 sums to zero; a weight vector must have a positive, finite sum to normalize to 1.0
+CyclicGraphReserved = policy_graph type 'cyclic' is reserved and not yet supported; expected 'finite_horizon'
+UnknownCycleType = unknown cycle_type 'daily', expected 'monthly', 'weekly', or 'custom'
+InvalidDate = invalid date '2024/01/01', expected format YYYY-MM-DD
+EndNotAfterStart = end_date (2024-01-01) must be after start_date (2024-02-01)
+SeasonsOverlap = seasons 0 and 16 overlap within one resolution level; seasons whose spans differ by at most 7 days form one level and must not share a calendar day
+SeasonIdRequired = stage 6: declare an explicit season_id: a multi-resolution season_map cannot be auto-resolved
+SeasonIdMismatch = stage 7 declares season_id 5 but start_date 2024-03-01 resolves to season_id 2; declare 2, or omit season_id to derive it automatically
+
+# case: schema-reason.System
+LeadStagesZero = lead_stages must be >= 1, got 0
+
+# case: schema-reason.Cited
+Cited = Hydro "LAJES" (id=124): value must not be null
+
+# case: schema-reason.StageResolve
+StageResolve = stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]
+
+# case: schema-reason.Deserializer
+DeserializerWithPosition = invalid type: string "x", expected u8 at line 1 column 3
+DeserializerWithoutPosition = invalid type: string "x", expected u8
+
+# case: core-validation-error
+InvalidReference = Hydro "LAJES" (id=3) has invalid cross-reference in field 'bus_id': referenced Bus id 99 does not exist
+DuplicateId = duplicate Thermal id: 5
+CascadeCycle = hydro cascade contains a cycle: [1, 2, 3]
+InvalidFillingConfig = Hydro "FURNAS" (id=4) has invalid filling configuration: entry_stage_id is required
+MissingUnitGroups = Hydro "ITAIPU" (id=7) declares no unit groups: at least one unit group is required
+UnsortedModelTable = inflow_models is not sorted by its documented (id, stage_id) key: row 2 is out of order
+
+# case: constraint-reason.Findings
+Findings = [FileNotFound] system/hydros.json (hydro_042): required file 'system/hydros.json' not found in case directory
+
+# case: constraint-reason.SchemaPhaseIncomplete
+SchemaPhaseIncomplete = schema validation failed but no errors were collected
+
+# case: constraint-reason.SystemBuild
+SystemBuild = duplicate Bus id: 1\nHydro "FURNAS" (id=7) declares no unit groups: at least one unit group is required
+
+# case: constraint-reason.EstimationStatsMissing
+EstimationStatsMissing = manifest indicates inflow_seasonal_stats.parquet is present but system.inflow_models() is empty; no user stats available for partial estimation
+
+# case: constraint-reason.EstimationStatsUncovered
+EstimationStatsUncovered = partial estimation: AR coefficients were estimated for hydro(s) [1, 2] but inflow_seasonal_stats.parquet has no entry for them; all hydros with estimated AR must have user-provided stats
+
+# case: constraint-reason.ResidualDerivation
+ResidualDerivation.NoResolvableSeason = Hydro "LAJES" (id=7) stage_id=3 has AR order > 0 or an annual component but no resolvable season; cannot derive residual_std_ratio
+ResidualDerivation.SingularClosure = residual_std_ratio closure is singular for Hydro "LAJES" (id=7)
+ResidualDerivation.NonFiniteResidualRatio = derived residual_std_ratio is non-finite for Hydro "LAJES" (id=9) season=2: the coefficients imply a non-stationary process (implied residual variance 1 - sum(psi*rho) is negative)
+
+# case: deficit-curve-defect
+EmptyCurve = deficit_segments must not be empty
+SegmentCost = penalty value must be > 0.0, got 0
+LastSegmentCapped = the last deficit segment must have depth_mw: null (uncapped final segment)
+CostsNotIncreasing = deficit segment costs must be monotonically increasing: segment[1].cost (500) must be > segment[0].cost (5000)
+UncappedBeforeLast = only the last deficit segment may have depth_mw: null
+DepthNotFinite = depth_mw must be finite, got NaN
+DepthNegative = depth_mw must be >= 0.0, got -5
+
+# case: extra
+Config.CheckpointIntervalZero found=None = must be at least 1 when policy.checkpointing.enabled is true; got no value
+Stages.PostStudyIdOutOfOrder start_date=date(2025, 1, 1) id=13 expected=None = stage starting 2025-01-01 has id 13, expected an id beyond i32 (the largest study stage id + 1 + its position in start_date order)
+Common.ReferenceCycle kind=ExpressionParameter path=[x, y, x] = expression-parameter reference cycle detected: x -> y -> x
+Column.RetiredColumn name=reference_volume_hm3 instruction=ReferenceVolumeMoved = column "reference_volume_hm3" is no longer read; declare reference_volume in system/hydro_production_models.json instead

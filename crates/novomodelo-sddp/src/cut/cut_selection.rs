@@ -424,6 +424,7 @@ mod tests {
     use crate::cut::selection_reference::tests::fixtures;
     use crate::cut::selection_reference::{RefCut, RefRole, active_after};
     use crate::cut::{CutPool, SlotOrigin, SlotRole};
+    use novomodelo_core::test_support::sample_coverage::assert_samples_in_declaration_order;
     use novomodelo_io::config::{RowSelectionConfig, SelectionMethod};
     use novomodelo_io::test_support::owned_piece_defaults;
     use proptest::prelude::*;
@@ -605,15 +606,12 @@ mod tests {
 
     #[test]
     fn every_cut_selection_config_error_variant_has_a_sample() {
-        let declared = crate::validation_reason::variant_names(
+        let samples = CutSelectionConfigError::samples();
+        assert_samples_in_declaration_order(
             include_str!("cut_selection.rs"),
             "CutSelectionConfigError",
+            &samples,
         );
-        let sampled: Vec<&str> = CutSelectionConfigError::samples()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(declared, sampled);
     }
 
     /// One config per tolerance key, each carrying `value`.

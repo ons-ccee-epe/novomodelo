@@ -237,6 +237,8 @@ mod tests {
         CurveDefect, CurveLocation, DeficitCurveDefect, SegmentField, check_deficit_curve,
         indices_cover_curve,
     };
+    use novomodelo_core::test_support::sample_coverage::assert_samples_cover;
+
     use crate::schema_reason::penalties::PenaltyDefect;
 
     fn refused(location: CurveLocation, message: &str) -> Result<(), (CurveLocation, String)> {
@@ -249,6 +251,15 @@ mod tests {
         I::IntoIter: ExactSizeIterator + Clone,
     {
         check_deficit_curve(segments).map_err(|found| (found.location, found.defect.to_string()))
+    }
+
+    #[test]
+    fn every_deficit_curve_defect_variant_has_a_sample() {
+        assert_samples_cover(
+            include_str!("deficit_curve.rs"),
+            "DeficitCurveDefect",
+            &DeficitCurveDefect::samples(),
+        );
     }
 
     #[test]

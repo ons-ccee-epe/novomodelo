@@ -1,5 +1,5 @@
-//! Test-only entity fixture builders shared across this crate's unit and
-//! integration tests, and reachable from downstream crates via the
+//! Test-only entity fixture builders and registry coverage checks shared across
+//! this crate's unit and integration tests, and reachable from downstream crates via the
 //! `test-support` feature. Compiles only under `cfg(test)` or that feature;
 //! must never be enabled in a production build.
 //!
@@ -19,6 +19,8 @@ use crate::{
     NonControllableSource, PumpingStation, ScenarioSourceConfig, SeasonCycleType, SeasonDefinition,
     SeasonMap, Stage, StageRiskConfig, StageStateConfig, TailraceFlow, Thermal,
 };
+
+pub mod sample_coverage;
 
 /// The `NaiveDate` for a calendar-valid `(year, month, day)` triple.
 ///

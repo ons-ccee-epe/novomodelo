@@ -209,95 +209,16 @@ impl ValidationReason {
 }
 
 #[cfg(test)]
-pub(crate) fn variant_names(source: &str, enum_name: &str) -> Vec<String> {
-    let header = format!("pub enum {enum_name} {{");
-    source
-        .lines()
-        .skip_while(|line| *line != header)
-        .skip(1)
-        .take_while(|line| *line != "}")
-        .filter_map(|line| {
-            let name = line.strip_prefix("    ")?;
-            name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| {
-                name.chars()
-                    .take_while(char::is_ascii_alphanumeric)
-                    .collect()
-            })
-        })
-        .collect()
-}
-
-#[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
-    use super::{ValidationReason, variant_names};
-
-    /// `(outer arm, family source, family enum)`, one row per family enum.
-    const FAMILY_SOURCES: &[(&str, &str, &str)] = &[
-        ("Setup", include_str!("setup.rs"), "SetupReason"),
-        ("Params", include_str!("params.rs"), "ParamsReason"),
-        (
-            "NodeGraph",
-            include_str!("node_graph.rs"),
-            "NodeGraphReason",
-        ),
-        ("Horizon", include_str!("horizon.rs"), "HorizonReason"),
-        (
-            "ProductionModel",
-            include_str!("production_model.rs"),
-            "ProductionModelReason",
-        ),
-        (
-            "Evaporation",
-            include_str!("evaporation.rs"),
-            "EvaporationReason",
-        ),
-        (
-            "PolicyLoad",
-            include_str!("policy_load.rs"),
-            "PolicyLoadReason",
-        ),
-        (
-            "FullFcfLoad",
-            include_str!("full_fcf_load.rs"),
-            "FullFcfLoadReason",
-        ),
-        (
-            "SolverProfile",
-            include_str!("solver_profile.rs"),
-            "SolverProfileReason",
-        ),
-        ("Reconcile", include_str!("reconcile.rs"), "ReconcileReason"),
-        (
-            "BackwardPass",
-            include_str!("backward_pass.rs"),
-            "BackwardPassReason",
-        ),
-        (
-            "BackwardLpSetup",
-            include_str!("backward_lp_setup.rs"),
-            "BackwardLpSetupReason",
-        ),
-        ("Training", include_str!("training.rs"), "TrainingReason"),
-        (
-            "TrainingSession",
-            include_str!("training_session.rs"),
-            "TrainingSessionReason",
-        ),
-        (
-            "LowerBound",
-            include_str!("lower_bound.rs"),
-            "LowerBoundReason",
-        ),
-        ("CutPool", include_str!("cut_pool.rs"), "CutPoolReason"),
-        ("Fcf", include_str!("fcf.rs"), "FcfReason"),
-    ];
-
-    fn outer_arm(reason: &ValidationReason) -> String {
-        let debug = format!("{reason:?}");
-        debug.split('(').next().unwrap_or_default().to_owned()
-    }
+    use super::{
+        BackwardLpSetupReason, BackwardPassReason, CutPoolReason, EvaporationReason, FcfReason,
+        FullFcfLoadReason, HorizonReason, LowerBoundReason, NodeGraphReason, ParamsReason,
+        PolicyLoadReason, ProductionModelReason, ReconcileReason, SetupReason, SolverProfileReason,
+        TrainingReason, TrainingSessionReason, ValidationReason,
+    };
+    use novomodelo_core::test_support::sample_coverage::{
+        assert_aggregate_samples_cover, assert_samples_cover,
+    };
 
     #[test]
     fn internal_display_is_the_text_unchanged() {
@@ -307,43 +228,93 @@ mod tests {
 
     #[test]
     fn every_validation_reason_variant_has_a_sample() {
-        let catalog = ValidationReason::samples();
-        assert!(
-            catalog
-                .iter()
-                .any(|(name, reason)| *name == "Internal" && outer_arm(reason) == "Internal"),
-            "`Internal` has no sample"
+        assert_aggregate_samples_cover(
+            include_str!("mod.rs"),
+            "ValidationReason",
+            &ValidationReason::samples(),
+            "names are leaf names under family arms, and CostScaleFactorInvalid appears under both Params and PolicyLoad",
         );
-        for (name, reason) in &catalog {
-            let arm = outer_arm(reason);
-            assert!(
-                arm == "Internal" || FAMILY_SOURCES.iter().any(|(family, ..)| *family == arm),
-                "sample `{name}` is in arm `{arm}`, which has no FAMILY_SOURCES row"
-            );
-        }
-        for (arm, source, enum_name) in FAMILY_SOURCES {
-            let sampled: Vec<&str> = catalog
-                .iter()
-                .filter(|(_, reason)| outer_arm(reason) == *arm)
-                .map(|(name, _)| *name)
-                .collect();
-            let sampled_set: BTreeSet<&str> = sampled.iter().copied().collect();
-            assert_eq!(
-                sampled.len(),
-                sampled_set.len(),
-                "{arm}: duplicate sample names"
-            );
-            let sampled_variants: BTreeSet<&str> = sampled
-                .iter()
-                .map(|name| name.split_once("::").map_or(*name, |(variant, _)| variant))
-                .collect();
-            let declared = variant_names(source, enum_name);
-            let declared_set: BTreeSet<&str> = declared.iter().map(String::as_str).collect();
-            assert_eq!(
-                declared_set, sampled_variants,
-                "{arm}: `{enum_name}` variants and samples differ"
-            );
-        }
+        assert_samples_cover(
+            include_str!("setup.rs"),
+            "SetupReason",
+            &SetupReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("params.rs"),
+            "ParamsReason",
+            &ParamsReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("node_graph.rs"),
+            "NodeGraphReason",
+            &NodeGraphReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("horizon.rs"),
+            "HorizonReason",
+            &HorizonReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("production_model.rs"),
+            "ProductionModelReason",
+            &ProductionModelReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("evaporation.rs"),
+            "EvaporationReason",
+            &EvaporationReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("policy_load.rs"),
+            "PolicyLoadReason",
+            &PolicyLoadReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("full_fcf_load.rs"),
+            "FullFcfLoadReason",
+            &FullFcfLoadReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("solver_profile.rs"),
+            "SolverProfileReason",
+            &SolverProfileReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("reconcile.rs"),
+            "ReconcileReason",
+            &ReconcileReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("backward_pass.rs"),
+            "BackwardPassReason",
+            &BackwardPassReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("backward_lp_setup.rs"),
+            "BackwardLpSetupReason",
+            &BackwardLpSetupReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("training.rs"),
+            "TrainingReason",
+            &TrainingReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("training_session.rs"),
+            "TrainingSessionReason",
+            &TrainingSessionReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("lower_bound.rs"),
+            "LowerBoundReason",
+            &LowerBoundReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("cut_pool.rs"),
+            "CutPoolReason",
+            &CutPoolReason::samples(),
+        );
+        assert_samples_cover(include_str!("fcf.rs"), "FcfReason", &FcfReason::samples());
     }
 
     #[test]
