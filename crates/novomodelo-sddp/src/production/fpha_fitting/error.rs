@@ -455,16 +455,12 @@ mod tests {
     use novomodelo_core::{EntityId, EntityLabel};
 
     use super::{FphaCoefficient, FphaFittingError};
+    use novomodelo_core::test_support::sample_coverage::assert_samples_in_declaration_order;
 
     #[test]
     fn every_fpha_fitting_error_variant_has_a_sample() {
-        let declared =
-            crate::validation_reason::variant_names(include_str!("error.rs"), "FphaFittingError");
-        let sampled: Vec<&str> = FphaFittingError::samples()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(declared, sampled);
+        let samples = FphaFittingError::samples();
+        assert_samples_in_declaration_order(include_str!("error.rs"), "FphaFittingError", &samples);
     }
 
     #[test]

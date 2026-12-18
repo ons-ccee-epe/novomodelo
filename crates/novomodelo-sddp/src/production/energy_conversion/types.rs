@@ -403,6 +403,7 @@ impl EnergyConversionError {
 mod tests {
     use super::*;
     use crate::test_support;
+    use novomodelo_core::test_support::sample_coverage::assert_samples_in_declaration_order;
 
     #[test]
     fn error_display_cites_the_plant_by_name_and_id() {
@@ -586,14 +587,11 @@ mod tests {
 
     #[test]
     fn every_energy_conversion_error_variant_has_a_sample() {
-        let declared = crate::validation_reason::variant_names(
+        let samples = EnergyConversionError::samples();
+        assert_samples_in_declaration_order(
             include_str!("types.rs"),
             "EnergyConversionError",
+            &samples,
         );
-        let sampled: Vec<&str> = EnergyConversionError::samples()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(declared, sampled);
     }
 }

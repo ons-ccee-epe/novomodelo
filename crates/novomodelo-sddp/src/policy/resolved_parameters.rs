@@ -878,6 +878,7 @@ mod tests {
     use crate::fpha_fitting::ForebayTable;
     use crate::test_support;
     use crate::test_support::builders::HydroSpec;
+    use novomodelo_core::test_support::sample_coverage::assert_samples_in_declaration_order;
 
     // -------------------------------------------------------------------------
     // Shared test helpers
@@ -2536,14 +2537,11 @@ mod tests {
 
     #[test]
     fn every_resolved_parameters_error_variant_has_a_sample() {
-        let declared = crate::validation_reason::variant_names(
+        let samples = ResolvedParametersError::samples();
+        assert_samples_in_declaration_order(
             include_str!("resolved_parameters.rs"),
             "ResolvedParametersError",
+            &samples,
         );
-        let sampled: Vec<&str> = ResolvedParametersError::samples()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(declared, sampled);
     }
 }

@@ -803,30 +803,13 @@ impl OpeningTreeMethodReason {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::{
-        HistoricalLibraryReason, InsufficientDataReason, InvalidCorrelationReason,
-        InvalidParParametersReason, StochasticError, UnsupportedNoiseMethodReason,
+        CorrelationResolveReason, EstimationReason, ExternalLibraryReason, HistoricalLibraryReason,
+        InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
+        OpeningTreeDataReason, OpeningTreeMethodReason, ParValidationReason,
+        SeasonAggregationReason, StochasticError, UnsupportedNoiseMethodReason,
     };
-
-    fn variant_names(source: &str, enum_name: &str) -> Vec<String> {
-        let header = format!("pub enum {enum_name} {{");
-        source
-            .lines()
-            .skip_while(|line| *line != header)
-            .skip(1)
-            .take_while(|line| *line != "}")
-            .filter_map(|line| {
-                let name = line.strip_prefix("    ")?;
-                name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| {
-                    name.chars()
-                        .take_while(char::is_ascii_alphanumeric)
-                        .collect()
-                })
-            })
-            .collect()
-    }
+    use novomodelo_core::test_support::sample_coverage::assert_samples_cover;
 
     #[test]
     fn invalid_correlation_reason_display_matches_the_pre_migration_text() {
@@ -855,38 +838,18 @@ mod tests {
         }
     }
 
-    fn assert_declared_match_sampled(source: &str, enum_name: &str, sampled: &BTreeSet<&str>) {
-        let declared = variant_names(source, enum_name);
-        assert_eq!(
-            &declared.iter().map(String::as_str).collect::<BTreeSet<_>>(),
-            sampled,
-            "`{enum_name}` variants and samples differ"
-        );
-    }
-
-    fn sampled_leaves<'a, T>(samples: &'a [(&'static str, T)], family: &str) -> BTreeSet<&'a str> {
-        samples
-            .iter()
-            .filter_map(|(name, _)| name.strip_prefix(family)?.strip_prefix("::"))
-            .collect()
-    }
-
-    fn sampled_outer<'a, T>(samples: &'a [(&'static str, T)]) -> BTreeSet<&'a str> {
-        samples
-            .iter()
-            .map(|(name, _)| name.split_once("::").map_or(*name, |(variant, _)| variant))
-            .collect()
-    }
-
     #[test]
     fn every_invalid_correlation_reason_variant_has_a_sample() {
         let source = include_str!("error.rs");
-        let samples = InvalidCorrelationReason::samples();
-        assert_declared_match_sampled(source, "InvalidCorrelationReason", &sampled_outer(&samples));
-        assert_declared_match_sampled(
+        assert_samples_cover(
+            source,
+            "InvalidCorrelationReason",
+            &InvalidCorrelationReason::samples(),
+        );
+        assert_samples_cover(
             source,
             "CorrelationResolveReason",
-            &sampled_leaves(&samples, "Resolve"),
+            &CorrelationResolveReason::samples(),
         );
     }
 
@@ -967,32 +930,31 @@ mod tests {
     #[test]
     fn every_insufficient_data_reason_variant_has_a_sample() {
         let source = include_str!("error.rs");
-        let samples = InsufficientDataReason::samples();
-        assert_declared_match_sampled(source, "InsufficientDataReason", &sampled_outer(&samples));
-        assert_declared_match_sampled(
+        assert_samples_cover(
+            source,
+            "InsufficientDataReason",
+            &InsufficientDataReason::samples(),
+        );
+        assert_samples_cover(
             source,
             "HistoricalLibraryReason",
-            &sampled_leaves(&samples, "HistoricalLibrary"),
+            &HistoricalLibraryReason::samples(),
         );
-        assert_declared_match_sampled(
+        assert_samples_cover(
             source,
             "ExternalLibraryReason",
-            &sampled_leaves(&samples, "ExternalLibrary"),
+            &ExternalLibraryReason::samples(),
         );
-        assert_declared_match_sampled(
+        assert_samples_cover(
             source,
             "SeasonAggregationReason",
-            &sampled_leaves(&samples, "SeasonAggregation"),
+            &SeasonAggregationReason::samples(),
         );
-        assert_declared_match_sampled(
-            source,
-            "EstimationReason",
-            &sampled_leaves(&samples, "Estimation"),
-        );
-        assert_declared_match_sampled(
+        assert_samples_cover(source, "EstimationReason", &EstimationReason::samples());
+        assert_samples_cover(
             source,
             "OpeningTreeDataReason",
-            &sampled_leaves(&samples, "OpeningTree"),
+            &OpeningTreeDataReason::samples(),
         );
     }
 
@@ -1017,16 +979,15 @@ mod tests {
     #[test]
     fn every_unsupported_noise_method_reason_variant_has_a_sample() {
         let source = include_str!("error.rs");
-        let samples = UnsupportedNoiseMethodReason::samples();
-        assert_declared_match_sampled(
+        assert_samples_cover(
             source,
             "UnsupportedNoiseMethodReason",
-            &sampled_outer(&samples),
+            &UnsupportedNoiseMethodReason::samples(),
         );
-        assert_declared_match_sampled(
+        assert_samples_cover(
             source,
             "OpeningTreeMethodReason",
-            &sampled_leaves(&samples, "OpeningTree"),
+            &OpeningTreeMethodReason::samples(),
         );
     }
 
@@ -1051,16 +1012,15 @@ mod tests {
     #[test]
     fn every_invalid_par_parameters_reason_variant_has_a_sample() {
         let source = include_str!("error.rs");
-        let samples = InvalidParParametersReason::samples();
-        assert_declared_match_sampled(
+        assert_samples_cover(
             source,
             "InvalidParParametersReason",
-            &sampled_outer(&samples),
+            &InvalidParParametersReason::samples(),
         );
-        assert_declared_match_sampled(
+        assert_samples_cover(
             source,
             "ParValidationReason",
-            &sampled_leaves(&samples, "Validation"),
+            &ParValidationReason::samples(),
         );
     }
 

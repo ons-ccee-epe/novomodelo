@@ -1,0 +1,131 @@
+# case: locator
+Row = HydroBoundsRow[3]
+Season = período sazonal 2
+UnitGroup = grupo de unidades geradoras 2 da UHE "Furnas" (id=5)
+CorrelationEntity = entidade de correlação (inflow, 3)
+BoundaryPlant = hydros[hydro_id=3]
+ConstraintTerm = restrição genérica 7 termo[2]
+DataRead = restrição genérica 7 termo de dados bus_load_value(3)
+DataRead(WithoutConstraint) = hydro_availability(3)
+CorrelationGroup(Quoted) = grupo de correlação 'sul'
+CorrelationGroup = grupo de correlação sul
+CorrelationProfileGroup = grupo 'sul' do perfil 'seca'
+ScenarioTransition = transição 1->2
+ExternalScenarioEntity = entidade 3 de inflow no estágio 4
+Entity(Hydro) = UHE 1
+Entity(hydro) = UHE 1
+Entity(Thermal) = UTE 1
+Entity(thermal) = UTE 1
+Entity(Bus) = barramento 1
+Entity(Line) = linha 1
+Entity(NonControllableSource) = fonte não despachável 1
+Entity(PumpingStation) = usina elevatória 1
+Entity(EnergyContract) = contrato de energia 1
+Entity(GenericConstraint) = restrição genérica 1
+Entity(Stage) = estágio 1
+Entity(stage) = estágio 1
+Entity(node) = nó 1
+Labelled(Hydro "Furnas" (id=5)) = UHE "Furnas" (id=5)
+Labelled(Hydro (id=5)) = UHE (id=5)
+Labelled(Thermal "Furnas" (id=5)) = UTE "Furnas" (id=5)
+Labelled(Thermal (id=5)) = UTE (id=5)
+Labelled(Bus "Furnas" (id=5)) = barramento "Furnas" (id=5)
+Labelled(Bus (id=5)) = barramento (id=5)
+
+# case: sddp-warnings
+sddp.training.fused_terminal_slice_missing = fatia terminal fundida ausente para uma folha terminal External que atende ao predicado (nó 1); resolvendo diretamente o PL deste nó filho (preserva a correção — a captura da simulação forward deveria tê-la preenchido)
+sddp.lp.inert_plant_floor_override = usina hidrelétrica 1 (1): hydro_bounds reduz 1 abaixo da soma de 1 dos seus grupos de unidades geradoras em 1 estágio, a começar pelo estágio 1; os mínimos dos grupos de unidades geradoras continuam valendo, então a sobrescrita não tem efeito — reduza-os em hydro_unit_group_bounds
+sddp.convergence.lower_bound_above_upper_bound = iteração 1: o limite inferior (1) está acima do limite superior (1) por uma diferença maior que o ruído numérico, então o critério de parada `gap` não encerra o treinamento neste cruzamento; os cruzamentos posteriores não são informados
+sddp.setup.inflow_lag_resolution_step = estágio 1: as defasagens de afluência passam de meses para trimestres aqui; os cortes neste estágio avaliam as defasagens de afluência como em um estágio de resolução única
+sddp.setup.max_active_below_forward_passes = max_active_per_stage (1) é menor que forward_passes (1): em um estágio cujo conjunto de linhas recebe 1 linha por iteração, o limite elimina a cada iteração todas as linhas que esta execução adicionou em uma iteração anterior; as linhas carregadas de uma política não são afetadas
+sddp.setup.cost_scale_factor_outside_advisory_range = modeling.cost_scale_factor (1) está fora da faixa recomendada [1, 1]; isso afeta apenas o condicionamento do PL, não os resultados em aritmética exata, mas um valor extremo pode alterar quantos pivôs sem significado econômico são executados antes da otimalidade
+sddp.setup.anticipated_thermal_sub_stage_lead = usina termelétrica com despacho antecipado 1 (1): o estágio 1 resulta em uma antecedência de subestágio K=0 (lead_stages == 0 neste estágio); nenhuma antecipação se aplica e a geração desta usina é despachada como geração térmica comum, sem restrições
+sddp.setup.post_study_delivery_without_boundary = 1 usina termelétrica com despacho antecipado resolve uma entrega destinada ao pós-estudo sem config.policy.boundary declarado: 1 — a entrega é precificada com valor terminal zero até que uma política de fronteira seja carregada
+sddp.setup.training_enumerated_simulation_sampled = o treinamento declara seleção de cenários enumerada, mas a simulação declara amostrada: o limite inferior exato da enumeração exaustiva do treinamento está disponível, mas as estatísticas ponderadas da simulação censitária não estão, pois a simulação amostra seus cenários
+sddp.setup.simulation_enumerated_training_sampled = a simulação declara seleção de cenários enumerada, mas o treinamento declara amostrada: as estatísticas ponderadas da simulação censitária estão disponíveis, mas o limite inferior exato não está, pois o treinamento amostra seus cenários
+sddp.production.fpha_no_turbine_capacity = a usina hidrelétrica 1 (id=1) solicita FPHA, mas não tem capacidade de turbinamento (max_turbined_m3s = 1, max_generation_mw = 1); modelando-a com produtibilidade zero
+sddp.production.fpha_fit_deviation = o ajuste da FPHA da usina hidrelétrica 1 (id=1) (estágio 1) desvia 1.0% da função de produção exata (|Δ| médio 1.0 MW, máx 1.0 MW); a aproximação por envoltória convexa é ruim aqui — tipicamente uma superfície de produção fortemente não côncava que nenhuma correção α única consegue acompanhar
+sddp.production.evaporation_without_geometry = a usina hidrelétrica 1 (id=1) tem evaporation_coefficients_mm, mas não tem dados de geometria em hydro_geometry.parquet; desabilitando a evaporação para esta usina hidrelétrica
+sddp.production.evaporation_zero_area = a usina hidrelétrica 1 (id=1) tem evaporation_coefficients_mm, mas todos os valores de area_km2 em hydro_geometry.parquet são zero; desabilitando a evaporação para esta usina hidrelétrica (área de superfície zero produz evaporação zero)
+sddp.solve.stage_lp_hard_generic_constraints = o PL inviável do estágio 1 (cenário 1, iteração 1) contém restrições genéricas sem folga: 1
+
+# case: stochastic-warnings
+stochastic.sampling.external_library_fewer_scenarios_than_forward_passes = a biblioteca externa de 1 tem menos cenários (1) do que simulações forward (1); os cenários serão reutilizados entre as simulações forward
+stochastic.sampling.fewer_windows_than_forward_passes = menos janelas (1) do que simulações forward (1): a amostragem histórica repetirá janelas entre as simulações forward
+stochastic.sampling.historical_library_fewer_windows_than_forward_passes = a biblioteca histórica tem menos janelas (1) do que simulações forward (1); as janelas serão reutilizadas entre as simulações forward
+stochastic.sampling.out_of_sample_noise_method_not_implemented = a classe '1' tem 1 estágio forward fora da amostra que seleciona ruído 1, não implementado na simulação forward; recorrendo ao método de aproximação por média amostral (SAA) para o id de estágio 1
+stochastic.correlation.jacobi_not_converged = a decomposição espectral de Jacobi de uma matriz de dimensão 1 não convergiu dentro do número máximo de varreduras (1); norma das entradas fora da diagonal: 1
+stochastic.correlation.groups_partially_resolved = o grupo de correlação 'south_loads' do perfil 'default' (os ids [8, 9] de load não têm ruído) resolve apenas parte de suas entidades; somente suas entidades resolvidas são correlacionadas
+stochastic.tree.moment_matching_untouched_coordinates = a correspondência de momentos deixou 1 coordenada de vazão afluente como sorteada em 1 estágio: todas as aberturas são iguais ali
+stochastic.tree.moment_matching_copy_opening_count_mismatch = 1 estágio copia um estágio de grupo de ruído com número de aberturas diferente; as aberturas copiadas não têm correspondência de momentos
+stochastic.tree.external_scenarios_below_branching_factor = Cenários externos no estágio 1: 1 cenário bruto < branching_factor 1; árvore de aberturas limitada a 1 abertura
+stochastic.tree.historical_windows_below_branching_factor = HistoricalResiduals no estágio 1: 1 janela histórica < branching_factor 1; árvore de aberturas limitada a 1 abertura
+stochastic.estimation.majority_negative_observations = a usina hidrelétrica 1 tem maioria de observações negativas (fração 1) no período sazonal 1 (incluída na correlação; a decomposição espectral lida com isso)
+stochastic.estimation.constant_series = a usina hidrelétrica 1 tem série constante (valor 1) no período sazonal 1 (incluída na correlação; autovalor próximo de zero esperado)
+stochastic.estimation.near_zero_standardized_variance = a usina hidrelétrica 1 tem variância padronizada de vazão afluente próxima de zero (desvio padrão 1) no período sazonal 1 (incluída na correlação; autovalor próximo de zero esperado)
+
+# case: io-warnings
+io.estimation.std_ratio_diverges = UHE "Furnas" (id=5) período sazonal 1->1: a razão de desvio padrão diverge 1.0x entre o valor do usuário (1.00) e o estimado (1.00)
+
+# case: distinct-warning-args
+sddp.training.fused_terminal_slice_missing = fatia terminal fundida ausente para uma folha terminal External que atende ao predicado (nó 1001); resolvendo diretamente o PL deste nó filho (preserva a correção — a captura da simulação forward deveria tê-la preenchido)
+sddp.lp.inert_plant_floor_override = usina hidrelétrica 1001 (1002): hydro_bounds reduz 1003 abaixo da soma de 1003 dos seus grupos de unidades geradoras em 1004 estágios, a começar pelo estágio 1005; os mínimos dos grupos de unidades geradoras continuam valendo, então a sobrescrita não tem efeito — reduza-os em hydro_unit_group_bounds
+sddp.convergence.lower_bound_above_upper_bound = iteração 1001: o limite inferior (1002) está acima do limite superior (1003) por uma diferença maior que o ruído numérico, então o critério de parada `gap` não encerra o treinamento neste cruzamento; os cruzamentos posteriores não são informados
+sddp.setup.inflow_lag_resolution_step = estágio 1001: as defasagens de afluência passam de meses para trimestres aqui; os cortes neste estágio avaliam as defasagens de afluência como em um estágio de resolução única
+sddp.setup.max_active_below_forward_passes = max_active_per_stage (1001) é menor que forward_passes (1002): em um estágio cujo conjunto de linhas recebe 1002 linhas por iteração, o limite elimina a cada iteração todas as linhas que esta execução adicionou em uma iteração anterior; as linhas carregadas de uma política não são afetadas
+sddp.setup.cost_scale_factor_outside_advisory_range = modeling.cost_scale_factor (1001) está fora da faixa recomendada [1002, 1003]; isso afeta apenas o condicionamento do PL, não os resultados em aritmética exata, mas um valor extremo pode alterar quantos pivôs sem significado econômico são executados antes da otimalidade
+sddp.setup.anticipated_thermal_sub_stage_lead = usina termelétrica com despacho antecipado 1001 (1002): o estágio 1003 resulta em uma antecedência de subestágio K=0 (lead_stages == 0 neste estágio); nenhuma antecipação se aplica e a geração desta usina é despachada como geração térmica comum, sem restrições
+sddp.setup.post_study_delivery_without_boundary = 1001 usinas termelétricas com despacho antecipado resolvem uma entrega destinada ao pós-estudo sem config.policy.boundary declarado: 1002 — a entrega é precificada com valor terminal zero até que uma política de fronteira seja carregada
+sddp.setup.training_enumerated_simulation_sampled = o treinamento declara seleção de cenários enumerada, mas a simulação declara amostrada: o limite inferior exato da enumeração exaustiva do treinamento está disponível, mas as estatísticas ponderadas da simulação censitária não estão, pois a simulação amostra seus cenários
+sddp.setup.simulation_enumerated_training_sampled = a simulação declara seleção de cenários enumerada, mas o treinamento declara amostrada: as estatísticas ponderadas da simulação censitária estão disponíveis, mas o limite inferior exato não está, pois o treinamento amostra seus cenários
+sddp.production.fpha_no_turbine_capacity = a usina hidrelétrica 1001 (id=1002) solicita FPHA, mas não tem capacidade de turbinamento (max_turbined_m3s = 1003, max_generation_mw = 1004); modelando-a com produtibilidade zero
+sddp.production.fpha_fit_deviation = o ajuste da FPHA da usina hidrelétrica 1001 (id=1002) (estágio 1003) desvia 1004.0% da função de produção exata (|Δ| médio 1005.0 MW, máx 1006.0 MW); a aproximação por envoltória convexa é ruim aqui — tipicamente uma superfície de produção fortemente não côncava que nenhuma correção α única consegue acompanhar
+sddp.production.evaporation_without_geometry = a usina hidrelétrica 1001 (id=1002) tem evaporation_coefficients_mm, mas não tem dados de geometria em hydro_geometry.parquet; desabilitando a evaporação para esta usina hidrelétrica
+sddp.production.evaporation_zero_area = a usina hidrelétrica 1001 (id=1002) tem evaporation_coefficients_mm, mas todos os valores de area_km2 em hydro_geometry.parquet são zero; desabilitando a evaporação para esta usina hidrelétrica (área de superfície zero produz evaporação zero)
+sddp.solve.stage_lp_hard_generic_constraints = o PL inviável do estágio 1001 (cenário 1002, iteração 1003) contém restrições genéricas sem folga: 1004
+stochastic.sampling.external_library_fewer_scenarios_than_forward_passes = a biblioteca externa de 1001 tem menos cenários (1002) do que simulações forward (1003); os cenários serão reutilizados entre as simulações forward
+stochastic.sampling.fewer_windows_than_forward_passes = menos janelas (1001) do que simulações forward (1002): a amostragem histórica repetirá janelas entre as simulações forward
+stochastic.sampling.historical_library_fewer_windows_than_forward_passes = a biblioteca histórica tem menos janelas (1001) do que simulações forward (1002); as janelas serão reutilizadas entre as simulações forward
+stochastic.sampling.out_of_sample_noise_method_not_implemented = a classe '1001' tem 1002 estágios forward fora da amostra que selecionam ruído 1003, não implementado na simulação forward; recorrendo ao método de aproximação por média amostral (SAA) para os ids de estágio 1004
+stochastic.correlation.jacobi_not_converged = a decomposição espectral de Jacobi de uma matriz de dimensão 1001 não convergiu dentro do número máximo de varreduras (1002); norma das entradas fora da diagonal: 1003
+stochastic.correlation.groups_partially_resolved = os grupos de correlação 'south_loads' do perfil 'default' (os ids [8, 9] de load não têm ruído), 'north' do perfil 'dry' (o id [3] de inflow não tem ruído) resolvem apenas parte de suas entidades; somente suas entidades resolvidas são correlacionadas
+stochastic.tree.moment_matching_untouched_coordinates = a correspondência de momentos deixou 1001 coordenadas de vazão afluente como sorteadas em 1002 estágios: todas as aberturas são iguais ali
+stochastic.tree.moment_matching_copy_opening_count_mismatch = 1001 estágios copiam um estágio de grupo de ruído com número de aberturas diferente; as aberturas copiadas não têm correspondência de momentos
+stochastic.tree.external_scenarios_below_branching_factor = Cenários externos no estágio 1003: 1001 cenários brutos < branching_factor 1002; árvore de aberturas limitada a 1001 aberturas
+stochastic.tree.historical_windows_below_branching_factor = HistoricalResiduals no estágio 1003: 1001 janelas históricas < branching_factor 1002; árvore de aberturas limitada a 1001 aberturas
+stochastic.estimation.majority_negative_observations = a usina hidrelétrica 1001 tem maioria de observações negativas (fração 1003) no período sazonal 1002 (incluída na correlação; a decomposição espectral lida com isso)
+stochastic.estimation.constant_series = a usina hidrelétrica 1001 tem série constante (valor 1003) no período sazonal 1002 (incluída na correlação; autovalor próximo de zero esperado)
+stochastic.estimation.near_zero_standardized_variance = a usina hidrelétrica 1001 tem variância padronizada de vazão afluente próxima de zero (desvio padrão 1003) no período sazonal 1002 (incluída na correlação; autovalor próximo de zero esperado)
+io.estimation.std_ratio_diverges = UHE "Furnas" (id=5) período sazonal 1002->1003: a razão de desvio padrão diverge 1004.0x entre o valor do usuário (1005.00) e o estimado (1006.00)
+
+# case: extra
+UnitGroup hydro=Furnas (id=5) unit_group_id=2 = grupo de unidades geradoras 2 da UHE "Furnas" (id=5)
+DataRead constraint_id=Some(7) kind=BusLoadValue id=3 = restrição genérica 7 termo de dados bus_load_value(3)
+ConstraintTerm constraint_id=7 term_index=2 = restrição genérica 7 termo[2]
+Entity entity_type=Bus id=3 = barramento 3
+CorrelationEntity entity_type=inflow id=3 = entidade de correlação (inflow, 3)
+BoundaryPlant collection=hydros key=hydro_id id=3 = hydros[hydro_id=3]
+Labelled label=Furnas (id=3) = UHE "Furnas" (id=3)
+CorrelationGroup name=sul quoted=false = grupo de correlação sul
+CorrelationGroup name=sul quoted=true = grupo de correlação 'sul'
+CorrelationProfileGroup group=g1 profile=wet = grupo 'g1' do perfil 'wet'
+ScenarioTransition source_id=1 target_id=2 = transição 1->2
+ExternalScenarioEntity class=inflow entity_id=4 stage_id=2 = entidade 4 de inflow no estágio 2
+CorrelationEntity entity_type=wind id=7 = entidade de correlação (wind, 7)
+Entity entity_type=stage id=3 = estágio 3
+Entity entity_type=node id=4 = nó 4
+referential.UndeclaredEntity location=Entity entity_type=Line id=1 target_entity=Bus id=99 field=source_bus_id = linha 1 referencia, pelo campo 'source_bus_id', o barramento 99, que não existe
+referential.UndeclaredStubContract constraint_id=7 term_index=2 contract_id=4 = restrição genérica 7 termo[2] referencia o contrato de energia 4, que é uma entidade fictícia (stub) sem efeito no PL
+core_validation_error.DuplicateId entity_type=Thermal id=4 = id de UTE duplicado: 4
+core_validation_error.DuplicateId entity_type=Widget id=4 = id de Widget duplicado: 4
+core_validation_error.InvalidReference source_entity_type=Line source_id=1 source_name=None field_name=source_bus_id referenced_id=9 expected_type=Bus = linha 1 tem referência inválida no campo 'source_bus_id': não existe barramento com id 9
+library_warning stochastic.sampling.out_of_sample_noise_method_not_implemented class=inflow count=2 methods=selective,historical_residuals stage_ids=[3, 4] = a classe 'inflow' tem 2 estágios forward fora da amostra que selecionam ruído selective ou historical_residuals, não implementado na simulação forward; recorrendo ao método de aproximação por média amostral (SAA) para os ids de estágio [3, 4]
+library_warning stochastic.correlation.groups_partially_resolved groups=south_loads,north count=2 = os grupos de correlação 'south_loads' do perfil 'default' (os ids [8, 9] de load não têm ruído), 'north' do perfil 'dry' (o id [3] de inflow não tem ruído) resolvem apenas parte de suas entidades; somente suas entidades resolvidas são correlacionadas
+library_warning sddp.training.fused_terminal_slice_missing node=3 = fatia terminal fundida ausente para uma folha terminal External que atende ao predicado (nó 3); resolvendo diretamente o PL deste nó filho (preserva a correção — a captura da simulação forward deveria tê-la preenchido)
+library_warning sddp.solve.stage_lp_hard_generic_constraints stage=4 scenario=9 iteration=17 constraints=[3, 5] = o PL inviável do estágio 4 (cenário 9, iteração 17) contém restrições genéricas sem folga: [3, 5]
+library_warning sddp.convergence.lower_bound_above_upper_bound iteration=12 lower_bound=101.5 upper_bound=100.25 = iteração 12: o limite inferior (101.5) está acima do limite superior (100.25) por uma diferença maior que o ruído numérico, então o critério de parada `gap` não encerra o treinamento neste cruzamento; os cruzamentos posteriores não são informados
+library_warning sddp.lp.inert_plant_floor_override hydro_id=7 hydro_name=Itaipu field=min_generation_mw n_stages=1 first_stage_id=5 = usina hidrelétrica 7 (Itaipu): hydro_bounds reduz min_generation_mw abaixo da soma de min_generation_mw dos seus grupos de unidades geradoras em 1 estágio, a começar pelo estágio 5; os mínimos dos grupos de unidades geradoras continuam valendo, então a sobrescrita não tem efeito — reduza-os em hydro_unit_group_bounds
+library_warning sddp.production.fpha_no_turbine_capacity hydro_name=Itaipu hydro_id=7 max_turbined_m3s=0.0 max_generation_mw=0.0 = a usina hidrelétrica Itaipu (id=7) solicita FPHA, mas não tem capacidade de turbinamento (max_turbined_m3s = 0, max_generation_mw = 0); modelando-a com produtibilidade zero
+library_warning sddp.production.evaporation_zero_area hydro_name=Itaipu hydro_id=7 = a usina hidrelétrica Itaipu (id=7) tem evaporation_coefficients_mm, mas todos os valores de area_km2 em hydro_geometry.parquet são zero; desabilitando a evaporação para esta usina hidrelétrica (área de superfície zero produz evaporação zero)
+library_warning sddp.setup.inflow_lag_resolution_step stage_id=3 = estágio 3: as defasagens de afluência passam de meses para trimestres aqui; os cortes neste estágio avaliam as defasagens de afluência como em um estágio de resolução única
+library_warning stochastic.correlation.jacobi_not_converged dim=7 max_sweeps=100 off_diagonal_norm=0.25 = a decomposição espectral de Jacobi de uma matriz de dimensão 7 não convergiu dentro do número máximo de varreduras (100); norma das entradas fora da diagonal: 0.25

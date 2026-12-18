@@ -1275,6 +1275,7 @@ fn non_finite(
 #[cfg(test)]
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
+    use novomodelo_core::test_support::sample_coverage::assert_samples_cover;
     use novomodelo_core::test_support::{BusSpec, HydroSpec, make_bus, make_hydro};
     use novomodelo_core::{
         ConstraintExpression, EntityId, GenericConstraint, Hydro, HydroUnitGroupBoundsCountsSpec,
@@ -3088,22 +3089,10 @@ mod tests {
 
     #[test]
     fn every_resolved_generic_coefficients_error_variant_has_a_sample() {
-        let names: Vec<&str> = ResolvedGenericCoefficientsError::samples()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
-        assert_eq!(names.len(), unique.len(), "duplicate sample names");
-        let sampled: std::collections::BTreeSet<&str> = names
-            .iter()
-            .map(|name| name.split_once("::").map_or(*name, |(variant, _)| variant))
-            .collect();
-        let declared = crate::validation_reason::variant_names(
+        assert_samples_cover(
             include_str!("resolved_generic_coefficients.rs"),
             "ResolvedGenericCoefficientsError",
+            &ResolvedGenericCoefficientsError::samples(),
         );
-        let declared: std::collections::BTreeSet<&str> =
-            declared.iter().map(String::as_str).collect();
-        assert_eq!(declared, sampled);
     }
 }

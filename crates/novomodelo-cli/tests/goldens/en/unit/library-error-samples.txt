@@ -1,0 +1,72 @@
+# case: load-error
+LoadError::IoError = I/O error reading system/hydros.json: no such file
+LoadError::ParseError = parse error in stages.json: unexpected end of input
+LoadError::SchemaError = schema error in system/buses.json, field voltage: duplicate id 7 in thermals array
+LoadError::ConstraintError = constraint violation: hydro cascade contains a cycle: [1, 2]
+
+# case: output-error
+OutputError::IoError = I/O error accessing simulation/costs/data.parquet: no such file
+OutputError::SerializationError = serialization error for entity hydros: unsupported field type
+OutputError::SchemaError = schema error in convergence.parquet, column iteration: column type mismatch
+OutputError::ManifestError = manifest error for policy: missing field
+OutputError::ForeignEntry = refusing to write a checkpoint: out/policy/notes.txt, found in out/policy, is not part of a checkpoint (manifest.bin, metadata.json, cuts/, basis/, states/); move it elsewhere or write the checkpoint to another directory
+
+# case: comm-error
+CommError::CollectiveFailed = collective operation 'allgatherv' failed with MPI error code 1: timed out
+CommError::InvalidBufferSize = invalid buffer size for 'allreduce': expected 8 elements, got 6
+CommError::InvalidRoot = invalid root rank 4: communicator has only 2 rank(s)
+CommError::InvalidCommunicator = communicator is in an invalid state (MPI may have been finalized)
+CommError::AllocationFailed = shared memory allocation of 4096 bytes failed: cannot allocate memory
+
+# case: backend-error
+BackendError::BackendNotAvailable = communication backend error: communication backend 'mpi' is not available in this build (available: local)
+BackendError::InvalidBackend = communication backend error: unknown communication backend 'foobar' (known backends: local, mpi)
+BackendError::InitializationFailed = communication backend error: 'mpi' backend initialization failed: MPI_Init failed
+BackendError::MissingConfiguration = communication backend error: backend 'tcp' requires missing configuration: NOVOMODELO_TCP_HOST
+
+# case: sddp-error
+SddpError::Solver = solver error: numerical difficulty: numerical difficulties
+SddpError::Communication = communication error: invalid root rank 4: communicator has only 2 rank(s)
+SddpError::Stochastic = stochastic error: insufficient data: no valid historical windows found
+SddpError::Io = I/O error: parse error in stages.json: unexpected end of input
+SddpError::Validation = configuration validation error: unsupported stopping rule
+SddpError::LpIndexOverflow = stage 7 LP row index 2147483648 exceeds the solver's i32 index limit
+SddpError::Infeasible = infeasible subproblem at stage 5, iteration 3, scenario 47
+SddpError::NonFiniteGenericConstraint = generic constraint 7: the upper bound evaluates to the non-finite value inf at stage 5, block 1, iteration 3, scenario 47
+SddpError::UnresolvedGenericCapacity = generic constraint 7 reads the capacity of hydro 14, which has no setup value at stage 5, block 1
+SddpError::Simulation = simulation error: simulation output channel closed unexpectedly
+SddpError::BasisShapeMismatch = stored basis was captured against a different LP shape: num_row=10 but total_basic=9 (col_basic=4, row_basic=5); a basic-count deficit is unreachable for a stored basis matching this LP's column count and base row count
+SddpError::WireVersionMismatch = wire format version mismatch: encoded=3, expected=4; restart all ranks with the same binary
+SddpError::PolicySoftwareMismatch = policy was written by software that recorded no name, version 0.1.0, but this is novomodelo 0.23.2; a policy loads only in the software and version that wrote it: re-run the program that produced it with novomodelo 0.23.2; for a converted boundary policy, convert it again
+SddpError::CheckpointWrite = checkpoint write at iteration 2 failed: serialization error for entity stage_cuts: buffer too large
+SddpError::ForwardPassExport::ReceiverClosed = forward-pass export error: forward-pass export receiver closed at iteration 2, forward pass 5
+SddpError::ForwardPassExport::WriteFailed = forward-pass export error: forward-pass export write failed at iteration 2
+
+# case: simulation-error
+SimulationError::LpInfeasible = LP infeasible at scenario 5, stage 3: primal infeasible
+SimulationError::SolverError = solver error at scenario 10, stage 7: numerical difficulties
+SimulationError::NonFiniteGenericConstraint = generic constraint 7: the active_when condition evaluates to the non-finite value NaN at scenario 2, stage 1, block 0
+SimulationError::Communication = collective exchange across ranks failed during simulation aggregation: communicator is in an invalid state (MPI may have been finalized)
+SimulationError::ChannelClosed = simulation output channel closed unexpectedly
+SimulationError::Stochastic = stochastic error: insufficient data: no valid historical windows found
+SimulationError::InvalidConfiguration = invalid simulation configuration: zero scenarios
+
+# case: stochastic-error
+StochasticError::InvalidParParameters = invalid PAR parameters for hydro 12 at stage 3: coefficient matrix is singular
+StochasticError::InvalidCorrelation = invalid correlation profile 'se_ne_correlation': off-diagonal entry 1.5 is outside [-1.0, 1.0]
+StochasticError::InsufficientData = insufficient data: no valid historical windows found
+StochasticError::UnsupportedNoiseMethod = unsupported noise method 'sobol' at stage 4: dimension is too large
+StochasticError::DimensionExceedsCapacity = noise dimension 70 exceeds maximum supported dimension 64 for sobol
+StochasticError::MissingScenarioSource = missing scenario source for scheme 'historical': inflow_history.parquet is absent
+
+# case: policy-load-error
+FullFcfLoadError::MissingPolicyDirectory(WarmStart) = Policy directory not found: out/policy. Cannot warm-start without a prior policy.
+FullFcfLoadError::MissingPolicyDirectory(Resume) = Policy directory not found: out/policy. Cannot resume without a prior checkpoint.
+FullFcfLoadError::MissingPolicyDirectory(SimulationOnly) = Policy directory not found: out/policy. Cannot run simulation-only mode without a trained policy.
+FullFcfLoadError::Read = failed to read policy checkpoint: serialization error for entity checkpoint_manifest: missing file identifier
+FullFcfLoadError::Refused = policy was written by software that recorded no name, version 0.1.0, but this is novomodelo 0.23.2; a policy loads only in the software and version that wrote it: re-run the program that produced it with novomodelo 0.23.2; for a converted boundary policy, convert it again
+FullFcfLoadError::FcfConstruction = configuration validation error: state_dimension mismatch
+
+# case: extra
+ValidationReason LognormalUnsupportedCombinations = modeling.inflow_residual.distribution = "lognormal_3p" does not support policy_graph.nodes[].scenario_id (node 4, stage 2); training.scenario_source.inflow.scheme = "external"; simulation.scenario_source.inflow.scheme = "historical"; stages[].sampling_method = "historical_residuals" (stage 3); training.selection.method = "enumerated"; simulation.selection.method = "enumerated"
+SddpError::Validation LognormalUnsupportedCombinations = configuration validation error: modeling.inflow_residual.distribution = "lognormal_3p" does not support policy_graph.nodes[].scenario_id (node 4, stage 2); training.scenario_source.inflow.scheme = "external"; simulation.scenario_source.inflow.scheme = "historical"; stages[].sampling_method = "historical_residuals" (stage 3); training.selection.method = "enumerated"; simulation.selection.method = "enumerated"
