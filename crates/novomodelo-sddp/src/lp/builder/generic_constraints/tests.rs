@@ -11,13 +11,16 @@ use std::ops::Range;
 
 use super::super::entries::fill_generic_constraints_for_test;
 use super::super::layout::variable_ref_is_block_independent;
-use super::{contract_family_slot, resolve_variable_ref};
+use super::{HydroInflowTerms, contract_family_slot, resolve_hydro_inflow, resolve_variable_ref};
+use crate::InflowNonNegativityMethod;
 use crate::hydro_models::{
     EvaporationModel, EvaporationModelSet, FphaPlane, ProductionModelSet, ResolvedProductionModel,
 };
-use crate::lp::builder::{StageLayout, TemplateBuildCtx};
+use crate::lead_time::resolve_spread;
+use crate::lp::builder::{StageLayout, StageTemplates, TemplateBuildCtx, template_digest};
 use crate::lp::indexer::{
-    AnticipatedPlants, Boundary, EntityPositions, FphaLocal, HydroCell, HydroCellIndex, HydroSys,
+    AnticipatedPlants, BlockIdx, Boundary, EntityPositions, FphaLocal, HydroCell, HydroCellIndex,
+    HydroSys,
 };
 use crate::test_support::builders::{
     self, BusSpec, ContractSpec, HydroSpec, LineSpec, PumpingSpec, StageSpec, ThermalSpec,
@@ -2513,6 +2516,112 @@ fn hydro_inflow_unknown_id_returns_empty() {
         result.is_empty(),
         "HydroInflow for unknown id must return empty vec, got: {result:?}"
     );
+}
+
+/// `up (10) -> mid (20) -> down (30)`: `mid` is `PreFilling` at stage id 1, `up -> mid`
+/// carries a travel-time arc, and `up` also diverts into `down`.
+fn inflow_term_fixture(block_mode: BlockMode) -> ResolverFixture {
+    let mut mid = make_hydro(20, Some(30));
+    mid.exit_stage_id = Some(1);
+    let mut fx = ResolverFixture::new(
+        vec![make_hydro(10, Some(20)), mid, make_hydro(30, None)],
+        vec![],
+        vec![],
+        vec![make_bus(100, 1)],
+        2,
+        constant_productivity_models(3, 1.0),
+        EvaporationModelSet::new(vec![EvaporationModel::None; 3]),
+        vec![],
+        vec![],
+        vec![],
+    );
+    fx.stage.id = 1;
+    fx.stage.block_mode = block_mode;
+    fx.base.inflow_method = InflowNonNegativityMethod::Truncation;
+    fx.base.diversion_upstream = HashMap::from([(EntityId(30), vec![0])]);
+    fx.base.topology.column_order = vec![(HydroSys::new(1), 1)];
+    fx.base.topology.per_stage_mask = vec![vec![1]];
+    fx.base.topology.arc_arrival_density = HashMap::from([(0, vec![Some(vec![0.25, 0.75])])]);
+    match block_mode {
+        BlockMode::Parallel => {
+            fx.base.topology.arc_stage_weights = HashMap::from([(0, vec![vec![0.6, 0.4]])]);
+        }
+        BlockMode::Chronological => {
+            let spread = resolve_spread(250.0, 0, &[1488.0, 1488.0], Some(&[744.0, 744.0]));
+            fx.base.topology.arc_spread_chrono = HashMap::from([(0, vec![Some(spread)])]);
+        }
+    }
+    fx
+}
+
+#[test]
+fn hydro_inflow_table_matches_the_resolver_for_every_hydro_and_block() {
+    let bits = |pairs: &[(usize, f64)]| -> Vec<(usize, u64)> {
+        pairs.iter().map(|&(i, c)| (i, c.to_bits())).collect()
+    };
+    for block_mode in [BlockMode::Parallel, BlockMode::Chronological] {
+        let mut fx = inflow_term_fixture(block_mode);
+        let ctx = fx.base.ctx();
+        let layout = StageLayout::new(&ctx, &fx.stage, 0);
+        let n_blks = layout.clock.n_blks();
+
+        let table = HydroInflowTerms::build(&ctx, &layout, fx.stage.id, 0);
+
+        for (h, hydro) in ctx.hydros.iter().enumerate() {
+            for blk in 0..n_blks {
+                let mut inflow = Vec::new();
+                let columns = resolve_hydro_inflow(
+                    hydro.id,
+                    BlockIdx::new(blk),
+                    fx.stage.id,
+                    0,
+                    &ctx,
+                    &layout,
+                    &mut inflow,
+                );
+                let slot = h * n_blks + blk;
+                for (owner, terms) in [
+                    ("built", &table),
+                    ("stored", &layout.geometry.hydro_inflow_terms),
+                ] {
+                    let (slot_inflow, slot_columns) = terms.slot(slot);
+                    let case = format!("{block_mode:?} {owner} hydro {h} block {blk}");
+                    assert_eq!(bits(slot_inflow), bits(&inflow), "{case}: inflow");
+                    assert_eq!(bits(slot_columns), bits(&columns), "{case}: columns");
+                }
+            }
+        }
+
+        let (down_inflow, down_columns) = table.slot(2 * n_blks);
+        assert_eq!(down_inflow, [(2, 1.0), (1, 1.0)], "{block_mode:?}");
+        let geometry = &layout.geometry;
+        for col in [
+            geometry.inflow_slack_col(HydroSys::new(1)),
+            geometry.diversion_col(HydroSys::new(0), BlockIdx::new(0)),
+            geometry.spillage_col(HydroSys::new(0), BlockIdx::new(0)),
+            ctx.state.transit_buckets_in.start,
+        ] {
+            assert!(
+                down_columns.iter().any(|&(c, _)| c == col),
+                "{block_mode:?}: column {col} missing from {down_columns:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hydro_inflow_table_of_a_stage_without_hydros_is_empty() {
+    let mut fx = anticipated_fixture();
+    let ctx = fx.base.ctx();
+    let geometry = StageLayout::new(&ctx, &fx.stage, 0).geometry;
+
+    let terms = &geometry.hydro_inflow_terms;
+    assert_eq!(terms.inflow_offsets, [0]);
+    assert_eq!(terms.column_offsets, [0]);
+
+    let mut templates = StageTemplates::empty(1.0);
+    templates.geometry_per_stage = vec![geometry];
+    template_digest(&templates, ctx.state, ctx.time_value);
 }
 
 // ── Per-block storage boundary tests ──────────────────────────────────────

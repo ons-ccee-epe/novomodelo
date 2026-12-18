@@ -366,6 +366,74 @@ fn resolve_hydro_inflow(
     result
 }
 
+/// [`resolve_hydro_inflow`]'s answer for every `hydro * n_blks + blk` slot of one stage,
+/// each slot's pairs in the resolver's order.
+#[derive(Debug, Clone)]
+pub struct HydroInflowTerms {
+    pub(super) inflow_offsets: Vec<usize>,
+    pub(super) inflow_pairs: Vec<(usize, f64)>,
+    pub(super) column_offsets: Vec<usize>,
+    pub(super) column_pairs: Vec<(usize, f64)>,
+}
+
+impl Default for HydroInflowTerms {
+    fn default() -> Self {
+        Self {
+            inflow_offsets: vec![0],
+            inflow_pairs: Vec::new(),
+            column_offsets: vec![0],
+            column_pairs: Vec::new(),
+        }
+    }
+}
+
+impl HydroInflowTerms {
+    /// `layout` must be complete: the resolver reads its final column offsets.
+    pub(crate) fn build(
+        ctx: &TemplateBuildCtx<'_>,
+        layout: &StageLayout<'_>,
+        stage_id: i32,
+        stage_idx: usize,
+    ) -> Self {
+        let mut terms = Self::default();
+        for hydro in ctx.hydros {
+            for blk in 0..layout.clock.n_blks() {
+                let columns = resolve_hydro_inflow(
+                    hydro.id,
+                    BlockIdx::new(blk),
+                    stage_id,
+                    stage_idx,
+                    ctx,
+                    layout,
+                    &mut terms.inflow_pairs,
+                );
+                terms.column_pairs.extend(columns);
+                terms.inflow_offsets.push(terms.inflow_pairs.len());
+                terms.column_offsets.push(terms.column_pairs.len());
+            }
+        }
+        terms
+    }
+
+    /// The `(hydro position, coefficient)` realized-inflow pairs and the
+    /// `(column, coefficient)` pairs of `slot`.
+    ///
+    /// # Panics
+    ///
+    /// When `slot` is past the last slot.
+    #[must_use]
+    #[expect(
+        clippy::type_complexity,
+        reason = "two borrowed pair lists; an alias would hide the element types the caller destructures"
+    )]
+    pub fn slot(&self, slot: usize) -> (&[(usize, f64)], &[(usize, f64)]) {
+        (
+            &self.inflow_pairs[self.inflow_offsets[slot]..self.inflow_offsets[slot + 1]],
+            &self.column_pairs[self.column_offsets[slot]..self.column_offsets[slot + 1]],
+        )
+    }
+}
+
 /// Push plant `plant_idx`'s own local inflow rate: its realized inflow onto
 /// `inflow_out` at `1.0`, then onto `out` its inflow-slack column at `1.0` under the
 /// truncation methods only (never under `Penalty`) and each `diversion_upstream`
