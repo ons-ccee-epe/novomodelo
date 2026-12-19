@@ -440,6 +440,7 @@ impl From<SimulationScenarioResult> for ScenarioWritePayload {
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;
+    use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroProductionPrices};
 
     use super::*;
     use crate::simulation::ScenarioCategoryCosts;
@@ -520,7 +521,7 @@ mod tests {
             tailrace_flow_m3s: Some(219.0),
             tailrace_level_m: Some(10.219),
             net_head_m: None,
-            limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
+            limit_prices: HydroLimitPrices::default(),
         }
     }
 
@@ -532,8 +533,7 @@ mod tests {
             bus_id: 9,
             turbined_m3s: 40.0,
             generation_mw: 80.0,
-            limit_prices: novomodelo_io::output::simulation_writer::HydroProductionPrices::default(
-            ),
+            limit_prices: HydroProductionPrices::default(),
         }
     }
 

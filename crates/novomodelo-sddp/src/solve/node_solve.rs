@@ -259,8 +259,8 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
                 &view,
                 &DualExtractionSpec {
                     extracted: parent,
-                    col_scale: &template.col_scale,
-                    row_scale: &template.row_scale,
+                    col_scale,
+                    row_scale,
                     coupling: &ctx.inflow_coupling[t.0],
                     first_cut_row: template.num_rows,
                     cut_row_slots: &cut_row_slots,
@@ -427,9 +427,6 @@ fn prepare_stage_solve<S: SolverInterface>(
         ),
     }
     .map_err(|fault| fault.at_solve(t.0, iteration.unwrap_or(0), scenario_index))?;
-    // Zero theta at the terminal stage (no successor to penalise), but NOT when
-    // boundary cuts are loaded: those constrain theta from below and must stay
-    // visible in the objective.
     let pins_theta = match terminal_theta {
         TerminalTheta::PinnedUnlessBoundary => {
             training_ctx.horizon.is_terminal(t.next().0) && !pool.has_prefix_cuts()

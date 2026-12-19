@@ -11,12 +11,12 @@ use super::{
     EntityCounts, HydroCommissioning, HydroReverseLookup, SimulationHydroResult, SolutionView,
     StageExtractionSpec, accumulate_category_costs, assign_scenarios, extract_anticipated_lanes,
     extract_contracts, extract_generic_activation, extract_generic_violations,
-    extract_pumping_stations, extract_stage_result, extract_stub_collections,
-    extract_transit_buckets,
+    extract_pumping_stations, extract_stage_result, extract_stage_result_with_lookups,
+    extract_stub_collections, extract_transit_buckets,
 };
 use novomodelo_core::{BlockMode, ContractType, PenaltyBasis, SlackConfig};
 
-use crate::energy_conversion::EnergyConversionSet;
+use crate::energy_conversion::{EnergyConversion, EnergyConversionSet};
 use crate::horizon_mode::HorizonMode;
 use crate::lead_time::{AnticipatedResolution, PointResolution};
 use crate::lp::builder::{
@@ -27,7 +27,7 @@ use crate::lp::indexer::{
     FphaLocal, HydroCellIndex, HydroSys, StateSpace, StudyDimensions,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
-use crate::setup::{ExtendedStageDates, StageInterval};
+use crate::setup::{ExtendedStageDates, NodeId, StageInterval};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationCostResult, SimulationGenericActivationResult,
     SimulationInflowLagResult,
@@ -462,7 +462,6 @@ fn zero_lags(state: &StateSpace) -> Vec<f64> {
 /// Build a zero-valued [`crate::energy_conversion::EnergyConversionSet`] for tests
 /// that do not assert on energy fields.
 fn zero_energy_conversion(n_hydros: usize, n_stages: usize) -> EnergyConversionSet {
-    use crate::energy_conversion::EnergyConversion;
     let zero_ec = EnergyConversion {
         equivalent_productivity_mw_per_m3s: 0.0,
         reference_volume_hm3: 0.0,
@@ -2853,9 +2852,6 @@ fn extract_thermals_committed_reads_slot0_when_seed_zero() {
 /// to the standard [`extract_stage_result`] path (which builds it internally).
 #[test]
 fn extract_stage_result_prebuilt_lookup_matches_standard_path() {
-    use super::{HydroReverseLookup, extract_stage_result_with_lookups};
-    use crate::setup::NodeId;
-
     let eq_counts = test_support::GeometryDims {
         hydro_count: 0,
         max_par_order: 0,
@@ -4892,7 +4888,6 @@ fn cost_breakdown_sums_to_immediate_with_active_fpha_slack() {
 /// Build an [`EnergyConversionSet`] for the (1 hydro, 1 stage) case with
 /// explicit `ρ_eq` and `ρ_acum` values.
 fn one_hydro_energy_set(rho_eq: f64, rho_acum: f64) -> EnergyConversionSet {
-    use crate::energy_conversion::EnergyConversion;
     let cell = EnergyConversion {
         equivalent_productivity_mw_per_m3s: rho_eq,
         reference_volume_hm3: 0.0,
@@ -6681,7 +6676,6 @@ fn extract_parallel_water_value_repeats_the_stage_row() {
 /// reference-point one, so `ρ_acum_integrated` coincides with `ρ_acum` here.
 #[test]
 fn extract_chronological_per_block_stored_energy() {
-    use crate::energy_conversion::EnergyConversion;
     let k = 3_usize;
     let geom = single_hydro_block_geometry(BlockMode::Chronological, k);
     let study_dims = test_support::study_dims();
