@@ -4,7 +4,7 @@ The filling-shortfall slack ``sigma_fill`` is a **per-stage** floor: one
 ``sigma_fill[t]`` per Filling stage, against the per-stage target storage
 ``V_target[t]`` accumulated forward from the seed. In the simulation output
 that slack is the ``filling_target_violation_hm3`` column of the
-per-``(stage, block, hydro)`` ``simulation/hydros.parquet`` table.
+``simulation/hydros.parquet`` table, on the stage row of each hydro.
 
 A single shared ``SimulationParquetWriter`` and a single
 ``From<SimulationHydroResult> for HydroWriteRecord`` conversion are invoked
@@ -13,16 +13,16 @@ verbatim by both the CLI (``write_simulation_outputs``) and the Python bindings
 tests lock that guarantee with a regression on a real **filling** case (d38),
 where the per-stage ``sigma_fill`` binds at more than one Filling stage:
 
-- the column is present, ``Float64``, non-nullable in both paths;
-- it carries at least two distinct non-zero values across stages for the filling
-  hydro ``H2`` (genuinely per-stage, not a single terminal value broadcast);
+- the column is present, ``Float64``, nullable in both paths;
+- it carries at least two distinct non-zero values across the stage rows of the
+  filling hydro ``H2`` (genuinely per-stage, not a single terminal value);
 - the CLI and Python columns agree bit-for-bit;
 - the self-describing catalog (``training/dictionaries/variables.csv``) documents
   the column in both paths.
 
 The existing ``test_parity_hydros.py`` D02 suite cannot catch a per-stage
 ``sigma_fill`` regression: D02 is non-filling, so its
-``filling_target_violation_hm3`` is uniformly ``0.0``.
+``filling_target_violation_hm3`` is uniformly ``0.0`` on the stage rows.
 
 Run with (from the repo root):
     pytest crates/novomodelo-python/tests/test_parity_filling_sigma.py -v
@@ -67,10 +67,23 @@ ROUND_DECIMALS = 6
 
 
 def _filling_hydro_sigma_values(table: pa.Table, hydro_id: int) -> list[float]:
-    """Return ``filling_target_violation_hm3`` for the given hydro's rows."""
-    hydro_ids = table.column("hydro_id").to_pylist()
-    sigma = table.column(SIGMA_FILL_COLUMN).to_pylist()
-    return [s for hid, s in zip(hydro_ids, sigma, strict=True) if hid == hydro_id]
+    """Return ``filling_target_violation_hm3`` of the given hydro's stage rows."""
+    rows = zip(
+        table.column("hydro_id").to_pylist(),
+        table.column("stage_id").to_pylist(),
+        table.column("block_id").to_pylist(),
+        table.column(SIGMA_FILL_COLUMN).to_pylist(),
+        strict=True,
+    )
+    values: list[float] = []
+    for hid, stage_id, block_id, sigma in rows:
+        if hid == hydro_id and block_id is None:
+            assert sigma is not None, (
+                f"'{SIGMA_FILL_COLUMN}' must hold a value on the stage row of "
+                f"hydro {hid}, stage {stage_id}"
+            )
+            values.append(sigma)
+    return values
 
 
 def _distinct_nonzero_rounded(values: list[float]) -> set[float]:
@@ -139,14 +152,14 @@ def d38_python_output(
 
 
 # ---------------------------------------------------------------------------
-# Schema: sigma_fill column present, Float64, non-nullable (1.i)
+# Schema: sigma_fill column present, Float64, nullable (1.i)
 # ---------------------------------------------------------------------------
 
 
-def test_python_filling_sigma_column_is_float64_nonnullable(
+def test_python_filling_sigma_column_is_float64_nullable(
     d38_python_output: pathlib.Path,
 ) -> None:
-    """Python run: ``filling_target_violation_hm3`` is Float64, non-nullable."""
+    """Python run: ``filling_target_violation_hm3`` is Float64, nullable."""
     schema = pq.read_schema(_collect_hydros_parquet(d38_python_output)[0])
     assert SIGMA_FILL_COLUMN in schema.names, (
         f"hydros.parquet (Python) is missing '{SIGMA_FILL_COLUMN}'.\n"
@@ -156,13 +169,13 @@ def test_python_filling_sigma_column_is_float64_nonnullable(
     assert pa.types.is_float64(field.type), (
         f"Column '{SIGMA_FILL_COLUMN}' must be Float64, got {field.type}"
     )
-    assert not field.nullable, f"Column '{SIGMA_FILL_COLUMN}' must be non-nullable"
+    assert field.nullable, f"Column '{SIGMA_FILL_COLUMN}' must be nullable"
 
 
-def test_cli_filling_sigma_column_is_float64_nonnullable(
+def test_cli_filling_sigma_column_is_float64_nullable(
     d38_cli_output: pathlib.Path,
 ) -> None:
-    """CLI run: ``filling_target_violation_hm3`` is Float64, non-nullable."""
+    """CLI run: ``filling_target_violation_hm3`` is Float64, nullable."""
     schema = pq.read_schema(_collect_hydros_parquet(d38_cli_output)[0])
     assert SIGMA_FILL_COLUMN in schema.names, (
         f"hydros.parquet (CLI) is missing '{SIGMA_FILL_COLUMN}'.\n"
@@ -172,7 +185,7 @@ def test_cli_filling_sigma_column_is_float64_nonnullable(
     assert pa.types.is_float64(field.type), (
         f"Column '{SIGMA_FILL_COLUMN}' must be Float64, got {field.type}"
     )
-    assert not field.nullable, f"Column '{SIGMA_FILL_COLUMN}' must be non-nullable"
+    assert field.nullable, f"Column '{SIGMA_FILL_COLUMN}' must be nullable"
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +196,7 @@ def test_cli_filling_sigma_column_is_float64_nonnullable(
 def test_python_filling_sigma_has_two_distinct_nonzero_values(
     d38_python_output: pathlib.Path,
 ) -> None:
-    """Python run: H2's ``sigma_fill`` binds with >=2 distinct non-zero values.
+    """Python run: H2's ``sigma_fill`` stage rows hold >=2 distinct non-zero values.
 
     The dead-volume-filling reformulation gives every Filling stage its own
     ``sigma_fill[t]`` floor. A regression back to a single terminal value (or a
@@ -205,7 +218,7 @@ def test_python_filling_sigma_has_two_distinct_nonzero_values(
 def test_cli_filling_sigma_has_two_distinct_nonzero_values(
     d38_cli_output: pathlib.Path,
 ) -> None:
-    """CLI run: H2's ``sigma_fill`` binds with >=2 distinct non-zero values."""
+    """CLI run: H2's ``sigma_fill`` stage rows hold >=2 distinct non-zero values."""
     table = _read_hydros(d38_cli_output)
     values = _filling_hydro_sigma_values(table, H2_ID)
     distinct = _distinct_nonzero_rounded(values)
@@ -255,8 +268,8 @@ def test_python_filling_sigma_catalog_row_is_documented(
     row = _variables_catalog_row(d38_python_output, "hydros", SIGMA_FILL_COLUMN)
     assert row["type"] == "f64", f"type must be 'f64', got {row['type']!r}"
     assert row["unit"] == "hm3", f"unit must be 'hm3', got {row['unit']!r}"
-    assert row["nullable"] == "false", (
-        f"nullable must be 'false', got {row['nullable']!r}"
+    assert row["nullable"] == "true", (
+        f"nullable must be 'true', got {row['nullable']!r}"
     )
     assert row["description"].strip(), "description must be non-empty"
 
@@ -268,7 +281,7 @@ def test_cli_filling_sigma_catalog_row_is_documented(
     row = _variables_catalog_row(d38_cli_output, "hydros", SIGMA_FILL_COLUMN)
     assert row["type"] == "f64", f"type must be 'f64', got {row['type']!r}"
     assert row["unit"] == "hm3", f"unit must be 'hm3', got {row['unit']!r}"
-    assert row["nullable"] == "false", (
-        f"nullable must be 'false', got {row['nullable']!r}"
+    assert row["nullable"] == "true", (
+        f"nullable must be 'true', got {row['nullable']!r}"
     )
     assert row["description"].strip(), "description must be non-empty"

@@ -10,6 +10,9 @@ mod common;
 use std::path::PathBuf;
 
 use common::row_layout;
+use novomodelo_io::test_support::column_classes::{
+    HYDRO_COLUMN_CLASSES, NullException, is_named_null,
+};
 
 /// derived: the decks' `boundary_conditions.json` `storage_hm3` of hydro 0.
 const INITIAL_STORAGE_HM3: f64 = 100.0;
@@ -164,5 +167,126 @@ fn parallel_storage_deck_holds_storage_and_evaporation_across_blocks() {
                 .all(|(next, prev)| close(next.storage_initial, prev.storage_final)),
             "scenario {s}: stage 1 must start where stage 0 ended"
         );
+    }
+}
+
+/// derived: with 20 hm3 stored and a 50 m3/s turbine, the plant empties inside the
+/// horizon, so a thermal at 50 per `MWh` prices the water it burns above zero.
+fn scarce_water_deck(deck: &str, into: &std::path::Path) -> PathBuf {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).expect("create dir");
+        for entry in std::fs::read_dir(from).expect("read dir") {
+            let entry = entry.expect("entry");
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("type").is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).expect("copy");
+            }
+        }
+    }
+    let dir = into.join(deck);
+    copy(&deck_dir(deck), &dir);
+    let path = dir.join("boundary_conditions.json");
+    let text = std::fs::read_to_string(&path).expect("read boundary");
+    let scarce = text.replace("100.0", "20.0");
+    assert_ne!(text, scarce, "{deck}: boundary storage not found");
+    std::fs::write(&path, scarce).expect("write boundary");
+    dir
+}
+
+/// derived: every non-key column is non-null on a row exactly where its class
+/// holds, and the hydro's constant-productivity stages have no tailrace trio.
+#[test]
+fn solved_hydros_hold_each_column_on_its_row() {
+    let named_nulls: Vec<NullException> = ["tailrace_flow_m3s", "tailrace_level_m", "net_head_m"]
+        .into_iter()
+        .flat_map(|column| {
+            (0..2).map(move |stage_id| NullException {
+                column,
+                entity_id: 0,
+                stage_id,
+            })
+        })
+        .collect();
+
+    let scratch = tempfile::TempDir::new().expect("tempdir");
+    for (deck, chronological, scarce) in [
+        ("chronological_storage", true, false),
+        ("parallel_storage", false, false),
+        ("chronological_storage", true, true),
+        ("parallel_storage", false, true),
+    ] {
+        let dir = if scarce {
+            scarce_water_deck(deck, &scratch.path().join(format!("{chronological}")))
+        } else {
+            deck_dir(deck)
+        };
+        let (_setup, results) = common::parity_hash::train_and_simulate_at_dir(
+            &dir,
+            novomodelo_solver::ActiveSolver::new,
+        );
+        let (mut checked, mut nonzero_storage, mut nonzero_water_value) = (0, false, false);
+        for stage in results.iter().flat_map(|scenario| &scenario.stages) {
+            let stage_id = i32::try_from(stage.stage_id).expect("stage id fits i32");
+            let rows: Vec<_> = stage
+                .hydros
+                .iter()
+                .filter(|row| row.hydro_id == 0)
+                .collect();
+            assert_eq!(
+                rows.len(),
+                N_BLOCKS + 1,
+                "{deck}: a stage row and a row per block"
+            );
+            assert_eq!(rows[0].block_id, None, "{deck}: the stage row comes first");
+            if chronological {
+                let (first, last) = (rows[1], rows[N_BLOCKS]);
+                assert_eq!(
+                    rows[0].storage_initial_hm3.map(f64::to_bits),
+                    first.storage_initial_hm3.map(f64::to_bits),
+                    "{deck}: S0 is block 0's initial storage"
+                );
+                assert_eq!(
+                    rows[0].storage_final_hm3.map(f64::to_bits),
+                    last.storage_final_hm3.map(f64::to_bits),
+                    "{deck}: SK is the last block's final storage"
+                );
+            }
+            for row in rows {
+                let stage_row = row.block_id.is_none();
+                let object = serde_json::to_value(row).expect("row serializes");
+                for (name, class) in HYDRO_COLUMN_CLASSES {
+                    let Some(value) = object.get(*name) else {
+                        continue;
+                    };
+                    if matches!(
+                        *name,
+                        "scenario_id" | "stage_id" | "node_id" | "block_id" | "hydro_id"
+                    ) {
+                        continue;
+                    }
+                    let expected = class.held(stage_row, chronological)
+                        && !is_named_null(&named_nulls, name, 0, stage_id);
+                    assert_eq!(
+                        !value.is_null(),
+                        expected,
+                        "{deck} stage {stage_id} stage_row={stage_row}: column {name}"
+                    );
+                    checked += 1;
+                    if *name == "water_value_per_hm3" {
+                        nonzero_water_value |= value.as_f64().is_some_and(|v| v != 0.0);
+                    }
+                    if *name == "storage_initial_hm3" || *name == "storage_final_hm3" {
+                        nonzero_storage |= value.as_f64().is_some_and(|v| v != 0.0);
+                    }
+                }
+            }
+        }
+        assert!(checked > 0, "{deck}: no column checked");
+        assert!(nonzero_storage, "{deck}: every storage is zero");
+        if scarce {
+            assert!(nonzero_water_value, "{deck}: every water value is zero");
+        }
     }
 }

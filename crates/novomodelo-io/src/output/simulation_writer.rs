@@ -154,8 +154,11 @@ pub struct CostWriteRecord {
     pub pumping_cost: f64,
 }
 
-/// Hydro plant result for one (stage, block, hydro) tuple. The tailrace and
-/// net-head fields are `None` unless the hydro uses computed FPHA at the stage.
+/// Hydro plant result for one row of `simulation/hydros`: the stage row
+/// (`block_id` `None`) or one block row. A field is `None` on the rows that do
+/// not hold its value, and a start or end value is the block's on a block row and
+/// the stage's on the stage row. The tailrace and net-head fields are also `None`
+/// unless the hydro uses computed FPHA at the stage.
 #[derive(Debug)]
 pub struct HydroWriteRecord {
     /// Declared id of the study stage.
@@ -167,9 +170,9 @@ pub struct HydroWriteRecord {
     /// Hydro plant entity ID.
     pub hydro_id: i32,
     /// Turbined flow in m³/s.
-    pub turbined_m3s: f64,
+    pub turbined_m3s: Option<f64>,
     /// Spilled flow in m³/s.
-    pub spillage_m3s: f64,
+    pub spillage_m3s: Option<f64>,
     /// Evaporation loss in m³/s, or `None` if not modeled.
     pub evaporation_m3s: Option<f64>,
     /// Diverted inflow in m³/s, or `None` if no diversion.
@@ -177,68 +180,68 @@ pub struct HydroWriteRecord {
     /// Diverted outflow in m³/s, or `None` if no diversion.
     pub diverted_outflow_m3s: Option<f64>,
     /// Incremental (local) inflow in m³/s: the raw PAR value, which may be negative.
-    pub incremental_inflow_m3s: f64,
+    pub incremental_inflow_m3s: Option<f64>,
     /// Total inflow of the plant in the block in m³/s.
-    pub inflow_m3s: f64,
+    pub inflow_m3s: Option<f64>,
     /// Reservoir storage at block start in hm³.
-    pub storage_initial_hm3: f64,
+    pub storage_initial_hm3: Option<f64>,
     /// Reservoir storage at block end in hm³.
-    pub storage_final_hm3: f64,
+    pub storage_final_hm3: Option<f64>,
     /// Active power generation in MW.
-    pub generation_mw: f64,
+    pub generation_mw: Option<f64>,
     /// Equivalent productivity (FPHA `ρ_eq`) in MW/(m³/s).
-    pub equivalent_productivity_mw_per_m3s: f64,
+    pub equivalent_productivity_mw_per_m3s: Option<f64>,
     /// Accumulated productivity (VHA `ρ_acc`) in MW/(m³/s).
-    pub accumulated_productivity_mw_per_m3s: f64,
+    pub accumulated_productivity_mw_per_m3s: Option<f64>,
     /// Incremental inflow energy equivalent in MW.
-    pub incremental_inflow_energy_mw: f64,
+    pub incremental_inflow_energy_mw: Option<f64>,
     /// Stored energy at block start in `MWh`.
-    pub stored_energy_initial_mwh: f64,
+    pub stored_energy_initial_mwh: Option<f64>,
     /// Stored energy at block end in `MWh`.
-    pub stored_energy_final_mwh: f64,
+    pub stored_energy_final_mwh: Option<f64>,
     /// Spillage regularization cost.
-    pub spillage_cost: f64,
+    pub spillage_cost: Option<f64>,
     /// Marginal water value: the dual of the row's own water-balance constraint
-    /// (each block's own row in chronological stages; the stage row, repeated on
-    /// every block row, in parallel stages), in cost/hm³.
-    pub water_value_per_hm3: f64,
+    /// (on each block row in chronological stages, on the stage row in parallel
+    /// stages), in cost/hm³.
+    pub water_value_per_hm3: Option<f64>,
     /// Storage binding code.
-    pub storage_binding_code: i8,
+    pub storage_binding_code: Option<i8>,
     /// Operative state code.
-    pub operative_state_code: i8,
+    pub operative_state_code: Option<i8>,
     /// Turbining capacity slack in m³/s.
-    pub turbined_slack_m3s: f64,
+    pub turbined_slack_m3s: Option<f64>,
     /// Minimum outflow violation slack in m³/s.
-    pub outflow_slack_below_m3s: f64,
+    pub outflow_slack_below_m3s: Option<f64>,
     /// Maximum outflow violation slack in m³/s.
-    pub outflow_slack_above_m3s: f64,
+    pub outflow_slack_above_m3s: Option<f64>,
     /// Generation capacity violation slack in MW.
-    pub generation_slack_mw: f64,
+    pub generation_slack_mw: Option<f64>,
     /// FPHA plane violation slack in MW, summed over the plant's cells.
-    pub fpha_violation_mw: f64,
+    pub fpha_violation_mw: Option<f64>,
     /// Storage below minimum bound violation in hm³.
-    pub storage_violation_below_hm3: f64,
+    pub storage_violation_below_hm3: Option<f64>,
     /// Filling target violation in hm³.
-    pub filling_target_violation_hm3: f64,
+    pub filling_target_violation_hm3: Option<f64>,
     /// Over-evaporation violation in m³/s.
-    pub evaporation_violation_pos_m3s: f64,
+    pub evaporation_violation_pos_m3s: Option<f64>,
     /// Under-evaporation violation in m³/s.
-    pub evaporation_violation_neg_m3s: f64,
+    pub evaporation_violation_neg_m3s: Option<f64>,
     /// Water added to the incremental inflow in the water balance, in m³/s (the
     /// non-negativity correction or the penalty slack).
-    pub inflow_nonnegativity_slack_m3s: f64,
+    pub inflow_nonnegativity_slack_m3s: Option<f64>,
     /// Over-withdrawal violation in m³/s.
-    pub water_withdrawal_violation_pos_m3s: f64,
+    pub water_withdrawal_violation_pos_m3s: Option<f64>,
     /// Under-withdrawal violation in m³/s.
-    pub water_withdrawal_violation_neg_m3s: f64,
+    pub water_withdrawal_violation_neg_m3s: Option<f64>,
     /// Storage-range mean equivalent productivity in MW/(m³/s).
-    pub integrated_equivalent_productivity_mw_per_m3s: f64,
+    pub integrated_equivalent_productivity_mw_per_m3s: Option<f64>,
     /// Storage-range mean accumulated productivity along the downstream cascade in MW/(m³/s).
-    pub integrated_accumulated_productivity_mw_per_m3s: f64,
+    pub integrated_accumulated_productivity_mw_per_m3s: Option<f64>,
     /// Stored energy at block start, averaged over the stage's total hours, in MW.
-    pub stored_energy_initial_mw: f64,
+    pub stored_energy_initial_mw: Option<f64>,
     /// Stored energy at block end, averaged over the stage's total hours, in MW.
-    pub stored_energy_final_mw: f64,
+    pub stored_energy_final_mw: Option<f64>,
     /// Tailrace flow in m³/s.
     pub tailrace_flow_m3s: Option<f64>,
     /// Tailrace level in m.
@@ -287,7 +290,9 @@ pub struct HydroProductionPrices {
     pub max_generation_benefit_per_mwh: Option<f64>,
 }
 
-/// Thermal unit result for one (stage, block, thermal) tuple.
+/// Thermal unit result for one row of `simulation/thermals`: one block row, or
+/// the stage row (`block_id` `None`) an anticipated thermal also has. A field is
+/// `None` on the rows that do not hold its value.
 #[derive(Debug)]
 pub struct ThermalWriteRecord {
     /// Declared id of the study stage.
@@ -299,9 +304,9 @@ pub struct ThermalWriteRecord {
     /// Thermal unit entity ID.
     pub thermal_id: i32,
     /// Active power generation in MW.
-    pub generation_mw: f64,
+    pub generation_mw: Option<f64>,
     /// Variable generation cost.
-    pub generation_cost: f64,
+    pub generation_cost: Option<f64>,
     /// Whether this unit uses anticipated dispatch.
     pub is_anticipated: bool,
     /// Realised delivery commitment in MW, or `None`.
@@ -332,7 +337,7 @@ pub struct ExchangeWriteRecord {
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
-    /// Block index, or `None` for stage-level rows.
+    /// Block index; the write fails on `None`.
     pub block_id: Option<u32>,
     /// Transmission line entity ID.
     pub line_id: i32,
@@ -362,7 +367,7 @@ pub struct BusWriteRecord {
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
-    /// Block index, or `None` for stage-level rows.
+    /// Block index; the write fails on `None`.
     pub block_id: Option<u32>,
     /// Bus entity ID.
     pub bus_id: i32,
@@ -384,7 +389,7 @@ pub struct PumpingWriteRecord {
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
-    /// Block index, or `None` for stage-level rows.
+    /// Block index; the write fails on `None`.
     pub block_id: Option<u32>,
     /// Pumping station entity ID.
     pub pumping_station_id: i32,
@@ -405,7 +410,7 @@ pub struct ContractWriteRecord {
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
-    /// Block index, or `None` for stage-level rows.
+    /// Block index; the write fails on `None`.
     pub block_id: Option<u32>,
     /// Contract entity ID.
     pub contract_id: i32,
@@ -426,7 +431,7 @@ pub struct NonControllableWriteRecord {
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
-    /// Block index, or `None` for stage-level rows.
+    /// Block index; the write fails on `None`.
     pub block_id: Option<u32>,
     /// Non-controllable source entity ID.
     pub non_controllable_id: i32,
@@ -510,7 +515,7 @@ pub struct HydroBusWriteRecord {
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
-    /// Block index, or `None` for stage-level rows.
+    /// Block index; the write fails on `None`.
     pub block_id: Option<u32>,
     /// Hydro plant entity ID.
     pub hydro_id: i32,
@@ -1672,17 +1677,19 @@ impl StudyBlockHours {
     }
 }
 
-/// Hours of block `block_id` of the study stage declared as `stage_id`; `1.0`
-/// for a stage-level row.
+/// Hours of block `block_id` of the study stage declared as `stage_id`.
 fn row_hours(
     table: &StudyBlockHours,
     family: &'static str,
     stage_id: i32,
     block_id: Option<u32>,
 ) -> Result<f64, OutputError> {
-    let Some(block) = block_id else {
-        return Ok(1.0);
-    };
+    let block = block_id.ok_or_else(|| {
+        OutputError::serialization(
+            family,
+            format!("a row without block_id holds a per-hour value at stage_id {stage_id}"),
+        )
+    })?;
     let pos = table.study_pos(StageId(stage_id)).ok_or_else(|| {
         OutputError::serialization(
             family,
@@ -1948,68 +1955,72 @@ fn fill_hydro_builders<'a>(
 ) -> Result<(), OutputError> {
     for r in records {
         let stage = r.stage_id as i32;
-        let dur = row_hours(block_hours, "hydros", stage, r.block_id)?;
         b.scenario_id.append_value(scenario_id);
         b.stage_id.append_value(stage);
         b.node_id.append_value(r.node_id);
         b.block_id.append_option(r.block_id.map(|v| v as i32));
         b.hydro_id.append_value(r.hydro_id);
-        b.turbined_m3s.append_value(r.turbined_m3s);
-        b.spillage_m3s.append_value(r.spillage_m3s);
-        b.outflow_m3s.append_value(r.turbined_m3s + r.spillage_m3s);
+        b.turbined_m3s.append_option(r.turbined_m3s);
+        b.spillage_m3s.append_option(r.spillage_m3s);
+        b.outflow_m3s
+            .append_option(r.turbined_m3s.zip(r.spillage_m3s).map(|(q, s)| q + s));
         b.evaporation_m3s.append_option(r.evaporation_m3s);
         b.diverted_inflow_m3s.append_option(r.diverted_inflow_m3s);
         b.diverted_outflow_m3s.append_option(r.diverted_outflow_m3s);
         b.incremental_inflow_m3s
-            .append_value(r.incremental_inflow_m3s);
-        b.inflow_m3s.append_value(r.inflow_m3s);
-        b.storage_initial_hm3.append_value(r.storage_initial_hm3);
-        b.storage_final_hm3.append_value(r.storage_final_hm3);
-        b.generation_mw.append_value(r.generation_mw);
-        b.generation_mwh.append_value(r.generation_mw * dur);
+            .append_option(r.incremental_inflow_m3s);
+        b.inflow_m3s.append_option(r.inflow_m3s);
+        b.storage_initial_hm3.append_option(r.storage_initial_hm3);
+        b.storage_final_hm3.append_option(r.storage_final_hm3);
+        b.generation_mw.append_option(r.generation_mw);
+        let generation_mwh = r
+            .generation_mw
+            .map(|g| row_hours(block_hours, "hydros", stage, r.block_id).map(|h| g * h))
+            .transpose()?;
+        b.generation_mwh.append_option(generation_mwh);
         b.equivalent_productivity_mw_per_m3s
-            .append_value(r.equivalent_productivity_mw_per_m3s);
+            .append_option(r.equivalent_productivity_mw_per_m3s);
         b.accumulated_productivity_mw_per_m3s
-            .append_value(r.accumulated_productivity_mw_per_m3s);
+            .append_option(r.accumulated_productivity_mw_per_m3s);
         b.incremental_inflow_energy_mw
-            .append_value(r.incremental_inflow_energy_mw);
+            .append_option(r.incremental_inflow_energy_mw);
         b.stored_energy_initial_mwh
-            .append_value(r.stored_energy_initial_mwh);
+            .append_option(r.stored_energy_initial_mwh);
         b.stored_energy_final_mwh
-            .append_value(r.stored_energy_final_mwh);
-        b.spillage_cost.append_value(r.spillage_cost);
-        b.water_value_per_hm3.append_value(r.water_value_per_hm3);
-        b.storage_binding_code.append_value(r.storage_binding_code);
-        b.operative_state_code.append_value(r.operative_state_code);
-        b.turbined_slack_m3s.append_value(r.turbined_slack_m3s);
+            .append_option(r.stored_energy_final_mwh);
+        b.spillage_cost.append_option(r.spillage_cost);
+        b.water_value_per_hm3.append_option(r.water_value_per_hm3);
+        b.storage_binding_code.append_option(r.storage_binding_code);
+        b.operative_state_code.append_option(r.operative_state_code);
+        b.turbined_slack_m3s.append_option(r.turbined_slack_m3s);
         b.outflow_slack_below_m3s
-            .append_value(r.outflow_slack_below_m3s);
+            .append_option(r.outflow_slack_below_m3s);
         b.outflow_slack_above_m3s
-            .append_value(r.outflow_slack_above_m3s);
-        b.generation_slack_mw.append_value(r.generation_slack_mw);
-        b.fpha_violation_mw.append_value(r.fpha_violation_mw);
+            .append_option(r.outflow_slack_above_m3s);
+        b.generation_slack_mw.append_option(r.generation_slack_mw);
+        b.fpha_violation_mw.append_option(r.fpha_violation_mw);
         b.storage_violation_below_hm3
-            .append_value(r.storage_violation_below_hm3);
+            .append_option(r.storage_violation_below_hm3);
         b.filling_target_violation_hm3
-            .append_value(r.filling_target_violation_hm3);
+            .append_option(r.filling_target_violation_hm3);
         b.evaporation_violation_pos_m3s
-            .append_value(r.evaporation_violation_pos_m3s);
+            .append_option(r.evaporation_violation_pos_m3s);
         b.evaporation_violation_neg_m3s
-            .append_value(r.evaporation_violation_neg_m3s);
+            .append_option(r.evaporation_violation_neg_m3s);
         b.inflow_nonnegativity_slack_m3s
-            .append_value(r.inflow_nonnegativity_slack_m3s);
+            .append_option(r.inflow_nonnegativity_slack_m3s);
         b.water_withdrawal_violation_pos_m3s
-            .append_value(r.water_withdrawal_violation_pos_m3s);
+            .append_option(r.water_withdrawal_violation_pos_m3s);
         b.water_withdrawal_violation_neg_m3s
-            .append_value(r.water_withdrawal_violation_neg_m3s);
+            .append_option(r.water_withdrawal_violation_neg_m3s);
         b.integrated_equivalent_productivity_mw_per_m3s
-            .append_value(r.integrated_equivalent_productivity_mw_per_m3s);
+            .append_option(r.integrated_equivalent_productivity_mw_per_m3s);
         b.integrated_accumulated_productivity_mw_per_m3s
-            .append_value(r.integrated_accumulated_productivity_mw_per_m3s);
+            .append_option(r.integrated_accumulated_productivity_mw_per_m3s);
         b.stored_energy_initial_mw
-            .append_value(r.stored_energy_initial_mw);
+            .append_option(r.stored_energy_initial_mw);
         b.stored_energy_final_mw
-            .append_value(r.stored_energy_final_mw);
+            .append_option(r.stored_energy_final_mw);
         b.tailrace_flow_m3s.append_option(r.tailrace_flow_m3s);
         b.tailrace_level_m.append_option(r.tailrace_level_m);
         b.net_head_m.append_option(r.net_head_m);
@@ -2210,15 +2221,18 @@ fn build_thermals_batch<'a>(
 
     for r in records {
         let stage = r.stage_id as i32;
-        let dur = row_hours(block_hours, "thermals", stage, r.block_id)?;
         scenario_id_col.append_value(scenario_id);
         stage_id.append_value(stage);
         node_id.append_value(r.node_id);
         block_id.append_option(r.block_id.map(|b| b as i32));
         thermal_id.append_value(r.thermal_id);
-        generation_mw.append_value(r.generation_mw);
-        generation_mwh.append_value(r.generation_mw * dur);
-        generation_cost.append_value(r.generation_cost);
+        generation_mw.append_option(r.generation_mw);
+        let mwh = r
+            .generation_mw
+            .map(|g| row_hours(block_hours, "thermals", stage, r.block_id).map(|h| g * h))
+            .transpose()?;
+        generation_mwh.append_option(mwh);
+        generation_cost.append_option(r.generation_cost);
         is_anticipated.append_value(r.is_anticipated);
         anticipated_committed_mw.append_option(r.anticipated_committed_mw);
         anticipated_decision_mw.append_option(r.anticipated_decision_mw);
@@ -3101,7 +3115,7 @@ mod tests {
     fn one_row_per_family(stage_id: u32, block: Option<u32>, rate: f64) -> StageWritePayload {
         let node_id = stage_id as i32;
         let mut hydro = make_hydro_record(stage_id, block, 1);
-        hydro.generation_mw = rate;
+        hydro.generation_mw = Some(rate);
         StageWritePayload {
             hydros: vec![hydro],
             hydro_bus_generation: vec![HydroBusWriteRecord {
@@ -3119,8 +3133,8 @@ mod tests {
                 node_id,
                 block_id: block,
                 thermal_id: 1,
-                generation_mw: rate + 1.5,
-                generation_cost: 0.0,
+                generation_mw: Some(rate + 1.5),
+                generation_cost: Some(0.0),
                 is_anticipated: false,
                 anticipated_committed_mw: None,
                 anticipated_decision_mw: None,
@@ -3187,7 +3201,7 @@ mod tests {
     }
 
     /// One row per family at every declared (stage, block), plus one `hydros`
-    /// row with a null block on the first stage.
+    /// row without a block or a generation on the first stage.
     fn payload_over(declared: &[(i32, &[f64])]) -> ScenarioWritePayload {
         let mut stages: Vec<StageWritePayload> = Vec::new();
         for (stage, hours) in declared {
@@ -3199,8 +3213,10 @@ mod tests {
         }
         let (first_stage, _) = declared[0];
         let first_stage = u32::try_from(first_stage).expect("study stage ids are non-negative");
+        let mut stage_row = make_hydro_record(first_stage, None, 2);
+        stage_row.generation_mw = None;
         stages.push(StageWritePayload {
-            hydros: vec![make_hydro_record(first_stage, None, 2)],
+            hydros: vec![stage_row],
             ..stage_payload(first_stage)
         });
         ScenarioWritePayload {
@@ -3242,6 +3258,7 @@ mod tests {
     ) {
         use arrow::array::{Array, Float64Array, Int32Array};
         let mut checked = 0;
+        let mut rows_without_block = 0;
         SimulationBatchCore::new(system)
             .for_each_family_batch(payload, 0, |family, batch| {
                 let pairs: &[(&str, &str)] = match family {
@@ -3283,15 +3300,19 @@ mod tests {
                     let rate = floats(rate_name);
                     let scaled = floats(scaled_name);
                     for row in 0..batch.num_rows() {
-                        let hours = if block.is_null(row) {
-                            1.0
-                        } else {
-                            declared
-                                .iter()
-                                .find(|(id, _)| *id == stage.value(row))
-                                .expect("row stage is declared")
-                                .1[usize::try_from(block.value(row)).expect("block index")]
-                        };
+                        if block.is_null(row) {
+                            assert!(
+                                rate.is_null(row) && scaled.is_null(row),
+                                "{family}.{scaled_name} row {row} has no block"
+                            );
+                            rows_without_block += 1;
+                            continue;
+                        }
+                        let hours = declared
+                            .iter()
+                            .find(|(id, _)| *id == stage.value(row))
+                            .expect("row stage is declared")
+                            .1[usize::try_from(block.value(row)).expect("block index")];
                         let expected = if *scaled_name == "pumped_volume_hm3" {
                             expected_pumped_volume_hm3(rate.value(row), hours)
                         } else {
@@ -3309,6 +3330,10 @@ mod tests {
             })
             .expect("batches must build");
         assert_eq!(checked, 13, "every duration-scaled column is checked");
+        assert_eq!(
+            rows_without_block, 1,
+            "the hydros row without a block is checked"
+        );
     }
 
     #[test]
@@ -3369,6 +3394,112 @@ mod tests {
     }
 
     #[test]
+    fn a_generation_without_a_block_is_refused() {
+        let block_hours = StudyBlockHours::new(&make_test_system());
+        let mut record = make_hydro_record(1, None, 1);
+        record.generation_mw = Some(10.0);
+        match build_hydros_batch([&record], 0, &block_hours, 1) {
+            Err(OutputError::SerializationError { entity, message }) => {
+                assert_eq!(entity, "hydros");
+                assert_eq!(
+                    message,
+                    "a row without block_id holds a per-hour value at stage_id 1"
+                );
+            }
+            other => panic!("expected a serialization error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stage_totals_are_the_sum_over_all_rows() {
+        use arrow::array::{Array, Float64Array};
+        const HOURS: [f64; 2] = [300.0, 444.0];
+        let block_hours = StudyBlockHours::new(&system_over(&[(0, &HOURS)], false));
+
+        let mut hydro_stage_row = make_hydro_record(0, None, 1);
+        hydro_stage_row.generation_mw = None;
+        hydro_stage_row.spillage_cost = None;
+        let hydro_block = |block: u32, generation_mw: f64, spillage_cost: f64| {
+            let mut r = make_hydro_record(0, Some(block), 1);
+            r.generation_mw = Some(generation_mw);
+            r.spillage_cost = Some(spillage_cost);
+            r
+        };
+        let hydros = [
+            hydro_stage_row,
+            hydro_block(0, 37.5, 12.5),
+            hydro_block(1, 61.25, 3.75),
+        ];
+        let thermal = |block_id: Option<u32>,
+                       generation_mw: Option<f64>,
+                       generation_cost: Option<f64>,
+                       anticipated: Option<f64>| ThermalWriteRecord {
+            stage_id: 0,
+            node_id: 0,
+            block_id,
+            thermal_id: 1,
+            generation_mw,
+            generation_cost,
+            is_anticipated: true,
+            anticipated_committed_mw: anticipated,
+            anticipated_decision_mw: anticipated,
+            operative_state_code: 1,
+            min_generation_marginal_cost_per_mwh: None,
+            max_generation_benefit_per_mwh: None,
+            anticipated_decision_benefit_per_mwh: None,
+            anticipated_committed_benefit_per_mwh: None,
+        };
+        let thermals = [
+            thermal(None, None, None, Some(70.0)),
+            thermal(Some(0), Some(80.0), Some(4000.0), None),
+            thermal(Some(1), Some(95.5), Some(4775.0), None),
+        ];
+
+        let hydros_batch =
+            build_hydros_batch(hydros.iter(), 0, &block_hours, hydros.len()).expect("hydros");
+        let thermals_batch = build_thermals_batch(thermals.iter(), 0, &block_hours, thermals.len())
+            .expect("thermals");
+        let column_sum = |batch: &RecordBatch, name: &str| -> f64 {
+            batch
+                .column_by_name(name)
+                .and_then(|c| c.as_any().downcast_ref::<Float64Array>())
+                .unwrap_or_else(|| panic!("{name} must be Float64"))
+                .iter()
+                .flatten()
+                .sum()
+        };
+        let mwh = |g: Option<f64>, b: Option<u32>| g.zip(b).map(|(g, b)| g * HOURS[b as usize]);
+
+        let totals = [
+            (
+                column_sum(&hydros_batch, "generation_mwh"),
+                hydros
+                    .iter()
+                    .filter_map(|r| mwh(r.generation_mw, r.block_id))
+                    .sum::<f64>(),
+            ),
+            (
+                column_sum(&hydros_batch, "spillage_cost"),
+                hydros.iter().filter_map(|r| r.spillage_cost).sum(),
+            ),
+            (
+                column_sum(&thermals_batch, "generation_mwh"),
+                thermals
+                    .iter()
+                    .filter_map(|r| mwh(r.generation_mw, r.block_id))
+                    .sum(),
+            ),
+            (
+                column_sum(&thermals_batch, "generation_cost"),
+                thermals.iter().filter_map(|r| r.generation_cost).sum(),
+            ),
+        ];
+        for (i, (written, expected)) in totals.into_iter().enumerate() {
+            assert_eq!(written.to_bits(), expected.to_bits(), "total {i}");
+        }
+    }
+
+    #[test]
     fn build_costs_batch_from_two_stages() {
         let r0 = make_cost_record(0, Some(0));
         let r1 = make_cost_record(1, Some(0));
@@ -3396,8 +3527,8 @@ mod tests {
         let block_hours = StudyBlockHours::new(&make_test_system_with_pumping());
 
         let mut r0 = make_hydro_record(0, Some(0), 1); // generation_mw = 50.0
-        r0.water_withdrawal_violation_pos_m3s = 2.5; // nonzero for round-trip test
-        r0.fpha_violation_mw = 1.25;
+        r0.water_withdrawal_violation_pos_m3s = Some(2.5); // nonzero for round-trip test
+        r0.fpha_violation_mw = Some(1.25);
         let r1 = make_hydro_record(1, Some(0), 2); // generation_mw = 50.0
         let records = [&r0, &r1];
 
@@ -4318,7 +4449,7 @@ mod tests {
                 &arrow::datatypes::DataType::Float64,
                 "{col} must be Float64"
             );
-            assert!(!field.is_nullable(), "{col} must be non-nullable");
+            assert!(field.is_nullable(), "{col} must be nullable");
             assert_eq!(
                 schema.index_of(col).expect("column must exist"),
                 expected_index,
@@ -4482,8 +4613,8 @@ mod tests {
             "equivalent_productivity_mw_per_m3s must be Float64"
         );
         assert!(
-            !field.is_nullable(),
-            "equivalent_productivity_mw_per_m3s must be non-nullable"
+            field.is_nullable(),
+            "equivalent_productivity_mw_per_m3s must be nullable"
         );
     }
 

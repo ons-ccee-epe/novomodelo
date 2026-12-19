@@ -21,6 +21,7 @@ import pathlib
 import shutil
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
@@ -138,32 +139,39 @@ def test_python_hydros_has_energy_columns(d02_python_output: pathlib.Path) -> No
     )
 
 
-def test_python_energy_columns_are_float64_nonnullable(
+def test_python_energy_columns_are_float64_nullable(
     d02_python_output: pathlib.Path,
 ) -> None:
-    """Python run: each energy column must be Float64 and non-nullable."""
+    """Python run: each energy column must be Float64 and nullable."""
     schema = pq.read_schema(_collect_hydros_parquet(d02_python_output)[0])
     for col in ENERGY_COLUMNS:
         field = schema.field(col)
         assert pa.types.is_float64(field.type), (
             f"Column '{col}' must be Float64, got {field.type}"
         )
-        assert not field.nullable, f"Column '{col}' must be non-nullable"
+        assert field.nullable, f"Column '{col}' must be nullable"
 
 
-def test_python_energy_columns_nonzero(d02_python_output: pathlib.Path) -> None:
-    """Python run: at least one row per energy column must have a non-zero value.
+def test_python_energy_columns_are_nonzero_on_the_stage_row(
+    d02_python_output: pathlib.Path,
+) -> None:
+    """Python run: each energy column holds a non-zero value on a stage row.
 
     D02 has a hydro plant with constant-productivity turbining.  The five
-    derived energy columns must therefore be non-zero for at least one
-    (stage, block, hydro) tuple in the simulation output.
+    derived energy columns sit on the stage row (null ``block_id``), so every
+    stage row must hold a value and at least one must be non-zero.
     """
     table = _read_hydros(d02_python_output)
+    stage_rows = table.filter(pc.is_null(table.column("block_id")))
+    assert stage_rows.num_rows > 0, "D02 must write stage rows"
     for col in ENERGY_COLUMNS:
-        values = table.column(col).to_pylist()
+        values = stage_rows.column(col).to_pylist()
+        assert None not in values, (
+            f"Column '{col}' must hold a value on every stage row"
+        )
         assert any(v != 0.0 for v in values), (
-            f"Column '{col}' must have at least one non-zero value in the "
-            f"D02 simulation output (hydro with constant productivity)."
+            f"Column '{col}' must have at least one non-zero stage-row value in "
+            f"the D02 simulation output (hydro with constant productivity)."
         )
 
 

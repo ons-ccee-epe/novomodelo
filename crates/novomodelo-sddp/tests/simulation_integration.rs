@@ -2817,7 +2817,7 @@ mod duals_export {
     use super::common::parquet_fixtures::write_seasonal_stats;
     use super::common::{
         StubComm, copy_toy_case, edit_json, fresh_setup_with, fresh_system_and_setup_with,
-        run_simulation, simulate_policy,
+        row_layout, run_simulation, simulate_policy,
     };
 
     const D53: &str = "../../examples/deterministic/d53-hydro-cell-min-floor";
@@ -3378,8 +3378,8 @@ mod duals_export {
             assert_eq!(d.buses.len(), a.buses.len());
             for (dh, ah) in d.hydros.iter().zip(&a.hydros) {
                 assert_eq!(
-                    dh.water_value_per_hm3.to_bits(),
-                    ah.water_value_per_hm3.to_bits(),
+                    dh.water_value_per_hm3.map(f64::to_bits),
+                    ah.water_value_per_hm3.map(f64::to_bits),
                     "stage {} hydro {} block {:?}",
                     d.stage_id,
                     dh.hydro_id,
@@ -3695,6 +3695,7 @@ mod duals_export {
                             .find(|t| t.thermal_id == 0 && t.block_id == row.block_id)
                             .expect("thermal 0 dispatches on every block")
                             .generation_mw;
+                        let generation = row_layout::held(generation);
                         (
                             generation,
                             row.bound_lower_marginal_cost,
@@ -3891,7 +3892,7 @@ mod duals_export {
                 &format!("{at} evaporation"),
             );
             assert_price(
-                Some(-row.water_value_per_hm3),
+                row.water_value_per_hm3.map(|value| -value),
                 expected,
                 &format!("{at} negated water value"),
             );
@@ -4025,8 +4026,12 @@ mod duals_export {
             let dry = stage.stage_id == 0;
             let at = format!("stage {} block {:?}", stage.stage_id, row.block_id);
 
-            let outflow = row.turbined_m3s + row.spillage_m3s;
-            assert_eq!(row.outflow_slack_below_m3s > SLACK, dry, "{at} outflow");
+            let outflow = row_layout::held(row.turbined_m3s) + row_layout::held(row.spillage_m3s);
+            assert_eq!(
+                row_layout::held(row.outflow_slack_below_m3s) > SLACK,
+                dry,
+                "{at} outflow"
+            );
             assert!(dry || outflow > MIN_OUTFLOW_M3S + SLACK, "{at}: {outflow}");
             assert_price(
                 row.limit_prices.min_outflow_marginal_cost_per_hm3,
@@ -4050,7 +4055,7 @@ mod duals_export {
                     "turbined",
                     TURBINED_COST / HM3_PER_M3S_HOUR,
                     PLANT_TURBINED_M3S,
-                    row.turbined_slack_m3s,
+                    row_layout::held(row.turbined_slack_m3s),
                     plant.min_turbined_marginal_cost_per_hm3,
                     [0, 1].map(|c| {
                         (
@@ -4064,7 +4069,7 @@ mod duals_export {
                     "generation",
                     GENERATION_COST,
                     PLANT_GENERATION_MW,
-                    row.generation_slack_mw,
+                    row_layout::held(row.generation_slack_mw),
                     plant.min_generation_marginal_cost_per_mwh,
                     [0, 1].map(|c| {
                         (
@@ -4139,11 +4144,11 @@ mod duals_export {
         for row in &stages[0].hydros {
             let at = format!("block {:?}", row.block_id);
             assert!(
-                (row.generation_mw - MAX_GENERATION_MW).abs() <= SLACK
-                    && row.turbined_m3s < MAX_TURBINED_M3S - SLACK,
+                (row_layout::held(row.generation_mw) - MAX_GENERATION_MW).abs() <= SLACK
+                    && row_layout::held(row.turbined_m3s) < MAX_TURBINED_M3S - SLACK,
                 "{at}: {} MW, {} m³/s",
-                row.generation_mw,
-                row.turbined_m3s
+                row_layout::held(row.generation_mw),
+                row_layout::held(row.turbined_m3s)
             );
             let prices = row.limit_prices.production;
             assert_price(

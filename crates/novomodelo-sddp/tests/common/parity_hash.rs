@@ -51,16 +51,16 @@ use std::fmt::Write;
 
 use super::StubComm;
 use super::permute::permute_case;
-use super::row_layout::{held, hydro_block_row, hydro_value_at_block};
+use super::row_layout::{held, hydro_block_row, hydro_value_at_block, thermal_stage_value};
 use novomodelo_sddp::simulation::{SimulationHydroResult, SimulationThermalResult};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-fn stage_hydro_value<V: Into<Option<f64>>>(
+fn stage_hydro_value(
     stage_id: u32,
     rows: &[SimulationHydroResult],
     hydro_id: i32,
     block: u32,
-    column: impl Fn(&SimulationHydroResult) -> V,
+    column: impl Fn(&SimulationHydroResult) -> Option<f64>,
 ) -> f64 {
     catch_unwind(AssertUnwindSafe(|| {
         hydro_value_at_block(rows, hydro_id, block, column)
@@ -80,9 +80,9 @@ fn anticipated_decision(
     block_row: &SimulationThermalResult,
 ) -> Option<f64> {
     block_row.anticipated_decision_mw.or_else(|| {
-        rows.iter()
-            .find(|row| row.thermal_id == block_row.thermal_id && row.block_id.is_none())
-            .and_then(|row| row.anticipated_decision_mw)
+        thermal_stage_value(rows, block_row.thermal_id, |row| {
+            row.anticipated_decision_mw
+        })
     })
 }
 
@@ -97,8 +97,7 @@ pub fn compute_parity_hash(
     // then active_cuts() slot order — fixed iteration order is what makes the
     // cut digest declaration-order-stable.
     let fcf = &setup.fcf;
-    let n_pools = fcf.pools.len();
-    for pool in 0..n_pools {
+    for pool in 0..fcf.pools.len() {
         for (_slot, intercept, coefficients) in fcf.active_cuts(pool) {
             hasher.update((pool as u32).to_le_bytes());
             hasher.update(intercept.to_le_bytes());

@@ -508,22 +508,24 @@ fn read_thermals_parquet(path: &Path) -> ThermalRows {
     }
 }
 
-/// The rows that hold the stage values of a plant in a stage: its row with a null
-/// `block_id` when it has one, otherwise its block rows.
+/// The rows that hold the stage values of a plant in a stage: its rows with a null `block_id`.
+///
+/// # Panics
+///
+/// Panics when the plant has no such row in the stage.
 fn stage_value_rows(rows: &ThermalRows, thermal_id: i32, stage: i32) -> Vec<usize> {
-    let of_plant: Vec<usize> = (0..rows.thermal_ids.len())
-        .filter(|&i| rows.thermal_ids[i] == thermal_id && rows.stage_ids[i] == stage)
+    let stage_rows: Vec<usize> = (0..rows.thermal_ids.len())
+        .filter(|&i| {
+            rows.thermal_ids[i] == thermal_id
+                && rows.stage_ids[i] == stage
+                && rows.block_ids[i].is_none()
+        })
         .collect();
-    let stage_rows: Vec<usize> = of_plant
-        .iter()
-        .copied()
-        .filter(|&i| rows.block_ids[i].is_none())
-        .collect();
-    if stage_rows.is_empty() {
-        of_plant
-    } else {
-        stage_rows
-    }
+    assert!(
+        !stage_rows.is_empty(),
+        "thermal {thermal_id} has no stage row at stage {stage}"
+    );
+    stage_rows
 }
 
 /// End-to-end run with anticipated thermals on a 2-stage fixture (one regular,

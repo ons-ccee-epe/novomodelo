@@ -19,7 +19,6 @@ use tempfile::TempDir;
 use super::{assert_trained, list_selection};
 use crate::common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
 use crate::common::export_tree::{iteration_file, pass_file, primitive_column, read_table};
-use crate::common::row_layout::optional;
 use crate::common::{StubComm, fresh_system_and_setup_with, simulate_policy};
 
 const K: u32 = 2;
@@ -201,8 +200,8 @@ fn enumerated_forward_rows_agree_with_the_checkpoint_simulation() {
             forward_pass,
             &costs,
             &[
-                ("total_cost", |row| optional(row.total_cost)),
-                ("immediate_cost", |row| optional(row.immediate_cost)),
+                ("total_cost", |row| Some(row.total_cost)),
+                ("immediate_cost", |row| Some(row.immediate_cost)),
             ],
             bits_equal,
         );
@@ -214,10 +213,10 @@ fn enumerated_forward_rows_agree_with_the_checkpoint_simulation() {
             forward_pass,
             &hydros,
             &[
-                ("turbined_m3s", |row| optional(row.turbined_m3s)),
-                ("spillage_m3s", |row| optional(row.spillage_m3s)),
-                ("storage_final_hm3", |row| optional(row.storage_final_hm3)),
-                ("generation_mw", |row| optional(row.generation_mw)),
+                ("turbined_m3s", |row| row.turbined_m3s),
+                ("spillage_m3s", |row| row.spillage_m3s),
+                ("storage_final_hm3", |row| row.storage_final_hm3),
+                ("generation_mw", |row| row.generation_mw),
             ],
             within_primal_tolerance,
         );
@@ -228,7 +227,7 @@ fn enumerated_forward_rows_agree_with_the_checkpoint_simulation() {
             "thermals",
             forward_pass,
             &thermals,
-            &[("generation_mw", |row| optional(row.generation_mw))],
+            &[("generation_mw", |row| row.generation_mw)],
             within_primal_tolerance,
         );
         let buses: Vec<&SimulationBusResult> =
@@ -239,8 +238,8 @@ fn enumerated_forward_rows_agree_with_the_checkpoint_simulation() {
             forward_pass,
             &buses,
             &[
-                ("deficit_mw", |row| optional(row.deficit_mw)),
-                ("excess_mw", |row| optional(row.excess_mw)),
+                ("deficit_mw", |row| Some(row.deficit_mw)),
+                ("excess_mw", |row| Some(row.excess_mw)),
             ],
             within_primal_tolerance,
         );

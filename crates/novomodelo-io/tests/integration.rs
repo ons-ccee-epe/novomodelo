@@ -1117,41 +1117,41 @@ fn make_hydro_write_record(
         node_id: stage_id as i32,
         block_id,
         hydro_id,
-        turbined_m3s,
-        spillage_m3s: 0.0,
+        turbined_m3s: Some(turbined_m3s),
+        spillage_m3s: Some(0.0),
         evaporation_m3s: None,
         diverted_inflow_m3s: None,
         diverted_outflow_m3s: None,
-        incremental_inflow_m3s: 0.0,
-        inflow_m3s: 0.0,
-        storage_initial_hm3: 0.0,
-        storage_final_hm3: 0.0,
-        generation_mw,
-        equivalent_productivity_mw_per_m3s: 0.0,
-        accumulated_productivity_mw_per_m3s: 0.0,
-        incremental_inflow_energy_mw: 0.0,
-        stored_energy_initial_mwh: 0.0,
-        stored_energy_final_mwh: 0.0,
-        spillage_cost: 0.0,
-        water_value_per_hm3: 0.0,
-        storage_binding_code: 0,
-        operative_state_code: 0,
-        turbined_slack_m3s: 0.0,
-        outflow_slack_below_m3s: 0.0,
-        outflow_slack_above_m3s: 0.0,
-        generation_slack_mw: 0.0,
-        fpha_violation_mw: 0.0,
-        storage_violation_below_hm3: 0.0,
-        filling_target_violation_hm3: 0.0,
-        evaporation_violation_pos_m3s: 0.0,
-        evaporation_violation_neg_m3s: 0.0,
-        inflow_nonnegativity_slack_m3s: 0.0,
-        water_withdrawal_violation_pos_m3s: 0.0,
-        water_withdrawal_violation_neg_m3s: 0.0,
-        integrated_equivalent_productivity_mw_per_m3s: 0.0,
-        integrated_accumulated_productivity_mw_per_m3s: 0.0,
-        stored_energy_initial_mw: 0.0,
-        stored_energy_final_mw: 0.0,
+        incremental_inflow_m3s: Some(0.0),
+        inflow_m3s: Some(0.0),
+        storage_initial_hm3: Some(0.0),
+        storage_final_hm3: Some(0.0),
+        generation_mw: Some(generation_mw),
+        equivalent_productivity_mw_per_m3s: Some(0.0),
+        accumulated_productivity_mw_per_m3s: Some(0.0),
+        incremental_inflow_energy_mw: Some(0.0),
+        stored_energy_initial_mwh: Some(0.0),
+        stored_energy_final_mwh: Some(0.0),
+        spillage_cost: Some(0.0),
+        water_value_per_hm3: Some(0.0),
+        storage_binding_code: Some(0),
+        operative_state_code: Some(0),
+        turbined_slack_m3s: Some(0.0),
+        outflow_slack_below_m3s: Some(0.0),
+        outflow_slack_above_m3s: Some(0.0),
+        generation_slack_mw: Some(0.0),
+        fpha_violation_mw: Some(0.0),
+        storage_violation_below_hm3: Some(0.0),
+        filling_target_violation_hm3: Some(0.0),
+        evaporation_violation_pos_m3s: Some(0.0),
+        evaporation_violation_neg_m3s: Some(0.0),
+        inflow_nonnegativity_slack_m3s: Some(0.0),
+        water_withdrawal_violation_pos_m3s: Some(0.0),
+        water_withdrawal_violation_neg_m3s: Some(0.0),
+        integrated_equivalent_productivity_mw_per_m3s: Some(0.0),
+        integrated_accumulated_productivity_mw_per_m3s: Some(0.0),
+        stored_energy_initial_mw: Some(0.0),
+        stored_energy_final_mw: Some(0.0),
         tailrace_flow_m3s: None,
         tailrace_level_m: None,
         net_head_m: None,
@@ -1248,11 +1248,7 @@ fn hydro_key_set(batch: &RecordBatch) -> HashSet<(i32, Option<i32>, i32)> {
     let hydro = i32_column(batch, "hydro_id");
     (0..batch.num_rows())
         .map(|i| {
-            let block_id = if block.is_null(i) {
-                None
-            } else {
-                Some(block.value(i))
-            };
+            let block_id = block.is_valid(i).then(|| block.value(i));
             (stage.value(i), block_id, hydro.value(i))
         })
         .collect()
@@ -1265,11 +1261,7 @@ fn hydro_bus_key_set(batch: &RecordBatch) -> HashSet<(i32, Option<i32>, i32, i32
     let bus = i32_column(batch, "bus_id");
     (0..batch.num_rows())
         .map(|i| {
-            let block_id = if block.is_null(i) {
-                None
-            } else {
-                Some(block.value(i))
-            };
+            let block_id = block.is_valid(i).then(|| block.value(i));
             (stage.value(i), block_id, hydro.value(i), bus.value(i))
         })
         .collect()

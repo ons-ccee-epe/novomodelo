@@ -643,9 +643,9 @@ fn stage_hydro_ids(rows: &[SimulationHydroResult]) -> Vec<i32> {
 }
 
 /// The stage-level value of `column` for every (scenario, stage, hydro) of `results`.
-fn stage_values<V: Into<Option<f64>>>(
+fn stage_values(
     results: &[SimulationScenarioResult],
-    column: impl Fn(&SimulationHydroResult) -> V,
+    column: impl Fn(&SimulationHydroResult) -> Option<f64>,
 ) -> Vec<f64> {
     results
         .iter()

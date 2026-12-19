@@ -567,173 +567,199 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     ("costs", "pumping_cost", "Total pumping cost"),
     ("hydros", "stage_id", "Declared study stage id"),
-    ("hydros", "block_id", "Block index within stage (nullable)"),
+    (
+        "hydros",
+        "block_id",
+        "Block index within the stage, null on the stage row",
+    ),
     ("hydros", "hydro_id", "Hydro plant identifier"),
-    ("hydros", "turbined_m3s", "Turbined flow"),
-    ("hydros", "spillage_m3s", "Spilled flow"),
+    ("hydros", "turbined_m3s", "Turbined flow, on block rows"),
+    ("hydros", "spillage_m3s", "Spilled flow, on block rows"),
     (
         "hydros",
         "outflow_m3s",
-        "Total outflow (turbined + spilled)",
+        "Total outflow (turbined + spilled), on block rows",
     ),
-    ("hydros", "evaporation_m3s", "Evaporation loss (nullable)"),
+    (
+        "hydros",
+        "evaporation_m3s",
+        "Evaporation loss, on the stage row in parallel stages, on block rows in chronological stages",
+    ),
     (
         "hydros",
         "diverted_inflow_m3s",
-        "Diverted inflow received (nullable)",
+        "Diverted inflow received, on block rows",
     ),
     (
         "hydros",
         "diverted_outflow_m3s",
-        "Diverted outflow sent (nullable)",
+        "Diverted outflow sent, on block rows",
     ),
     (
         "hydros",
         "incremental_inflow_m3s",
-        "Incremental (local) inflow: the raw PAR value, which may be negative; gross of withdrawal and of the inflow non-negativity slack",
+        "Incremental (local) inflow: the raw PAR value, which may be negative; gross of withdrawal and of the inflow non-negativity slack, on the stage row",
     ),
     (
         "hydros",
         "inflow_m3s",
-        "Total inflow of the plant in the block: its incremental inflow plus the upstream releases, travel-time arrivals and diversions that reach it. Not summable over plants (m3/s)",
+        "Total inflow of the plant in the block: its incremental inflow plus the upstream releases, travel-time arrivals and diversions that reach it. Not summable over plants (m3/s), on block rows",
     ),
     (
         "hydros",
         "storage_initial_hm3",
-        "Reservoir storage at start of stage",
+        "Reservoir storage at the start of the stage or block, on the stage row, and on block rows in chronological stages",
     ),
     (
         "hydros",
         "storage_final_hm3",
-        "Reservoir storage at end of stage",
+        "Reservoir storage at the end of the stage or block, on the stage row, and on block rows in chronological stages",
     ),
-    ("hydros", "generation_mw", "Hydro generation"),
-    ("hydros", "generation_mwh", "Hydro energy generated"),
+    ("hydros", "generation_mw", "Hydro generation, on block rows"),
+    (
+        "hydros",
+        "generation_mwh",
+        "Hydro energy generated, on block rows",
+    ),
     (
         "hydros",
         "equivalent_productivity_mw_per_m3s",
-        "Equivalent productivity `ρ_eq` (always populated)",
+        "Equivalent productivity `ρ_eq`, on the stage row",
     ),
     (
         "hydros",
         "accumulated_productivity_mw_per_m3s",
-        "Accumulated productivity `ρ_acum` along downstream cascade",
+        "Accumulated productivity `ρ_acum` along downstream cascade, on the stage row",
     ),
     (
         "hydros",
         "integrated_equivalent_productivity_mw_per_m3s",
-        "Equivalent productivity `ρ_eq` averaged over the reservoir storage range",
+        "Equivalent productivity `ρ_eq` averaged over the reservoir storage range, on the stage row",
     ),
     (
         "hydros",
         "integrated_accumulated_productivity_mw_per_m3s",
-        "Storage-range averaged productivity summed along the downstream cascade",
+        "Storage-range averaged productivity summed along the downstream cascade, on the stage row",
     ),
     (
         "hydros",
         "incremental_inflow_energy_mw",
-        "Incremental natural energy inflow (`ρ_acum` · incremental inflow); negative when the incremental inflow is",
+        "Incremental natural energy inflow (`ρ_acum` · incremental inflow); negative when the incremental inflow is, on the stage row",
     ),
     (
         "hydros",
         "stored_energy_initial_mwh",
-        "Stored energy at start of block",
+        "Stored energy at the start of the stage or block, on the stage row, and on block rows in chronological stages",
     ),
     (
         "hydros",
         "stored_energy_final_mwh",
-        "Stored energy at end of block",
+        "Stored energy at the end of the stage or block, on the stage row, and on block rows in chronological stages",
     ),
     (
         "hydros",
         "stored_energy_initial_mw",
-        "Stored energy at start of block, averaged over the stage's total hours",
+        "Stored energy at the start of the stage or block, averaged over the stage's total hours, on the stage row, and on block rows in chronological stages",
     ),
     (
         "hydros",
         "stored_energy_final_mw",
-        "Stored energy at end of block, averaged over the stage's total hours",
+        "Stored energy at the end of the stage or block, averaged over the stage's total hours, on the stage row, and on block rows in chronological stages",
     ),
-    ("hydros", "spillage_cost", "Spillage regularization cost"),
+    (
+        "hydros",
+        "spillage_cost",
+        "Spillage regularization cost, on block rows",
+    ),
     (
         "hydros",
         "water_value_per_hm3",
-        "Marginal water value: the dual of the row's own water-balance constraint \
-         (each block's own row in chronological stages; the stage row, repeated on \
-         every block row, in parallel stages)",
+        "Marginal water value: the dual of the row's own water-balance constraint, on the stage row in parallel stages, on block rows in chronological stages",
     ),
     (
         "hydros",
         "storage_binding_code",
-        "Storage bound binding code",
+        "Storage bound binding code, on the stage row",
     ),
-    ("hydros", "operative_state_code", "Operative state code"),
-    ("hydros", "turbined_slack_m3s", "Turbined minimum slack"),
+    (
+        "hydros",
+        "operative_state_code",
+        "Operative state code, on the stage row",
+    ),
+    (
+        "hydros",
+        "turbined_slack_m3s",
+        "Turbined minimum slack, on block rows",
+    ),
     (
         "hydros",
         "outflow_slack_below_m3s",
-        "Outflow below-minimum slack",
+        "Outflow below-minimum slack, on block rows",
     ),
     (
         "hydros",
         "outflow_slack_above_m3s",
-        "Outflow above-maximum slack",
+        "Outflow above-maximum slack, on block rows",
     ),
-    ("hydros", "generation_slack_mw", "Generation minimum slack"),
+    (
+        "hydros",
+        "generation_slack_mw",
+        "Generation minimum slack, on block rows",
+    ),
     (
         "hydros",
         "fpha_violation_mw",
-        "FPHA plane violation slack, summed over the plant's cells",
+        "FPHA plane violation slack, summed over the plant's cells, on block rows",
     ),
     (
         "hydros",
         "storage_violation_below_hm3",
-        "Storage below dead-volume violation",
+        "Storage below dead-volume violation, on the stage row",
     ),
     (
         "hydros",
         "filling_target_violation_hm3",
-        "Filling target violation",
+        "Filling target violation, on the stage row",
     ),
     (
         "hydros",
         "evaporation_violation_pos_m3s",
-        "Over-evaporation constraint violation",
+        "Over-evaporation constraint violation, on the stage row in parallel stages, on block rows in chronological stages",
     ),
     (
         "hydros",
         "evaporation_violation_neg_m3s",
-        "Under-evaporation constraint violation",
+        "Under-evaporation constraint violation, on the stage row in parallel stages, on block rows in chronological stages",
     ),
     (
         "hydros",
         "inflow_nonnegativity_slack_m3s",
-        "Water added to the incremental inflow in the water balance: the non-negativity correction under truncation, at most that correction under truncation_with_penalty, the penalty slack under the penalty method, 0 without one; for a plant before filling it lands, like the inflow, on the plant that receives its inflow, if there is one",
+        "Water added to the incremental inflow in the water balance: the non-negativity correction under truncation, at most that correction under truncation_with_penalty, the penalty slack under the penalty method, 0 without one; for a plant before filling it lands, like the inflow, on the plant that receives its inflow, if there is one, on the stage row",
     ),
     (
         "hydros",
         "water_withdrawal_violation_pos_m3s",
-        "Over-withdrawal constraint violation",
+        "Over-withdrawal constraint violation, on the stage row",
     ),
     (
         "hydros",
         "water_withdrawal_violation_neg_m3s",
-        "Under-withdrawal constraint violation",
+        "Under-withdrawal constraint violation, on the stage row",
     ),
     (
         "hydros",
         "tailrace_flow_m3s",
-        "Tailrace flow: the hydro's own release scaled by its outflow factor plus the lateral flow of the plants and incremental inflows that influence it; null unless the hydro uses computed FPHA at the stage.",
+        "Tailrace flow: the hydro's own release scaled by its outflow factor plus the lateral flow of the plants and incremental inflows that influence it; null unless the hydro uses computed FPHA at the stage, on block rows",
     ),
     (
         "hydros",
         "tailrace_level_m",
-        "Tailrace level at the tailrace flow; null unless the hydro uses computed FPHA at the stage.",
+        "Tailrace level at the tailrace flow; null unless the hydro uses computed FPHA at the stage, on block rows",
     ),
     (
         "hydros",
         "net_head_m",
-        "Net head: forebay level at the block-average storage minus the tailrace level and hydraulic losses, floored at 0; null unless the hydro uses computed FPHA at the stage.",
+        "Net head: forebay level at the block-average storage minus the tailrace level and hydraulic losses, floored at 0; null unless the hydro uses computed FPHA at the stage, on block rows",
     ),
     (
         "hydros",
@@ -876,12 +902,24 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "thermals",
         "block_id",
-        "Block index within stage (nullable)",
+        "Block index within the stage, null on the stage row",
     ),
     ("thermals", "thermal_id", "Thermal plant identifier"),
-    ("thermals", "generation_mw", "Thermal generation"),
-    ("thermals", "generation_mwh", "Thermal energy generated"),
-    ("thermals", "generation_cost", "Thermal generation cost"),
+    (
+        "thermals",
+        "generation_mw",
+        "Thermal generation, on block rows",
+    ),
+    (
+        "thermals",
+        "generation_mwh",
+        "Thermal energy generated, on block rows",
+    ),
+    (
+        "thermals",
+        "generation_cost",
+        "Thermal generation cost, on block rows",
+    ),
     (
         "thermals",
         "is_anticipated",
@@ -890,12 +928,12 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "thermals",
         "anticipated_committed_mw",
-        "Anticipated committed capacity (nullable)",
+        "Anticipated committed capacity (nullable), on the stage row",
     ),
     (
         "thermals",
         "anticipated_decision_mw",
-        "Anticipated dispatch decision (nullable)",
+        "Anticipated dispatch decision (nullable), on the stage row",
     ),
     ("thermals", "operative_state_code", "Operative state code"),
     (
@@ -2675,6 +2713,9 @@ fn study_stage_at(study_stages: &[Stage], stage_idx: usize) -> Result<&Stage, Ou
 )]
 mod tests {
     use super::*;
+    use crate::test_support::column_classes::{
+        ColumnClass, HYDRO_COLUMN_CLASSES, THERMAL_COLUMN_CLASSES,
+    };
     use crate::test_support::{
         make_bus_with_deficit, make_unit_group, output::read_first_batch, penalties_all,
     };
@@ -5671,6 +5712,68 @@ mod tests {
                  evaluated per solve, got: {description:?}"
             );
         }
+    }
+
+    fn row_phrase(class: ColumnClass) -> Option<&'static str> {
+        match class {
+            ColumnClass::Key | ColumnClass::EveryRow => None,
+            ColumnClass::Block => Some("on block rows"),
+            ColumnClass::Stage => Some("on the stage row"),
+            ColumnClass::Storage => {
+                Some("on the stage row, and on block rows in chronological stages")
+            }
+            ColumnClass::ModeDependent => {
+                Some("on the stage row in parallel stages, on block rows in chronological stages")
+            }
+        }
+    }
+
+    #[test]
+    fn hydros_and_thermals_descriptions_name_their_row() {
+        let phrases = [
+            ColumnClass::Block,
+            ColumnClass::Stage,
+            ColumnClass::Storage,
+            ColumnClass::ModeDependent,
+        ]
+        .map(|class| row_phrase(class).unwrap());
+        let mut problems: Vec<String> = Vec::new();
+        for (schema, table) in [
+            ("hydros", HYDRO_COLUMN_CLASSES),
+            ("thermals", THERMAL_COLUMN_CLASSES),
+        ] {
+            for &(column, class) in table {
+                if class == ColumnClass::Key {
+                    continue;
+                }
+                let description = description_for(schema, column);
+                let ending = phrases.iter().copied().find(|p| description.ends_with(p));
+                if ending != row_phrase(class) {
+                    problems.push(format!(
+                        "simulation/{schema} column {column} ({class:?}): {description:?} \
+                         must end with {:?}",
+                        row_phrase(class)
+                    ));
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn no_hydros_description_claims_a_repeated_or_always_present_value() {
+        let problems: Vec<String> = hydros_schema()
+            .fields()
+            .iter()
+            .filter_map(|field| {
+                let description = description_for("hydros", field.name());
+                ["repeated", "always populated", "(nullable)"]
+                    .iter()
+                    .any(|claim| description.contains(claim))
+                    .then(|| format!("simulation/hydros column {}: {description:?}", field.name()))
+            })
+            .collect();
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
     #[test]
