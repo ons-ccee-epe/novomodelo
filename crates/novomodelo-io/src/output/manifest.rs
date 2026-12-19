@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::atomic::write_bytes_atomic;
 use super::error::OutputError;
+use crate::config::{DualFamily, DualsExportConfig};
 
 // ── OutputContext ─────────────────────────────────────────────────────────────
 
@@ -344,6 +345,32 @@ pub enum RunStatus {
     Partial,
 }
 
+// ── MetadataDuals ─────────────────────────────────────────────────────────────
+
+/// The `exports.duals` setting of the run. It tells a null price of a family the
+/// run did not export from the null of a limit that does not exist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataDuals {
+    /// The configured method: `"default"`, `"selected"` or `"all"`.
+    pub method: String,
+    /// The families the method exports.
+    pub families: Vec<DualFamily>,
+}
+
+impl From<&DualsExportConfig> for MetadataDuals {
+    fn from(duals: &DualsExportConfig) -> Self {
+        let (method, families) = match duals {
+            DualsExportConfig::Default {} => ("default", Vec::new()),
+            DualsExportConfig::Selected { families } => ("selected", families.clone()),
+            DualsExportConfig::All {} => ("all", DualFamily::ALL.to_vec()),
+        };
+        Self {
+            method: method.to_string(),
+            families,
+        }
+    }
+}
+
 // ── TrainingMetadata ─────────────────────────────────────────────────────────
 
 /// Merged metadata for the training output directory (`training/metadata.json`).
@@ -394,6 +421,10 @@ pub struct TrainingMetadata {
     /// deviation is measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_fit_deviation: Option<DeviationSummary>,
+    /// Dual families of the exported forward passes. Absent when the run
+    /// exported none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duals: Option<MetadataDuals>,
     /// Execution distribution and environment information.
     pub distribution: DistributionInfo,
 }
@@ -428,6 +459,10 @@ pub struct SimulationMetadata {
     pub cost: Option<MetadataCost>,
     /// Simulation solve statistics.
     pub solve_stats: MetadataSimulationSolveStats,
+    /// Dual families of the simulation tables. Absent when the simulation was
+    /// skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duals: Option<MetadataDuals>,
     /// Execution distribution and environment information.
     pub distribution: DistributionInfo,
 }
@@ -599,6 +634,7 @@ mod tests {
             },
             setup: None,
             production_fit_deviation: None,
+            duals: None,
             distribution: make_distribution_info(),
         }
     }
@@ -631,8 +667,22 @@ mod tests {
                 solve_seconds: Some(321.0),
                 parallelism: Some(8),
             },
+            duals: None,
             distribution: make_distribution_info(),
         }
+    }
+
+    #[test]
+    fn all_method_lists_every_family_serde_knows_in_enum_order() {
+        let refusal = serde_json::from_str::<DualFamily>("\"unknown\"")
+            .unwrap_err()
+            .to_string();
+        let (_, known) = refusal.split_once("expected one of ").unwrap();
+        let known: Vec<&str> = known.split('`').skip(1).step_by(2).collect();
+
+        let listed = MetadataDuals::from(&DualsExportConfig::All {}).families;
+
+        assert_eq!(listed.iter().map(|f| f.name()).collect::<Vec<_>>(), known);
     }
 
     // ── Roundtrip tests ──────────────────────────────────────────────────────

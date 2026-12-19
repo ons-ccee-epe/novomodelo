@@ -2099,6 +2099,19 @@ fn config_reason(reason: &ConfigReason) -> String {
              training.stopping_rules, de modo que a execução nunca a alcança; remova-a ou aumente \
              o limite"
         ),
+        ConfigReason::DualsExportWithoutOutput => {
+            "as variáveis duais só são exportadas por uma execução que simula ou exporta \
+             simulações forward, mas simulation.enabled é false e exports.forward_passes não está \
+             definido; defina simulation.enabled como true, defina exports.forward_passes ou \
+             remova exports.duals"
+                .to_owned()
+        }
+        ConfigReason::DualFamilyListEmpty => {
+            "families está vazio; liste ao menos uma família ou use o method default".to_owned()
+        }
+        ConfigReason::DualFamilyListedTwice { family } => format!(
+            "a família {family} está listada mais de uma vez; liste cada família uma única vez"
+        ),
         ConfigReason::OpeningsOutsideTraining { section } => format!(
             "openings só é válido em training.scenario_source, não em {section}.scenario_source"
         ),

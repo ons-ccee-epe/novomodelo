@@ -1,18 +1,20 @@
 //! Field-for-field conversions from `Simulation*Result` to write-payload types.
 
 use novomodelo_io::output::simulation_writer::{
-    AnticipatedLaneWriteRecord, BusWriteRecord, ContractWriteRecord, CostWriteRecord,
-    ExchangeWriteRecord, GenericActivationWriteRecord, GenericViolationWriteRecord,
-    HydroBusWriteRecord, HydroWriteRecord, InflowLagWriteRecord, NonControllableWriteRecord,
-    PumpingWriteRecord, ScenarioWritePayload, StageWritePayload, ThermalWriteRecord,
+    AnticipatedInTransitWriteRecord, AnticipatedLaneWriteRecord, BusWriteRecord,
+    ContractWriteRecord, CostWriteRecord, ExchangeWriteRecord, FphaActivePlaneWriteRecord,
+    GenericActivationWriteRecord, GenericViolationWriteRecord, HydroBusWriteRecord,
+    HydroWriteRecord, InflowLagWriteRecord, NonControllableWriteRecord, PumpingWriteRecord,
+    RowWeightWriteRecord, ScenarioWritePayload, StageWritePayload, ThermalWriteRecord,
     TransitBucketWriteRecord, TransitSeedWriteRecord,
 };
 
 #[cfg(test)]
 use crate::setup::NodeId;
 use crate::simulation::types::{
-    SimulationAnticipatedLaneResult, SimulationBusResult, SimulationContractResult,
-    SimulationCostResult, SimulationExchangeResult, SimulationGenericActivationResult,
+    SimulationAnticipatedInTransitResult, SimulationAnticipatedLaneResult, SimulationBusResult,
+    SimulationContractResult, SimulationCostResult, SimulationCutWeightResult,
+    SimulationExchangeResult, SimulationFphaActivePlaneResult, SimulationGenericActivationResult,
     SimulationGenericViolationResult, SimulationHydroBusResult, SimulationHydroResult,
     SimulationInflowLagResult, SimulationNonControllableResult, SimulationPumpingResult,
     SimulationScenarioResult, SimulationStageResult, SimulationThermalResult,
@@ -106,6 +108,7 @@ impl IntoWriteRecord for SimulationHydroResult {
             tailrace_flow_m3s: s.tailrace_flow_m3s,
             tailrace_level_m: s.tailrace_level_m,
             net_head_m: s.net_head_m,
+            limit_prices: s.limit_prices,
         }
     }
 }
@@ -122,6 +125,7 @@ impl IntoWriteRecord for SimulationHydroBusResult {
             bus_id: s.bus_id,
             turbined_m3s: s.turbined_m3s,
             generation_mw: s.generation_mw,
+            limit_prices: s.limit_prices,
         }
     }
 }
@@ -141,6 +145,10 @@ impl IntoWriteRecord for SimulationThermalResult {
             anticipated_committed_mw: s.anticipated_committed_mw,
             anticipated_decision_mw: s.anticipated_decision_mw,
             operative_state_code: s.operative_state_code,
+            min_generation_marginal_cost_per_mwh: s.min_generation_marginal_cost_per_mwh,
+            max_generation_benefit_per_mwh: s.max_generation_benefit_per_mwh,
+            anticipated_decision_benefit_per_mwh: s.anticipated_decision_benefit_per_mwh,
+            anticipated_committed_benefit_per_mwh: s.anticipated_committed_benefit_per_mwh,
         }
     }
 }
@@ -158,6 +166,10 @@ impl IntoWriteRecord for SimulationExchangeResult {
             reverse_flow_mw: s.reverse_flow_mw,
             exchange_cost: s.exchange_cost,
             operative_state_code: s.operative_state_code,
+            direct_capacity_mw: s.capacity.map_or(0.0, |c| c.direct_mw),
+            reverse_capacity_mw: s.capacity.map_or(0.0, |c| c.reverse_mw),
+            direct_exchange_benefit_per_mwh: s.direct_exchange_benefit_per_mwh,
+            reverse_exchange_benefit_per_mwh: s.reverse_exchange_benefit_per_mwh,
         }
     }
 }
@@ -258,6 +270,7 @@ impl IntoWriteRecord for SimulationTransitBucketResult {
             delayed_arrival_hm3: s.delayed_arrival_hm3,
             arrival_start_date: s.arrival_start_date,
             arrival_end_date: s.arrival_end_date,
+            in_transit_water_value_per_hm3: s.in_transit_water_value_per_hm3,
         }
     }
 }
@@ -274,6 +287,23 @@ impl IntoWriteRecord for SimulationAnticipatedLaneResult {
             carried_committed_mw: s.carried_committed_mw,
             delivery_start_date: s.delivery_start_date,
             delivery_end_date: s.delivery_end_date,
+            anticipated_decision_benefit_per_mwh: s.anticipated_decision_benefit_per_mwh,
+        }
+    }
+}
+
+impl IntoWriteRecord for SimulationAnticipatedInTransitResult {
+    type Record = AnticipatedInTransitWriteRecord;
+    fn into_write_record(self, node_id: i32) -> AnticipatedInTransitWriteRecord {
+        let s = self;
+        AnticipatedInTransitWriteRecord {
+            stage_id: s.stage_id,
+            node_id,
+            thermal_id: s.thermal_id,
+            delivery_start_date: s.delivery_start_date,
+            delivery_end_date: s.delivery_end_date,
+            committed_mw: s.committed_mw,
+            committed_benefit_per_mwh: s.committed_benefit_per_mwh,
         }
     }
 }
@@ -289,6 +319,8 @@ impl IntoWriteRecord for SimulationGenericViolationResult {
             constraint_id: s.constraint_id,
             slack_value: s.slack_value,
             slack_cost: s.slack_cost,
+            bound_lower_marginal_cost: s.bound_lower_marginal_cost,
+            bound_upper_benefit: s.bound_upper_benefit,
         }
     }
 }
@@ -305,6 +337,35 @@ impl IntoWriteRecord for SimulationGenericActivationResult {
             active: s.active,
             bound_lower: s.bound_lower,
             bound_upper: s.bound_upper,
+        }
+    }
+}
+
+impl IntoWriteRecord for SimulationFphaActivePlaneResult {
+    type Record = FphaActivePlaneWriteRecord;
+    fn into_write_record(self, node_id: i32) -> FphaActivePlaneWriteRecord {
+        let s = self;
+        FphaActivePlaneWriteRecord {
+            stage_id: s.stage_id,
+            node_id,
+            block_id: s.block_id,
+            hydro_id: s.hydro_id,
+            bus_id: s.bus_id,
+            plane_id: s.plane_id,
+            plane_benefit_per_mwh: s.plane_benefit_per_mwh,
+        }
+    }
+}
+
+impl IntoWriteRecord for SimulationCutWeightResult {
+    type Record = RowWeightWriteRecord;
+    fn into_write_record(self, node_id: i32) -> RowWeightWriteRecord {
+        let s = self;
+        RowWeightWriteRecord {
+            stage_id: s.stage_id,
+            node_id,
+            slot_index: s.slot_index,
+            weight: s.weight,
         }
     }
 }
@@ -358,7 +419,10 @@ impl From<SimulationStageResult> for StageWritePayload {
             transit_buckets: with_node(src.transit_buckets, node_id),
             generic_violations: with_node(src.generic_violations, node_id),
             generic_activation: with_node(src.generic_activation, node_id),
+            fpha_active_planes: with_node(src.fpha_active_planes, node_id),
+            cut_weights: with_node(src.cut_weights, node_id),
             anticipated_lanes: with_node(src.anticipated_lanes, node_id),
+            anticipated_in_transit: with_node(src.anticipated_in_transit, node_id),
         }
     }
 }
@@ -376,6 +440,7 @@ impl From<SimulationScenarioResult> for ScenarioWritePayload {
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;
+    use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroProductionPrices};
 
     use super::*;
     use crate::simulation::ScenarioCategoryCosts;
@@ -456,6 +521,7 @@ mod tests {
             tailrace_flow_m3s: Some(219.0),
             tailrace_level_m: Some(10.219),
             net_head_m: None,
+            limit_prices: HydroLimitPrices::default(),
         }
     }
 
@@ -467,6 +533,7 @@ mod tests {
             bus_id: 9,
             turbined_m3s: 40.0,
             generation_mw: 80.0,
+            limit_prices: HydroProductionPrices::default(),
         }
     }
 
@@ -481,6 +548,10 @@ mod tests {
             anticipated_committed_mw: None,
             anticipated_decision_mw: None,
             operative_state_code: 1,
+            min_generation_marginal_cost_per_mwh: None,
+            max_generation_benefit_per_mwh: None,
+            anticipated_decision_benefit_per_mwh: None,
+            anticipated_committed_benefit_per_mwh: None,
         }
     }
 
@@ -493,6 +564,9 @@ mod tests {
             reverse_flow_mw: 0.0,
             exchange_cost: 5.0,
             operative_state_code: 1,
+            capacity: None,
+            direct_exchange_benefit_per_mwh: None,
+            reverse_exchange_benefit_per_mwh: None,
         }
     }
 
@@ -563,6 +637,7 @@ mod tests {
             delayed_arrival_hm3: if lag == 1 { 4.0 } else { 0.0 },
             arrival_start_date: None,
             arrival_end_date: None,
+            in_transit_water_value_per_hm3: None,
         }
     }
 
@@ -573,6 +648,8 @@ mod tests {
             constraint_id: 1,
             slack_value: 0.5,
             slack_cost: 1000.0,
+            bound_lower_marginal_cost: None,
+            bound_upper_benefit: None,
         }
     }
 
@@ -596,7 +673,10 @@ mod tests {
             ],
             generic_violations: vec![make_generic_violation(stage_id, 0)],
             generic_activation: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         }
     }
 

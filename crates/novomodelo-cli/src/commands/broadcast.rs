@@ -8,8 +8,9 @@ use novomodelo_core::scenario::ScenarioSource;
 use novomodelo_io::Config;
 use novomodelo_io::PolicyMode;
 use novomodelo_io::config::{
-    BackwardScheduler, CheckpointSchedule, FirstIterationTrialStorage, InflowResidualDistribution,
-    IterationSelection, PhaseSolverProfileConfig,
+    BackwardScheduler, CheckpointSchedule, DualFamily, DualsExportConfig,
+    FirstIterationTrialStorage, InflowResidualDistribution, IterationSelection,
+    PhaseSolverProfileConfig,
 };
 use novomodelo_sddp::{
     BoundaryStateRequirements, CutSelectionStrategy, InflowNonNegativityMethod, StoppingMode,
@@ -121,6 +122,35 @@ impl From<BroadcastIterationSelection> for IterationSelection {
     }
 }
 
+/// Postcard-serializable dual export setting. Mirrors [`DualsExportConfig`] for
+/// the same reason [`BroadcastIterationSelection`] mirrors its type.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum BroadcastDualsExport {
+    Default,
+    Selected { families: Vec<DualFamily> },
+    All,
+}
+
+impl From<DualsExportConfig> for BroadcastDualsExport {
+    fn from(value: DualsExportConfig) -> Self {
+        match value {
+            DualsExportConfig::Default {} => Self::Default,
+            DualsExportConfig::Selected { families } => Self::Selected { families },
+            DualsExportConfig::All {} => Self::All,
+        }
+    }
+}
+
+impl From<BroadcastDualsExport> for DualsExportConfig {
+    fn from(value: BroadcastDualsExport) -> Self {
+        match value {
+            BroadcastDualsExport::Default => Self::Default {},
+            BroadcastDualsExport::Selected { families } => Self::Selected { families },
+            BroadcastDualsExport::All => Self::All {},
+        }
+    }
+}
+
 /// Configuration snapshot broadcast from rank 0 to all ranks.
 // Rationale (struct_excessive_bools): each bool is an independent config
 // flag `StudyParams::from_config` resolves from a DIFFERENT `Config` section
@@ -161,6 +191,8 @@ pub(crate) struct BroadcastConfig {
     pub(crate) checkpoint_schedule: Option<CheckpointSchedule>,
     /// `exports.forward_passes.iterations`, unresolved; every rank rebuilds the same selection.
     pub(crate) forward_pass_iterations: Option<BroadcastIterationSelection>,
+    /// `exports.duals`; every rank exports the same dual families.
+    pub(crate) duals_export: BroadcastDualsExport,
     /// `training.cut_selection.max_active_per_stage`; `None` means no cap. Described on
     /// [`max_active_per_stage`](novomodelo_io::config::RowSelectionConfig::max_active_per_stage).
     pub(crate) budget: Option<u32>,
@@ -255,6 +287,7 @@ impl BroadcastConfig {
             export_states: config.exports.states,
             checkpoint_schedule: params.checkpoint_schedule,
             forward_pass_iterations: params.forward_pass_iterations.map(Into::into),
+            duals_export: params.duals_export.into(),
             budget: params.budget,
             training_source,
             simulation_source,
@@ -502,7 +535,7 @@ mod tests {
     use crate::error::CliError;
     use crate::i18n::ErrorText;
     use crate::i18n::en::En;
-    use novomodelo_io::config::IterationSelection;
+    use novomodelo_io::config::{DualFamily, DualsExportConfig, IterationSelection};
     use novomodelo_sddp::setup::{
         NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
         StageIdx,
@@ -1022,6 +1055,44 @@ mod tests {
         let decoded: BroadcastConfig =
             postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
         assert_eq!(decoded.forward_pass_iterations, None);
+    }
+
+    #[test]
+    fn broadcast_config_carries_the_duals_export() {
+        use super::{BroadcastConfig, BroadcastDualsExport};
+
+        let cases = [
+            (None, DualsExportConfig::Default {}),
+            (Some(r#"{ "method": "all" }"#), DualsExportConfig::All {}),
+            (
+                Some(
+                    r#"{ "method": "selected", "families": ["fpha_active_planes", "thermal_generation"] }"#,
+                ),
+                DualsExportConfig::Selected {
+                    families: vec![DualFamily::FphaActivePlanes, DualFamily::ThermalGeneration],
+                },
+            ),
+        ];
+        for (duals, expected) in cases {
+            let exports = duals.map_or_else(String::new, |duals| {
+                format!(r#", "exports": {{ "duals": {duals} }}"#)
+            });
+            let json = format!(
+                r#"{{ "training": {{ "stopping_rules": [{{ "type": "iteration_limit", "limit": 10 }}] }}{exports} }}"#
+            );
+            let config: novomodelo_io::Config = serde_json::from_str(&json).unwrap();
+            let original = BroadcastConfig::from_config(&config).unwrap();
+            assert_eq!(
+                original.duals_export,
+                BroadcastDualsExport::from(expected.clone())
+            );
+
+            let bytes =
+                postcard::to_allocvec(&original).expect("postcard serialization must succeed");
+            let decoded: BroadcastConfig =
+                postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
+            assert_eq!(DualsExportConfig::from(decoded.duals_export), expected);
+        }
     }
 
     #[test]

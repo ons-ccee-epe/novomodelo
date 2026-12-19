@@ -1790,6 +1790,7 @@ pub mod output {
                 tailrace_flow_m3s: None,
                 tailrace_level_m: None,
                 net_head_m: None,
+                limit_prices: crate::output::simulation_writer::HydroLimitPrices::default(),
             }
         }
 
@@ -1817,7 +1818,10 @@ pub mod output {
                     transit_buckets: vec![],
                     generic_violations: vec![],
                     generic_activation: vec![],
+                    fpha_active_planes: vec![],
+                    cut_weights: vec![],
                     anticipated_lanes: vec![],
+                    anticipated_in_transit: vec![],
                 })
                 .collect();
             ScenarioWritePayload {

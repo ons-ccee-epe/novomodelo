@@ -174,6 +174,24 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         schema: "generic_activation",
     },
     FileRegistryEntry {
+        path: "simulation/fpha_active_planes",
+        layout: FileLayout::Hive {
+            partition_by: &["scenario_id"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Simulation,
+        schema: "fpha_active_planes",
+    },
+    FileRegistryEntry {
+        path: "simulation/cut_weights",
+        layout: FileLayout::Hive {
+            partition_by: &["scenario_id"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Simulation,
+        schema: "cut_weights",
+    },
+    FileRegistryEntry {
         path: "simulation/paths.parquet",
         layout: FileLayout::File,
         format: FileFormat::Parquet,
@@ -251,6 +269,15 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
         schema: "anticipated_lanes",
+    },
+    FileRegistryEntry {
+        path: "simulation/anticipated_in_transit",
+        layout: FileLayout::Hive {
+            partition_by: &["scenario_id"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Simulation,
+        schema: "anticipated_in_transit",
     },
     FileRegistryEntry {
         path: "generic_constraints/rows.parquet",
@@ -463,6 +490,24 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         schema: "forward_pass_generic_activation",
     },
     FileRegistryEntry {
+        path: "training/forward_passes/fpha_active_planes",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_fpha_active_planes",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/cut_weights",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_cut_weights",
+    },
+    FileRegistryEntry {
         path: "training/forward_passes/anticipated_lanes",
         layout: FileLayout::Hive {
             partition_by: &["iteration", "forward_pass"],
@@ -470,6 +515,15 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         format: FileFormat::Parquet,
         phase: WritePhase::Training,
         schema: "forward_pass_anticipated_lanes",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/anticipated_in_transit",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_anticipated_in_transit",
     },
     FileRegistryEntry {
         path: "training/forward_passes/paths",
@@ -556,7 +610,7 @@ mod tests {
 
     #[test]
     fn every_output_file_names_a_registry_schema_and_every_schema_backs_a_file() {
-        const EXPECTED_FILE_COUNT: usize = 54;
+        const EXPECTED_FILE_COUNT: usize = 60;
         let mut problems: Vec<String> = Vec::new();
         if OUTPUT_FILES.len() != EXPECTED_FILE_COUNT {
             problems.push(format!(

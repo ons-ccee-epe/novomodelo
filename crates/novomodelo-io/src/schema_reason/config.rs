@@ -123,6 +123,16 @@ pub enum ConfigReason {
         /// The largest `iteration_limit` in `training.stopping_rules`.
         limit: u32,
     },
+    /// `exports.duals` is `selected` or `all` on a run with `simulation.enabled` false
+    /// and no `exports.forward_passes`.
+    DualsExportWithoutOutput,
+    /// An `exports.duals.families` list with no family.
+    DualFamilyListEmpty,
+    /// An `exports.duals.families` list holding one family more than once.
+    DualFamilyListedTwice {
+        /// The first repeated family, as `config.json` spells it.
+        family: &'static str,
+    },
 }
 
 impl fmt::Display for ConfigReason {
@@ -217,6 +227,18 @@ impl fmt::Display for ConfigReason {
                 "iteration {iteration} is above the largest iteration_limit ({limit}) in \
                  training.stopping_rules, so the run never reaches it; remove it or raise the \
                  limit"
+            ),
+            Self::DualsExportWithoutOutput => f.write_str(
+                "duals are exported only by a run that simulates or exports forward passes, but \
+                 simulation.enabled is false and exports.forward_passes is not set; set \
+                 simulation.enabled to true, set exports.forward_passes or remove exports.duals",
+            ),
+            Self::DualFamilyListEmpty => {
+                f.write_str("families is empty; list at least one family, or use method default")
+            }
+            Self::DualFamilyListedTwice { family } => write!(
+                f,
+                "family {family} is listed more than once; list each family once"
             ),
         }
     }
@@ -313,6 +335,14 @@ impl ConfigReason {
                     limit: 5,
                 },
             ),
+            ("DualsExportWithoutOutput", Self::DualsExportWithoutOutput),
+            ("DualFamilyListEmpty", Self::DualFamilyListEmpty),
+            (
+                "DualFamilyListedTwice",
+                Self::DualFamilyListedTwice {
+                    family: "hydro_outflow",
+                },
+            ),
         ]
     }
 }
@@ -322,15 +352,44 @@ mod tests {
     use std::path::PathBuf;
 
     use super::ConfigReason::{
-        CheckpointForeignEntry, CheckpointIntervalZero, ForwardPassCountMissing,
-        ForwardPassExportWithoutTraining, HistoricalSchemeNotInflow, HistoricalYearsUnused,
-        IterationAboveLimit, IterationCountZero, IterationIntervalZero, IterationLimitRuleMissing,
-        IterationListEmpty, IterationListHoldsZero, IterationListNotIncreasing,
-        IterationListedTwice, OpeningsOutsideTraining, OverrideBaseNotObject,
-        OverrideKeyEmptySegment, PolicyPathCoversOutputDir, PolicyPathInRemovedDir,
-        PolicyPathInWrittenDir, RangeFromAfterTo, RequiredFieldMissing, SeedRequired,
+        CheckpointForeignEntry, CheckpointIntervalZero, DualFamilyListEmpty, DualFamilyListedTwice,
+        DualsExportWithoutOutput, ForwardPassCountMissing, ForwardPassExportWithoutTraining,
+        HistoricalSchemeNotInflow, HistoricalYearsUnused, IterationAboveLimit, IterationCountZero,
+        IterationIntervalZero, IterationLimitRuleMissing, IterationListEmpty,
+        IterationListHoldsZero, IterationListNotIncreasing, IterationListedTwice,
+        OpeningsOutsideTraining, OverrideBaseNotObject, OverrideKeyEmptySegment,
+        PolicyPathCoversOutputDir, PolicyPathInRemovedDir, PolicyPathInWrittenDir,
+        RangeFromAfterTo, RequiredFieldMissing, SeedRequired,
     };
     use super::{ClearedDirRelation, ConfigReason};
+
+    fn duals_export_texts() -> [(ConfigReason, &'static str); 3] {
+        [
+            (
+                DualsExportWithoutOutput,
+                "duals are exported only by a run that simulates or exports forward passes, but \
+                 simulation.enabled is false and exports.forward_passes is not set; set \
+                 simulation.enabled to true, set exports.forward_passes or remove exports.duals",
+            ),
+            (
+                DualFamilyListEmpty,
+                "families is empty; list at least one family, or use method default",
+            ),
+            (
+                DualFamilyListedTwice {
+                    family: "hydro_outflow",
+                },
+                "family hydro_outflow is listed more than once; list each family once",
+            ),
+        ]
+    }
+
+    #[test]
+    fn display_matches_for_the_duals_export_reasons() {
+        for (reason, expected) in duals_export_texts() {
+            assert_eq!(reason.to_string(), expected);
+        }
+    }
 
     #[test]
     fn display_matches_the_pre_migration_text() {
@@ -456,7 +515,10 @@ mod tests {
                  limit",
             ),
         ];
-        assert_eq!(table.len(), ConfigReason::samples().len());
+        assert_eq!(
+            table.len() + duals_export_texts().len(),
+            ConfigReason::samples().len()
+        );
         for (reason, expected) in table {
             assert_eq!(reason.to_string(), expected);
         }

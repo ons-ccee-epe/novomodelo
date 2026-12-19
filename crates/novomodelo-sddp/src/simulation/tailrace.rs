@@ -261,6 +261,7 @@ mod tests {
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
+            limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
         }
     }
 

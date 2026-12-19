@@ -884,8 +884,8 @@ mod determinism {
         setup::{ExtendedStageDates, node_graph::Traversal},
         simulate,
         simulation::{
-            EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace,
-            StudyExtractionInputs, TransitSeedInputs,
+            EntityCounts, HydroCommissioning, SimulationConfig, SimulationOutputSpec,
+            SimulationTailrace, StudyExtractionInputs, TransitSeedInputs,
         },
         test_support::{GeometryDims, StageContextFixture, geometry, permissive_state_boxes},
         train,
@@ -1436,8 +1436,10 @@ mod determinism {
         };
         let entity_counts = EntityCounts {
             hydro_ids: vec![1, 2, 3],
+            hydro_commissioning: vec![HydroCommissioning::default(); 3],
             hydro_productivities: vec![1.0, 1.0, 1.0],
             thermal_ids: vec![],
+            thermal_windows: vec![],
             line_ids: vec![],
             bus_ids: vec![0],
             pumping_station_ids: vec![],
@@ -1520,6 +1522,13 @@ mod determinism {
                         result_tx: &result_tx,
                         event_sender: None,
                         extraction: StudyExtractionInputs {
+                            duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
+                            production_models:
+                                &novomodelo_sddp::hydro_models::ProductionModelSet::new(
+                                    Vec::new(),
+                                    &[],
+                                    0,
+                                ),
                             hydro_cell_index:
                                 &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                             block_hours_per_stage: &vec![vec![744.0]; fx.n_stages],
@@ -1527,6 +1536,8 @@ mod determinism {
                             generic_constraint_row_entries: &vec![Vec::new(); fx.n_stages],
                             pumping_consumption_mw_per_m3s: &[],
                             contract_prices_per_stage: &vec![Vec::new(); fx.n_stages],
+                            line_capacities_per_stage: &vec![Vec::new(); fx.n_stages],
+                            delivery_total_hours: &[],
                             contract_slots: &[],
                             diversion_upstream: &HashMap::new(),
                             tailrace: &SimulationTailrace::default(),

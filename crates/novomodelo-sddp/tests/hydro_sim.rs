@@ -2469,11 +2469,11 @@ mod diversion_outflow_bounds {
         DeficitSegment, EntityId, HydroStorage, InitialConditions, System, SystemBuilder,
     };
     use novomodelo_io::config::{
-        Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, PolicyConfig,
-        RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationSelection,
-        StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
-        UpperBoundEvaluationConfig,
+        Config, DualFamily, DualsExportConfig, EstimationConfig, ExportsConfig,
+        InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig,
+        PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
+        SimulationSelection, StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection,
+        TrainingSolverConfig, UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::SimulationScenarioResult;
 
@@ -2497,6 +2497,8 @@ mod diversion_outflow_bounds {
     /// Deterministic run-of-river inflow (std 0): the source must release exactly
     /// this every block, split among turbine / spill / diversion.
     const INFLOW_M3S: f64 = 500.0;
+    /// Per (m³/s)·h above the maximum.
+    const OUTFLOW_VIOLATION_ABOVE_COST: f64 = 1000.0;
 
     /// Which outflow bound the fixture exercises. Both bind `q + s`; each needs a
     /// cost structure that would push the diverted flow across the bound if the
@@ -2510,6 +2512,8 @@ mod diversion_outflow_bounds {
         /// and routes only the forced surplus through the canal — the canal flow
         /// would evade the maximum if `d` counted toward it.
         Max,
+        /// `Max`'s costs with no maximum declared.
+        Undeclared,
     }
 
     fn study_start() -> NaiveDate {
@@ -2557,6 +2561,7 @@ mod diversion_outflow_bounds {
         let (entity_min, entity_max) = match bound {
             Bound::Min => (MIN_OUTFLOW_M3S, None),
             Bound::Max => (0.0, Some(MAX_OUTFLOW_M3S)),
+            Bound::Undeclared => (0.0, None),
         };
         let bus = make_bus(
             EntityId(BUS_ID),
@@ -2644,6 +2649,7 @@ mod diversion_outflow_bounds {
                     match bound {
                         Bound::Min => src.min_outflow_m3s = MIN_OUTFLOW_M3S,
                         Bound::Max => src.max_outflow_m3s = Some(MAX_OUTFLOW_M3S),
+                        Bound::Undeclared => src.max_outflow_m3s = None,
                     }
                 }
                 // `Min`: spill dearer than diversion, so absent the floor the LP would route
@@ -2653,7 +2659,7 @@ mod diversion_outflow_bounds {
                 // each bound bind rather than be paid off.
                 let (spillage_cost, diversion_cost) = match bound {
                     Bound::Min => (0.5, 0.0),
-                    Bound::Max => (0.01, 10.0),
+                    Bound::Max | Bound::Undeclared => (0.01, 10.0),
                 };
                 for stage_idx in 0..n_stages {
                     for hydro in 0..2 {
@@ -2661,7 +2667,7 @@ mod diversion_outflow_bounds {
                         cell.spillage_cost = spillage_cost;
                         cell.diversion_cost = diversion_cost;
                         cell.outflow_violation_below_cost = 1000.0;
-                        cell.outflow_violation_above_cost = 1000.0;
+                        cell.outflow_violation_above_cost = OUTFLOW_VIOLATION_ABOVE_COST;
                         cell.inflow_nonnegativity_cost = 1000.0;
                         cell.fpha_violation_cost = 0.0;
                     }
@@ -2881,6 +2887,60 @@ mod diversion_outflow_bounds {
                 (slack_above - (SURPLUS_M3S - TWIN_CAP_M3S)).abs() < 1e-3,
                 "capped twin pays the uncarried surplus, got {slack_above}"
             );
+        }
+    }
+
+    /// The source's (above-violation, minimum, maximum) outflow figures per block,
+    /// with a diversion too small to carry the surplus past the maximum.
+    fn source_outflow_prices(bound: Bound) -> Vec<(f64, Option<f64>, Option<f64>)> {
+        let mut config = config();
+        config.exports.duals = DualsExportConfig::Selected {
+            families: vec![DualFamily::HydroOutflow],
+        };
+        let mut setup = build_setup_in_code(build_system(bound, Some(50.0)), &config);
+        run_simulation(&mut setup, 1)
+            .iter()
+            .flat_map(|scenario| &scenario.stages)
+            .flat_map(|stage| &stage.hydros)
+            .filter(|h| h.hydro_id == SOURCE_ID)
+            .map(|h| {
+                (
+                    h.outflow_slack_above_m3s,
+                    h.limit_prices.min_outflow_marginal_cost_per_hm3,
+                    h.limit_prices.max_outflow_benefit_per_hm3,
+                )
+            })
+            .collect()
+    }
+
+    /// derived: one more m³/s of maximum outflow over an hour lets 0.0036 hm³ pass
+    /// without its violation cost, and the violation is basic, so nothing else
+    /// enters the price.
+    #[test]
+    fn an_active_max_outflow_has_a_benefit_price() {
+        const BENEFIT_PER_HM3: f64 = OUTFLOW_VIOLATION_ABOVE_COST / 0.0036;
+
+        let declared = source_outflow_prices(Bound::Max);
+        assert_eq!(declared.len(), 2, "one block in each of two stages");
+        for (violation, minimum, maximum) in declared {
+            assert!(violation > 1.0, "the maximum is violated, got {violation}");
+            let maximum = maximum.expect("a declared maximum is priced");
+            assert!(
+                (maximum - BENEFIT_PER_HM3).abs() <= 1e-6 * BENEFIT_PER_HM3,
+                "{maximum} against {BENEFIT_PER_HM3}"
+            );
+            assert_eq!(
+                minimum.map(f64::to_bits),
+                Some(0.0_f64.to_bits()),
+                "the idle minimum is priced at positive zero"
+            );
+        }
+
+        let undeclared = source_outflow_prices(Bound::Undeclared);
+        assert_eq!(undeclared.len(), 2, "one block in each of two stages");
+        for (_, minimum, maximum) in undeclared {
+            assert!(minimum.is_some(), "the minimum outflow row still exists");
+            assert_eq!(maximum, None, "no maximum is declared");
         }
     }
 }

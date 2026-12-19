@@ -124,6 +124,10 @@ pub struct CutPool {
     /// Per-slot role, parallel to `metadata` and written only with the slot.
     roles: Vec<SlotRole>,
 
+    /// The stored slot of each packed record; empty where a pool slot is the
+    /// record's slot in the policy files.
+    policy_slots: Vec<u32>,
+
     /// The trial state of each scored cut, by slot; `None` while the pool
     /// stores no states.
     trial_states: Option<TrialStates>,
@@ -214,6 +218,7 @@ impl CutPool {
             intercepts: vec![0.0; capacity],
             metadata: vec![unwritten_metadata(); capacity],
             roles: vec![VACANT_ROLE; capacity],
+            policy_slots: Vec::new(),
             trial_states: None,
             ownership: None,
             lookback: None,
@@ -502,6 +507,17 @@ impl CutPool {
     #[inline]
     pub fn is_prefix_slot(&self, slot: usize) -> bool {
         self.roles[slot].origin == SlotOrigin::Prefix
+    }
+
+    /// The `slot_index` the policy files give the cut at `slot`: the slot its record
+    /// was stored at after a simulation-only load, which packs the records, and
+    /// `slot` itself in every other pool.
+    #[must_use]
+    #[inline]
+    pub fn policy_slot(&self, slot: usize) -> usize {
+        self.policy_slots
+            .get(slot)
+            .map_or(slot, |&stored| stored as usize)
     }
 
     /// Read a single slot's role.
@@ -1216,6 +1232,7 @@ impl CutPool {
             intercepts,
             metadata,
             roles,
+            policy_slots: records.iter().map(|record| record.slot_index).collect(),
             trial_states: None,
             ownership: None,
             lookback: None,
@@ -1315,6 +1332,7 @@ impl CutPool {
             intercepts,
             metadata,
             roles,
+            policy_slots: Vec::new(),
             trial_states: None,
             ownership: None,
             lookback: None,
@@ -1467,6 +1485,7 @@ impl CutPool {
             intercepts,
             metadata,
             roles,
+            policy_slots: Vec::new(),
             trial_states: None,
             ownership: None,
             lookback: None,

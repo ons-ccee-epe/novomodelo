@@ -15,23 +15,30 @@ use chrono::NaiveDate;
 use novomodelo_core::BlockMode;
 use novomodelo_core::ContractType;
 use novomodelo_core::EntityId;
+use novomodelo_core::FillingConfig;
 use novomodelo_core::HydroPastDefluence;
-use novomodelo_core::commissioning::commissioning_active;
+use novomodelo_core::LineBlockBounds;
+use novomodelo_core::commissioning::{Phase, commissioning_active, filling_phase};
+use novomodelo_io::config::DualsExportConfig;
+use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroProductionPrices};
 
 use crate::context::{StageContext, TrainingContext};
 use crate::energy_conversion::{ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S, EnergyConversionSet};
 use crate::horizon_mode::HorizonMode;
+use crate::hydro_models::ProductionModelSet;
 use crate::lp::builder::{
     GenericConstraintRowEntry, PerSolveRow, StageGeometry, evaporation_slot, evaporation_slot_count,
 };
 use crate::lp::indexer::{
     AnticipatedLocal, AnticipatedPlants, BlockIdx, BlockRowFamily, Boundary, BusSys, EvapLocal,
     FillingTargetLocal, FloorLocal, FphaCellLocal, FphaLocal, HydroCell, HydroCellIndex, HydroSys,
-    LineSys, NcsSys, PlantFloorLocal, PumpingSys, StateSpace, StudyDimensions, ThermalSys,
-    anticipated_resolution_for, is_anticipated_decision_active_for_delivery,
+    LineSys, NcsSys, PlantCapLocal, PlantFloorLocal, PumpingSys, StateSpace, StudyDimensions,
+    ThermalSys, anticipated_resolution_for, is_anticipated_decision_active_for_delivery,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::setup::{ExtendedStageDates, NodeGraph, NodeId, NodePos, StageIdx, StageInterval};
+use crate::simulation::prices::conversion::per_hour;
+use crate::simulation::prices::fill_stage_prices;
 use crate::simulation::tailrace::{SimulationTailrace, fill_tailrace_quantities};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationAnticipatedLaneResult, SimulationBusResult,
@@ -69,6 +76,8 @@ pub(crate) struct HydroReverseLookup {
     pub(crate) filled_min_storage_floor: Vec<Option<FloorLocal>>,
     /// Plant residual floor slot per hydro, `None` if it owns no residual slack columns at this stage.
     pub(crate) plant_floor: Vec<Option<PlantFloorLocal>>,
+    /// Plant cap slot per hydro, `None` if it owns no cap rows at this stage.
+    pub(crate) plant_cap: Vec<Option<PlantCapLocal>>,
 }
 
 /// Map each system hydro index in `indices` to its local slot via `make`;
@@ -117,6 +126,11 @@ impl HydroReverseLookup {
             &geometry.plant_floor_hydro_indices,
             PlantFloorLocal::new,
         );
+        let plant_cap = build_reverse_slots(
+            n_hydros,
+            &geometry.plant_cap_hydro_indices,
+            PlantCapLocal::new,
+        );
         Self {
             fpha,
             fpha_cell_local_start,
@@ -124,6 +138,7 @@ impl HydroReverseLookup {
             filling_target,
             filled_min_storage_floor,
             plant_floor,
+            plant_cap,
         }
     }
 
@@ -326,6 +341,7 @@ pub(crate) fn extract_anticipated_lanes(
                 carried_committed_mw: view.primal[carried_col],
                 delivery_start_date: row.start,
                 delivery_end_date: row.end,
+                anticipated_decision_benefit_per_mwh: None,
             });
         }
     }
@@ -385,6 +401,7 @@ pub(crate) fn extract_transit_buckets(
             delayed_arrival_hm3,
             arrival_start_date: arrival.map(|a| a.start),
             arrival_end_date: arrival.map(|a| a.end),
+            in_transit_water_value_per_hm3: None,
         });
     }
     results
@@ -520,6 +537,18 @@ pub(crate) fn build_transit_seed(
     windows
 }
 
+/// The fields of a hydro plant that set its [`Phase`]. The default is a plant
+/// that operates at every stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HydroCommissioning {
+    /// Reservoir filling configuration.
+    pub filling: Option<FillingConfig>,
+    /// First operating stage id.
+    pub entry_stage_id: Option<i32>,
+    /// First stage id after decommissioning.
+    pub exit_stage_id: Option<i32>,
+}
+
 /// System entity counts needed to populate per-entity result [`Vec`]s. Every ID
 /// list is in canonical ID-sorted order. Entity types that contribute no columns
 /// at a stage (e.g. contracts) still carry counts so stub zero-valued entries
@@ -528,8 +557,13 @@ pub(crate) fn build_transit_seed(
 pub struct EntityCounts {
     /// Operating hydro plant IDs.
     pub hydro_ids: Vec<i32>,
+    /// Commissioning data per hydro, parallel to `hydro_ids`.
+    pub hydro_commissioning: Vec<HydroCommissioning>,
     /// Thermal unit IDs.
     pub thermal_ids: Vec<i32>,
+    /// Commissioning window `(entry_stage_id, exit_stage_id)` per thermal,
+    /// parallel to `thermal_ids`.
+    pub thermal_windows: Vec<(Option<i32>, Option<i32>)>,
     /// Transmission line IDs.
     pub line_ids: Vec<i32>,
     /// Bus IDs.
@@ -607,6 +641,8 @@ pub struct SolutionView<'a> {
     pub primal: &'a [f64],
     /// Dual variable values (shadow prices) from the LP solve.
     pub dual: &'a [f64],
+    /// Reduced costs, unscaled (divided by `col_scale`); empty when not recorded.
+    pub reduced_costs: &'a [f64],
     /// LP objective value.
     pub objective: f64,
     /// Objective coefficient vector from the stage template.
@@ -687,6 +723,10 @@ pub struct StageExtractionSpec<'a> {
     /// must equal `entity_counts.contract_ids.len() * n_blks` (debug-asserted by the
     /// contract extractor).
     pub contract_prices: &'a [f64],
+
+    /// Line capacities of the stage, flat `l * n_blks + blk`; `None` outside the line's window.
+    pub line_capacities: &'a [Option<LineBlockBounds>],
+
     /// Per-contract `(ContractType, per-family slot)`, ID-sorted parallel to
     /// `entity_counts.contract_ids`, from [`contract_family_slot`](crate::lp::builder::contract_family_slot).
     pub contract_slots: &'a [(ContractType, usize)],
@@ -699,6 +739,9 @@ pub struct StageExtractionSpec<'a> {
     pub col_scale: &'a [f64],
     /// Row scaling factors, to unscale row bounds at the extraction boundary.
     pub row_scale: &'a [f64],
+    /// Scaled row upper bounds of the stage template; infinite for a maximum the
+    /// study does not declare.
+    pub template_row_upper: &'a [f64],
     /// Product of one-step discount factors for transitions before this stage; `1.0` for stage 0.
     pub cumulative_discount_factor: f64,
     /// Resolved objective cost-scale factor (`modeling.cost_scale_factor`).
@@ -727,6 +770,17 @@ pub struct StageExtractionSpec<'a> {
 }
 
 impl StageExtractionSpec<'_> {
+    /// Phase of `hydro` at this stage.
+    pub(crate) fn hydro_phase(&self, hydro: HydroSys) -> Phase {
+        let commissioning = &self.entity_counts.hydro_commissioning[hydro.get()];
+        filling_phase(
+            commissioning.filling.as_ref(),
+            commissioning.entry_stage_id,
+            commissioning.exit_stage_id,
+            self.study_stage_ids[self.stage_index],
+        )
+    }
+
     /// `col_scale_factor_at` for this stage's `col_scale`.
     #[inline]
     fn col_scale_factor(&self, col: usize) -> f64 {
@@ -1093,6 +1147,7 @@ fn extract_hydro_per_block<'a>(
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
+            limit_prices: HydroLimitPrices::default(),
         }
     })
 }
@@ -1153,6 +1208,7 @@ fn extract_hydro_bus_generation(
                     bus_id: i32::from(spec.hydro_cell_index.bus_of(HydroCell::new(c))),
                     turbined_m3s,
                     generation_mw,
+                    limit_prices: HydroProductionPrices::default(),
                 });
             }
         }
@@ -1192,6 +1248,10 @@ fn extract_thermals(
                 anticipated_committed_mw,
                 anticipated_decision_mw,
                 operative_state_code: 1,
+                min_generation_marginal_cost_per_mwh: None,
+                max_generation_benefit_per_mwh: None,
+                anticipated_decision_benefit_per_mwh: None,
+                anticipated_committed_benefit_per_mwh: None,
             });
         }
     }
@@ -1226,6 +1286,9 @@ fn extract_exchanges(
                         + rev * view.objective_coeffs[rev_col] / spec.col_scale_factor(rev_col))
                         * spec.cost_scale_factor,
                     operative_state_code: 2,
+                    capacity: spec.line_capacities[l * n_blks + b],
+                    direct_exchange_benefit_per_mwh: None,
+                    reverse_exchange_benefit_per_mwh: None,
                 }
             })
         },
@@ -1262,11 +1325,7 @@ fn extract_buses(
                     load_mw: view.row_lower[load_row],
                     deficit_mw,
                     excess_mw: view.primal[excess_col],
-                    spot_price: if hrs > 0.0 {
-                        raw_dual * spec.cost_scale_factor / hrs
-                    } else {
-                        0.0
-                    },
+                    spot_price: per_hour(raw_dual, spec.cost_scale_factor, hrs),
                 }
             })
         },
@@ -1417,10 +1476,13 @@ pub(crate) fn extract_stage_result_with_lookups(
         // Filled by `extract_sim_stage_result` from the solve's scratch, which
         // `StageExtractionSpec` does not carry.
         generic_activation: Vec::new(),
-        // Filled by the `extract_sim_stage_result` post-steps: the dates they need live
-        // in `StudyExtractionInputs::extended_stage_dates`, outside `StageExtractionSpec`.
+        cut_weights: Vec::new(),
+        // Filled by the `extract_sim_stage_result` post-steps from `StudyExtractionInputs`,
+        // which `StageExtractionSpec` does not carry.
+        fpha_active_planes: Vec::new(),
         transit_buckets: Vec::new(),
         anticipated_lanes: Vec::new(),
+        anticipated_in_transit: Vec::new(),
     }
 }
 
@@ -1637,10 +1699,7 @@ fn row_slack(
     let row_hours = if entry.is_stage_level {
         spec.block_hours.iter().sum()
     } else {
-        spec.block_hours
-            .get(entry.block_idx)
-            .copied()
-            .unwrap_or(0.0)
+        spec.block_hours[entry.block_idx]
     };
     let unit_cost = slack.unit_cost(row_hours);
     if let Some(minus_col) = entry.slack_minus_col {
@@ -1688,6 +1747,8 @@ fn extract_generic_violations(
             constraint_id: entry.entity_id,
             slack_value,
             slack_cost,
+            bound_lower_marginal_cost: None,
+            bound_upper_benefit: None,
         });
     }
 
@@ -2040,6 +2101,15 @@ pub struct StudyExtractionInputs<'a> {
     /// — never the `col_scale`-scaled LP objective.
     pub contract_prices_per_stage: &'a [Vec<f64>],
 
+    /// Per-stage line capacities: one inner slice per study stage, flat with the per-stage
+    /// stride `n_blks` — index `l * n_blks + blk`, `l` parallel to `entity_counts.line_ids`.
+    /// `None` outside the line's commissioning window.
+    pub line_capacities_per_stage: &'a [Vec<Option<LineBlockBounds>>],
+
+    /// Total hours of each delivery stage, by delivery index: the study stages,
+    /// then the post-study ones.
+    pub delivery_total_hours: &'a [f64],
+
     /// Per-contract `(ContractType, per-family slot)`, ID-sorted parallel to
     /// `entity_counts.contract_ids`. Stage-invariant.
     pub contract_slots: &'a [(ContractType, usize)],
@@ -2062,8 +2132,14 @@ pub struct StudyExtractionInputs<'a> {
     /// Minimum storage volume `V_min` per hydro plant (hm³), ID-sorted.
     pub hydro_min_storage_hm3: &'a [f64],
 
-    /// Study-level dates read by the `anticipated_lanes` extractor and the transit-bucket arrival fill.
+    /// Study-level dates of the anticipated deliveries and of the transit-bucket arrivals.
     pub extended_stage_dates: &'a ExtendedStageDates,
+
+    /// The simulation dual families to export.
+    pub duals_export: &'a DualsExportConfig,
+
+    /// Resolved production models of the setup; names the planes of `fpha_active_planes`.
+    pub production_models: &'a ProductionModelSet,
 }
 
 /// Inputs to the per-scenario rolling-seed emitter, borrowed from
@@ -2246,6 +2322,8 @@ pub(crate) fn extract_sim_stage_result(
         ncs_col_upper_extract_buf,
         unscaled_primal,
         unscaled_dual,
+        unscaled_reduced_cost,
+        cut_row_duals,
         realized_inflow_buf,
         incoming_lags_buf,
         generic,
@@ -2320,6 +2398,7 @@ pub(crate) fn extract_sim_stage_result(
     let view = SolutionView {
         primal: unscaled_primal,
         dual: unscaled_dual,
+        reduced_costs: unscaled_reduced_cost,
         objective: view_objective,
         objective_coeffs: &ctx.template(t).objective,
         row_lower: row_lower_ref,
@@ -2337,11 +2416,13 @@ pub(crate) fn extract_sim_stage_result(
         ncs_col_upper,
         pumping_consumption_mw_per_m3s: extraction.pumping_consumption_mw_per_m3s,
         contract_prices: &extraction.contract_prices_per_stage[t.0],
+        line_capacities: &extraction.line_capacities_per_stage[t.0],
         contract_slots: extraction.contract_slots,
         diversion_upstream: extraction.diversion_upstream,
         hydro_productivities: &extraction.hydro_productivities_per_stage[t.0],
         col_scale: &ctx.template(t).col_scale,
         row_scale: &ctx.template(t).row_scale,
+        template_row_upper: &ctx.template(t).row_upper,
         cumulative_discount_factor: ctx.cumulative_discount_factor(t),
         cost_scale_factor: ctx.cost_scale_factor,
         energy_conversion: extraction.energy_conversion,
@@ -2359,12 +2440,11 @@ pub(crate) fn extract_sim_stage_result(
         hydro_lookup,
         &lookups.anticipated_plants,
     );
-    fill_tailrace_quantities(
-        &mut result.hydros,
-        stage_n_blks,
-        extraction.tailrace.stage(t.0),
-        extraction.tailrace.lateral(),
-        *training_ctx.inflow_method,
+    result.anticipated_lanes = extract_anticipated_lanes(
+        &view,
+        &spec,
+        extraction.extended_stage_dates.delivery(),
+        ids.stage_id_u32,
     );
     result.transit_buckets = extract_transit_buckets(
         &view,
@@ -2372,17 +2452,27 @@ pub(crate) fn extract_sim_stage_result(
         extraction.extended_stage_dates,
         ids.stage_id_u32,
     );
-    result.anticipated_lanes = extract_anticipated_lanes(
-        &view,
-        &spec,
-        extraction.extended_stage_dates.delivery(),
-        ids.stage_id_u32,
-    );
     result.generic_activation = extract_generic_activation(
         &geometry.per_solve_rows,
         spec.generic_constraint_entries,
         generic,
         ids.stage_id_u32,
+    );
+    fill_stage_prices(
+        &mut result,
+        &view,
+        &spec,
+        extraction,
+        hydro_lookup,
+        ids.stage_id_u32,
+        cut_row_duals,
+    );
+    fill_tailrace_quantities(
+        &mut result.hydros,
+        stage_n_blks,
+        extraction.tailrace.stage(t.0),
+        extraction.tailrace.lateral(),
+        *training_ctx.inflow_method,
     );
     (immediate_cost, result)
 }
@@ -2429,8 +2519,8 @@ mod transit_seed_tests {
     use novomodelo_core::{EntityId, HydroPastDefluence};
 
     use super::{
-        SimulationHydroResult, SimulationStageResult, SimulationTransitSeedResult, TransitSeedArc,
-        build_transit_seed,
+        HydroLimitPrices, SimulationHydroResult, SimulationStageResult,
+        SimulationTransitSeedResult, TransitSeedArc, build_transit_seed,
     };
     use crate::setup::NodeId;
     use crate::test_support::ymd;
@@ -2494,6 +2584,7 @@ mod transit_seed_tests {
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
+            limit_prices: HydroLimitPrices::default(),
         }
     }
 
@@ -2517,7 +2608,10 @@ mod transit_seed_tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         }
     }
 

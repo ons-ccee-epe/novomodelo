@@ -7,7 +7,7 @@ use novomodelo_core::System;
 use super::dictionary::write_dictionaries;
 use super::error::OutputError;
 use super::manifest::{
-    MetadataBounds, MetadataConfiguration, MetadataConvergence, MetadataIterations,
+    MetadataBounds, MetadataConfiguration, MetadataConvergence, MetadataDuals, MetadataIterations,
     MetadataProblemDimensions, MetadataRowPool, MetadataScenarios, MetadataSimulationSolveStats,
     OutputContext, RunStatus, SimulationMetadata, TrainingMetadata, write_simulation_metadata,
     write_training_metadata,
@@ -16,7 +16,7 @@ use super::software::{SOFTWARE_NAME, SOFTWARE_VERSION};
 use super::training_writer::TrainingParquetWriter;
 use super::{SimulationOutput, TrainingOutput};
 use crate::Config;
-use crate::config::{ForwardPassesResolution, StoppingRuleConfig};
+use crate::config::{DualsExportConfig, ForwardPassesResolution, StoppingRuleConfig};
 
 /// Write all training artifacts to the output directory.
 ///
@@ -104,6 +104,11 @@ pub fn write_training_results(
         solve_stats: training_output.training_solve_stats.clone(),
         setup: ctx.setup.clone(),
         production_fit_deviation: ctx.production_fit_deviation.clone(),
+        duals: config
+            .exports
+            .forward_passes
+            .is_some()
+            .then(|| MetadataDuals::from(&config.exports.duals)),
         distribution: ctx.distribution.clone(),
     };
     write_training_metadata(&output_dir.join("training/metadata.json"), &metadata)
@@ -122,9 +127,11 @@ pub(crate) const SIMULATION_METADATA_FILE: &str = "simulation/metadata.json";
 pub fn write_simulation_results(
     output_dir: &Path,
     simulation_output: &SimulationOutput,
+    duals: &DualsExportConfig,
     ctx: &OutputContext,
 ) -> Result<(), OutputError> {
-    let metadata = simulation_metadata(simulation_output, RunStatus::Complete, ctx);
+    let duals = Some(MetadataDuals::from(duals));
+    let metadata = simulation_metadata(simulation_output, RunStatus::Complete, duals, ctx);
     write_simulation_metadata(&output_dir.join(SIMULATION_METADATA_FILE), &metadata)
 }
 
@@ -152,7 +159,7 @@ pub fn write_skipped_simulation_results(
         cost: None,
         solve_stats: MetadataSimulationSolveStats::default(),
     };
-    let metadata = simulation_metadata(&skipped, RunStatus::Partial, ctx);
+    let metadata = simulation_metadata(&skipped, RunStatus::Partial, None, ctx);
     write_simulation_metadata(&output_dir.join(SIMULATION_METADATA_FILE), &metadata)
 }
 
@@ -160,6 +167,7 @@ pub fn write_skipped_simulation_results(
 fn simulation_metadata(
     simulation_output: &SimulationOutput,
     status: RunStatus,
+    duals: Option<MetadataDuals>,
     ctx: &OutputContext,
 ) -> SimulationMetadata {
     SimulationMetadata {
@@ -179,6 +187,7 @@ fn simulation_metadata(
         },
         cost: simulation_output.cost.clone(),
         solve_stats: simulation_output.solve_stats.clone(),
+        duals,
         distribution: ctx.distribution.clone(),
     }
 }
@@ -199,7 +208,7 @@ pub fn write_results(
 ) -> Result<(), OutputError> {
     write_training_results(output_dir, training_output, system, config, ctx)?;
     if let Some(sim) = simulation_output {
-        write_simulation_results(output_dir, sim, ctx)?;
+        write_simulation_results(output_dir, sim, &config.exports.duals, ctx)?;
     }
     Ok(())
 }
@@ -268,6 +277,8 @@ fn create_output_dir(dir: &Path) -> Result<(), OutputError> {
     clippy::cast_possible_truncation
 )]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::output::{IterationRecord, RowPoolStatistics, TrainingOutput};
     use crate::test_support::output::read_first_batch;
@@ -703,8 +714,13 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
         let sim = make_simulation_output();
 
-        write_simulation_results(tmp.path(), &sim, &make_output_context())
-            .expect("write_simulation_results must succeed");
+        write_simulation_results(
+            tmp.path(),
+            &sim,
+            &DualsExportConfig::default(),
+            &make_output_context(),
+        )
+        .expect("write_simulation_results must succeed");
 
         assert!(tmp.path().join("simulation/metadata.json").is_file());
         assert!(!tmp.path().join("simulation/_SUCCESS").exists());
@@ -742,13 +758,85 @@ mod tests {
         sim.completed = 7;
         sim.failed = 3;
 
-        write_simulation_results(tmp.path(), &sim, &make_output_context())
-            .expect("write_simulation_results must succeed");
+        write_simulation_results(
+            tmp.path(),
+            &sim,
+            &DualsExportConfig::default(),
+            &make_output_context(),
+        )
+        .expect("write_simulation_results must succeed");
 
         let metadata = read_simulation_metadata(&tmp.path().join("simulation/metadata.json"))
             .expect("read_simulation_metadata must succeed");
         assert_eq!(metadata.scenarios.failed, 3);
         assert_eq!(metadata.status, RunStatus::Complete);
+    }
+
+    #[test]
+    fn metadata_states_the_duals_method_and_families() {
+        let cases = [
+            json!({"method": "default", "families": []}),
+            json!({"method": "selected", "families": ["cut_weights", "hydro_outflow"]}),
+            json!({
+                "method": "all",
+                "families": [
+                    "hydro_outflow",
+                    "hydro_turbined",
+                    "hydro_generation",
+                    "hydro_storage",
+                    "hydro_evaporation",
+                    "filling_target",
+                    "thermal_generation",
+                    "fpha_active_planes",
+                    "cut_weights",
+                ],
+            }),
+        ];
+        for expected in cases {
+            let mut setting = expected.clone();
+            if setting["method"] != "selected" {
+                setting.as_object_mut().unwrap().remove("families");
+            }
+            let mut config = make_config();
+            config.exports.duals = serde_json::from_value(setting).unwrap();
+
+            for forward_passes in [false, true] {
+                config.exports.forward_passes = forward_passes.then(|| {
+                    serde_json::from_value(json!({"iterations": {"method": "list", "values": [1]}}))
+                        .unwrap()
+                });
+                let tmp = tempfile::tempdir().unwrap();
+                let read = |relative: &str| -> serde_json::Value {
+                    serde_json::from_slice(&std::fs::read(tmp.path().join(relative)).unwrap())
+                        .unwrap()
+                };
+                write_training_results(
+                    tmp.path(),
+                    &make_training_output(1),
+                    &make_system(),
+                    &config,
+                    &make_output_context(),
+                )
+                .unwrap();
+                write_simulation_results(
+                    tmp.path(),
+                    &make_simulation_output(),
+                    &config.exports.duals,
+                    &make_output_context(),
+                )
+                .unwrap();
+
+                assert_eq!(
+                    read("simulation/metadata.json").get("duals"),
+                    Some(&expected)
+                );
+                assert_eq!(
+                    read("training/metadata.json").get("duals"),
+                    forward_passes.then_some(&expected),
+                    "forward passes exported: {forward_passes}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -768,6 +856,7 @@ mod tests {
         assert_eq!(metadata.scenarios.completed, 0);
         assert_eq!(metadata.scenarios.failed, 0);
         assert!(metadata.cost.is_none());
+        assert_eq!(metadata.duals, None);
         assert_eq!(metadata.duration_seconds, 0.0);
         assert!(!tmp.path().join("simulation/_SUCCESS").exists());
     }
@@ -799,6 +888,7 @@ mod tests {
         write_simulation_results(
             tmp.path(),
             &make_simulation_output(),
+            &DualsExportConfig::default(),
             &make_output_context(),
         )
         .expect("write_simulation_results must succeed");
@@ -892,7 +982,7 @@ mod tests {
             &ctx,
         )
         .expect("write_training_results must succeed");
-        write_simulation_results(tmp_split.path(), &sim, &ctx)
+        write_simulation_results(tmp_split.path(), &sim, &make_config().exports.duals, &ctx)
             .expect("write_simulation_results must succeed");
 
         let combined_metadata = tmp_combined.path().join("training/metadata.json").is_file();
@@ -1078,8 +1168,13 @@ mod tests {
             parallelism: Some(8),
         };
 
-        write_simulation_results(tmp.path(), &sim, &make_output_context())
-            .expect("write_simulation_results must succeed");
+        write_simulation_results(
+            tmp.path(),
+            &sim,
+            &DualsExportConfig::default(),
+            &make_output_context(),
+        )
+        .expect("write_simulation_results must succeed");
 
         let metadata = read_simulation_metadata(&tmp.path().join("simulation/metadata.json"))
             .expect("read_simulation_metadata must succeed");

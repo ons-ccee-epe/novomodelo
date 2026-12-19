@@ -148,7 +148,7 @@ fn fill_transit_bucket_definition_rows(
     row_upper: &mut [f64],
 ) {
     fill_zero_equality_rows(
-        layout.rows.transit_bucket_definition.start,
+        layout.geometry.transit_bucket_definition.start,
         &layout.rows.transit_bucket_row_pos,
         row_lower,
         row_upper,
@@ -259,16 +259,22 @@ fn fill_fpha_rows(
     row_lower: &mut [f64],
     row_upper: &mut [f64],
 ) {
-    for_each_fpha_plane(ctx, stage_idx, layout, |visit, plane| {
-        let share = ctx.hydro_cell_index.share_of(visit.cell);
-        row_lower[visit.row] = f64::NEG_INFINITY;
-        row_upper[visit.row] =
-            if ctx.cell_has_capacity(stage_idx, visit.plant, visit.cell, visit.blk.get()) {
-                share * plane.intercept
-            } else {
-                f64::INFINITY
-            };
-    });
+    for_each_fpha_plane(
+        &layout.geometry,
+        ctx.hydro_cell_index,
+        ctx.production_models,
+        stage_idx,
+        |visit, plane| {
+            let share = ctx.hydro_cell_index.share_of(visit.cell);
+            row_lower[visit.row] = f64::NEG_INFINITY;
+            row_upper[visit.row] =
+                if ctx.cell_has_capacity(stage_idx, visit.plant, visit.cell, visit.blk.get()) {
+                    share * plane.intercept
+                } else {
+                    f64::INFINITY
+                };
+        },
+    );
 }
 
 /// Fill evaporation row bounds: equality `row_lower == row_upper == intercept_m3s`,
@@ -337,9 +343,6 @@ pub(super) fn fill_operational_violation_rows(
     row_lower: &mut [f64],
     row_upper: &mut [f64],
 ) {
-    // Each family writes its own computed row index, so the visit order does not
-    // affect the result; the descriptor order is nonetheless pinned to the canonical
-    // row-region order so the write order stays auditable against the layout.
     for h_idx in 0..layout.state.hydro_count {
         let hydro_sys = HydroSys::new(h_idx);
         let bounds_apply = outflow_bounds_apply(&ctx.hydros[h_idx], stage_id);
@@ -357,22 +360,12 @@ pub(super) fn fill_operational_violation_rows(
             } else {
                 (f64::NEG_INFINITY, f64::INFINITY)
             };
-            let families = [
-                (
-                    layout.min_outflow_row(hydro_sys, b),
-                    min_outflow_lower,
-                    f64::INFINITY,
-                ),
-                (
-                    layout.max_outflow_row(hydro_sys, b),
-                    f64::NEG_INFINITY,
-                    max_outflow_upper,
-                ),
-            ];
-            for (row, lower, upper) in families {
-                row_lower[row] = lower;
-                row_upper[row] = upper;
-            }
+            let min_row = layout.min_outflow_row(hydro_sys, b);
+            row_lower[min_row] = min_outflow_lower;
+            row_upper[min_row] = f64::INFINITY;
+            let max_row = layout.max_outflow_row(hydro_sys, b);
+            row_lower[max_row] = f64::NEG_INFINITY;
+            row_upper[max_row] = max_outflow_upper;
         }
 
         for kind in MinFloor::ALL {
@@ -440,14 +433,14 @@ pub(super) fn fill_anticipated_fishing_rows(
     row_upper: &mut [f64],
 ) {
     let n_active = fill_zero_equality_rows(
-        layout.anticipated.fishing_rows.start,
+        layout.geometry.anticipated_fishing.start,
         &layout.anticipated.anticipated_fishing_row_pos,
         row_lower,
         row_upper,
     );
     debug_assert_eq!(
         n_active,
-        layout.anticipated.fishing_rows.len(),
+        layout.geometry.anticipated_fishing.len(),
         "fill_anticipated_fishing_rows: active count mismatch"
     );
 }
@@ -464,14 +457,14 @@ pub(super) fn fill_anticipated_state_out_def_rows(
     row_upper: &mut [f64],
 ) {
     let n_active = fill_zero_equality_rows(
-        layout.anticipated.state_out_def_rows.start,
+        layout.geometry.anticipated_state_out_def.start,
         &layout.anticipated.anticipated_decision_row_pos,
         row_lower,
         row_upper,
     );
     debug_assert_eq!(
         n_active,
-        layout.anticipated.state_out_def_rows.len(),
+        layout.geometry.anticipated_state_out_def.len(),
         "fill_anticipated_state_out_def_rows: active count mismatch"
     );
 }
@@ -489,7 +482,7 @@ fn fill_anticipated_slot_definition_rows(
     row_upper: &mut [f64],
 ) {
     fill_zero_equality_rows(
-        layout.anticipated.slot_definition_rows.start,
+        layout.geometry.anticipated_slot_definition.start,
         &layout.anticipated.anticipated_slot_row_pos,
         row_lower,
         row_upper,

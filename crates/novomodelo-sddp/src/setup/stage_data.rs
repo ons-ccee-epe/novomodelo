@@ -1,6 +1,6 @@
 //! Stage-indexed data sub-struct of [`super::SolveInputs`].
 
-use novomodelo_core::{ContractType, Stage, temporal::StageLagTransition};
+use novomodelo_core::{ContractType, LineBlockBounds, Stage, temporal::StageLagTransition};
 
 use crate::{
     lp::builder::StageTemplates,
@@ -56,6 +56,11 @@ pub struct StageData {
     /// — index `c * n_blks + blk`, `c` ID-sorted to match `entity_counts.contract_ids`. The
     /// resolved, possibly block-overridden `contract_bounds_at_block(c, t, blk).price_per_mwh`.
     pub(crate) contract_prices_per_stage: Vec<Vec<f64>>,
+
+    /// Per-stage line capacities: one inner `Vec` per study stage, flat with the per-stage
+    /// stride `stage_templates.geometry_per_stage[t].n_blks` — index `l * n_blks + blk`, `l` in
+    /// `entity_counts.line_ids` order. `None` outside the line's commissioning window.
+    pub(crate) line_capacities_per_stage: Vec<Vec<Option<LineBlockBounds>>>,
 
     /// Per-contract `(ContractType, per-family slot)`, ID-sorted to match
     /// `entity_counts.contract_ids`. Stage-invariant.

@@ -1928,7 +1928,8 @@ fn generic_row_merges_line_exchange_and_line_direct() {
 
     let n_blks = layout.clock.n_blks();
     assert_eq!(
-        layout.rows.n_generic_rows, n_blks,
+        layout.geometry.generic_constraint.len(),
+        n_blks,
         "a block-dependent expression expands to one generic row per block"
     );
 
@@ -2467,7 +2468,7 @@ fn inflow_coupling_merges_generic_hydro_inflow_terms_on_one_hydro() {
     ];
     let ctx = fx.base.ctx();
     let layout = StageLayout::new(&ctx, &fx.stage, 0);
-    assert_eq!(layout.rows.n_generic_rows, 2);
+    assert_eq!(layout.geometry.generic_constraint.len(), 2);
 
     let coupling = fill_generic_constraints_for_test(
         &ctx,

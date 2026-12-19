@@ -540,6 +540,7 @@ mod tests {
             result_tx: &result_tx,
             event_sender: None,
             extraction: StudyExtractionInputs {
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 tailrace: &SimulationTailrace::default(),
                 ..setup.stage_extraction()
             },

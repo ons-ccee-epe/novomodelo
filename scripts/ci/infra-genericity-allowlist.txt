@@ -16,12 +16,15 @@
 #   internal  a private name; renaming it changes no contract.
 #   word      the plain English word, not the algorithm.
 
+crates/novomodelo-io/src/config/exports.rs::cut_weights  # contract
 crates/novomodelo-io/src/config/policy.rs::cut_set  # contract
 crates/novomodelo-io/src/config/simulation.rs::cut_selection  # contract
 crates/novomodelo-io/src/config/simulation.rs::cut_set  # contract
 crates/novomodelo-io/src/config/simulation.rs::deserialize_cut_set  # internal
 crates/novomodelo-io/src/config/training.rs::cut_selection  # contract
 crates/novomodelo-io/src/output/file_registry.rs::cut_selection  # contract
+crates/novomodelo-io/src/output/file_registry.rs::cut_weights  # contract
+crates/novomodelo-io/src/output/file_registry.rs::forward_pass_cut_weights  # contract
 crates/novomodelo-io/src/output/mod.rs::CUT_SELECTION_FILE  # internal
 crates/novomodelo-io/src/output/mod.rs::cut_batch_build_ms  # contract
 crates/novomodelo-io/src/output/mod.rs::cut_selection  # contract
@@ -50,6 +53,9 @@ crates/novomodelo-io/src/output/schemas.rs::cut_batch_build_ms  # contract
 crates/novomodelo-io/src/output/schemas.rs::cut_selection  # contract
 crates/novomodelo-io/src/output/schemas.rs::cut_selection_ms  # contract
 crates/novomodelo-io/src/output/schemas.rs::cut_sync_ms  # contract
+crates/novomodelo-io/src/output/schemas.rs::cut_weights  # contract
+crates/novomodelo-io/src/output/schemas.rs::forward_pass_cut_weights  # contract
+crates/novomodelo-io/src/output/simulation_writer.rs::cut_weights  # contract
 crates/novomodelo-io/src/output/training_writer.rs::CUT_SELECTION_FILE  # internal
 crates/novomodelo-io/src/output/training_writer.rs::cut_batch_build_ms  # contract
 crates/novomodelo-io/src/output/training_writer.rs::cut_selection  # contract

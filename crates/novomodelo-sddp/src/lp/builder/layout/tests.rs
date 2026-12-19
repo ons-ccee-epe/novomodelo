@@ -43,7 +43,7 @@ use super::super::entries::build_stage_inflow_coupling;
 use super::{
     RangeCursor, StageGeometry, StageLayout, StageProductionRole, StateSpace, TemplateBuildCtx,
     build_anticipated_decision_row_pos, build_anticipated_fishing_row_pos,
-    build_anticipated_slot_row_pos, build_transit_bucket_row_pos, entity_flat,
+    build_anticipated_slot_rows, build_transit_bucket_row_pos, entity_flat,
     evaporation_slot_boundaries, variable_ref_is_block_independent,
 };
 
@@ -1394,27 +1394,33 @@ fn fpha_plant_with_capacity_in_one_block_stays_fpha() {
     let (row_lower, row_upper) = fill_stage_rows(&ctx, &stage, 0, &layout);
     let (col_lower, col_upper, _objective) = fill_stage_columns(&ctx, &stage, 0, &layout);
     let mut visited = 0;
-    for_each_fpha_plane(&ctx, 0, &layout, |visit, _plane| {
-        visited += 1;
-        let slack = layout.geometry.fpha_slack_col(visit.cell_local, visit.blk);
-        let (plane_upper, slack_upper) = if visit.blk.get() == 0 {
-            (f64::INFINITY, 0.0)
-        } else {
-            (0.0, f64::INFINITY)
-        };
-        assert_eq!(
-            (row_lower[visit.row], row_upper[visit.row]),
-            (f64::NEG_INFINITY, plane_upper),
-            "plane row of block {}",
-            visit.blk.get()
-        );
-        assert_eq!(
-            (col_lower[slack], col_upper[slack]),
-            (0.0, slack_upper),
-            "plane slack of block {}",
-            visit.blk.get()
-        );
-    });
+    for_each_fpha_plane(
+        &layout.geometry,
+        ctx.hydro_cell_index,
+        ctx.production_models,
+        0,
+        |visit, _plane| {
+            visited += 1;
+            let slack = layout.geometry.fpha_slack_col(visit.cell_local, visit.blk);
+            let (plane_upper, slack_upper) = if visit.blk.get() == 0 {
+                (f64::INFINITY, 0.0)
+            } else {
+                (0.0, f64::INFINITY)
+            };
+            assert_eq!(
+                (row_lower[visit.row], row_upper[visit.row]),
+                (f64::NEG_INFINITY, plane_upper),
+                "plane row of block {}",
+                visit.blk.get()
+            );
+            assert_eq!(
+                (col_lower[slack], col_upper[slack]),
+                (0.0, slack_upper),
+                "plane slack of block {}",
+                visit.blk.get()
+            );
+        },
+    );
     assert_eq!(visited, 2, "one plane row per block");
 
     let mut twin = fpha_mix_with_dead_blocks(2, &[0, 1]);
@@ -1641,7 +1647,7 @@ fn filling_target_row_and_col_below_structural_bounds() {
         );
     }
     assert_eq!(
-        row_start, layout.oper_violation.min_generation.end,
+        row_start, layout.geometry.oper_violation.min_generation.end,
         "σ_fill rows follow the operational-violation rows directly"
     );
 
@@ -1946,37 +1952,39 @@ fn stage_layout_operational_violation_rows_are_contiguous_blocks() {
     );
 
     assert_eq!(
-        layout.oper_violation.min_outflow.len(),
+        layout.geometry.oper_violation.min_outflow.len(),
         n_op,
         "min_outflow row count"
     );
     assert_eq!(
-        layout.oper_violation.max_outflow.len(),
+        layout.geometry.oper_violation.max_outflow.len(),
         n_op,
         "max_outflow row count"
     );
     assert_eq!(
-        layout.oper_violation.min_turbine.len(),
+        layout.geometry.oper_violation.min_turbine.len(),
         n_op,
         "min_turbine row count"
     );
     assert_eq!(
-        layout.oper_violation.min_generation.len(),
+        layout.geometry.oper_violation.min_generation.len(),
         n_op,
         "min_generation row count"
     );
 
     assert_eq!(
-        layout.oper_violation.max_outflow.start, layout.oper_violation.min_outflow.end,
+        layout.geometry.oper_violation.max_outflow.start,
+        layout.geometry.oper_violation.min_outflow.end,
         "max_outflow must follow min_outflow contiguously"
     );
     assert_eq!(
-        layout.oper_violation.min_turbine.start, layout.oper_violation.max_outflow.end,
+        layout.geometry.oper_violation.min_turbine.start,
+        layout.geometry.oper_violation.max_outflow.end,
         "min_turbine must follow max_outflow contiguously"
     );
     assert_eq!(
-        layout.oper_violation.min_generation.start,
-        layout.oper_violation.max_outflow.end + n_op,
+        layout.geometry.oper_violation.min_generation.start,
+        layout.geometry.oper_violation.max_outflow.end + n_op,
         "min_generation must start one min_turbine block (n_op rows) after max_outflow ends"
     );
 }
@@ -2013,7 +2021,7 @@ fn assert_block_strided_addresses(layout: &StageLayout) -> [usize; 6] {
 
     let n_blks = layout.clock.n_blks();
     let geometry = &layout.geometry;
-    let oper = &layout.oper_violation;
+    let oper = &layout.geometry.oper_violation;
 
     [
         check(n_blks, &oper.min_outflow, "min outflow", |i, blk| {
@@ -2167,13 +2175,13 @@ fn stage_layout_with_anticipated_shifts_decision_region() {
 
 // ── Anticipated-fishing row positioning ──────────────────────────────────
 
-/// [`super::AnticipatedLayout::fishing_rows`] immediately follows the operational
+/// [`StageGeometry::anticipated_fishing`] immediately follows the operational
 /// violation row block, i.e. its start equals `row_min_generation_start +
 /// n_op_rows`.
 ///
 /// Uses a zero-hydro context so `n_op_rows == 0`, which means the fishing
 /// start equals `row_min_generation_start` exactly. The algebraic identity
-/// `fishing_rows.start == row_min_generation_start + n_op_rows`
+/// `anticipated_fishing.start == row_min_generation_start + n_op_rows`
 /// is verified for the general formula; the case `n_op_rows > 0` is covered by
 /// the production code path (`n_hydros * n_blks` counts operational violation rows).
 ///
@@ -2183,7 +2191,7 @@ fn stage_layout_with_anticipated_shifts_decision_region() {
 /// in-study guard reads the fixture's own `n_stages`, so a `stage_idx=1` probe
 /// needs a real study-stage count to stay in-study). At `stage_idx=1`:
 /// - `n_op_rows = 0 * 1 = 0` (no hydros)
-/// - `fishing_rows.start` must equal `row_min_generation_start + 0`
+/// - `anticipated_fishing.start` must equal `row_min_generation_start + 0`
 #[test]
 fn anticipated_fishing_row_offset_after_operational_violations() {
     let mut fixtures = AntFixturesWithNStages::new(4);
@@ -2197,18 +2205,18 @@ fn anticipated_fishing_row_offset_after_operational_violations() {
     // n_op_rows = n_hydros * n_blks = 0 * 1 = 0
     let n_op_rows = 0_usize;
     assert_eq!(
-        layout.anticipated.fishing_rows.start,
-        layout.oper_violation.min_generation.start + n_op_rows,
-        "fishing_rows.start must equal row_min_generation_start + n_op_rows"
+        layout.geometry.anticipated_fishing.start,
+        layout.geometry.oper_violation.min_generation.start + n_op_rows,
+        "anticipated_fishing.start must equal row_min_generation_start + n_op_rows"
     );
     assert_eq!(
-        layout.anticipated.fishing_rows.len(),
+        layout.geometry.anticipated_fishing.len(),
         2,
-        "fishing_rows.len() must equal n_anticipated (2) under always-active predicate"
+        "anticipated_fishing.len() must equal n_anticipated (2) under always-active predicate"
     );
 }
 
-/// [`super::AnticipatedLayout::fishing_rows`]'s length equals `n_anticipated` at
+/// [`StageGeometry::anticipated_fishing`]'s length equals `n_anticipated` at
 /// every stage under the always-active predicate. With `K_i=[1,2]` and
 /// `n_anticipated=2`, the count is 2 at every stage in `[0, 1, 2, 3]`.
 /// `n_stages=4` covers the probed range (`AntFixturesWithNStages`, not the
@@ -2226,9 +2234,9 @@ fn anticipated_fishing_row_count_grows_with_stage() {
     for (stage_idx, expected) in [(0_usize, 2), (1, 2), (2, 2), (3, 2)] {
         let layout = StageLayout::new(&ctx, &stage, stage_idx);
         assert_eq!(
-            layout.anticipated.fishing_rows.len(),
+            layout.geometry.anticipated_fishing.len(),
             expected,
-            "fishing_rows.len() must equal {expected} at stage_idx={stage_idx}"
+            "anticipated_fishing.len() must equal {expected} at stage_idx={stage_idx}"
         );
     }
 }
@@ -2264,7 +2272,7 @@ fn num_rows_drops_by_n_state_with_anticipated_thermals() {
     let observed = layout.rows.num_rows;
     assert_eq!(
         observed, 2,
-        "num_rows equals anticipated_fishing_rows (2) for this fixture"
+        "num_rows equals anticipated_fishing.len() (2) for this fixture"
     );
 
     // Reference value: if state-fixing rows existed, num_rows would be observed + n_state.
@@ -2308,7 +2316,7 @@ fn state_with_attached_resolution(k_max: usize, resolution: AnticipatedResolutio
 /// `m=3 >= n_delivery(3)` is masked. Hand-written, not recomputed, so a
 /// regression in the residue arithmetic is caught rather than reproduced.
 #[test]
-fn build_anticipated_slot_row_pos_study_only_byte_identity() {
+fn anticipated_slot_rows_study_only_byte_identity() {
     let k_max = 2;
     let resolution = AnticipatedResolution::resolve(
         &[LeadTime::Stages(2)],
@@ -2324,14 +2332,14 @@ fn build_anticipated_slot_row_pos_study_only_byte_identity() {
     );
     let state = state_with_attached_resolution(k_max, resolution);
 
-    let (row_pos, n_reachable) = build_anticipated_slot_row_pos(&state, 1);
+    let (row_pos, row_targets) = build_anticipated_slot_rows(&state, 1);
 
     assert_eq!(
         row_pos,
         vec![Some(0), None],
         "study-only axis must reproduce the exact pre-generalization positions"
     );
-    assert_eq!(n_reachable, 1);
+    assert_eq!(row_targets.len(), 1);
 }
 
 /// Extended axis (four study stages, four post-study stages: `n_decision =
@@ -2342,7 +2350,7 @@ fn build_anticipated_slot_row_pos_study_only_byte_identity() {
 /// `Some` — an interior carry — rather than masked by an
 /// `m >= n_stages` study-horizon bound.
 #[test]
-fn build_anticipated_slot_row_pos_extended_axis_carries_post_study_target_m5() {
+fn anticipated_slot_rows_extended_axis_carries_post_study_target_m5() {
     let k_max = 4;
     let resolution = AnticipatedResolution::resolve(
         &[LeadTime::Stages(4)],
@@ -2358,7 +2366,7 @@ fn build_anticipated_slot_row_pos_extended_axis_carries_post_study_target_m5() {
     );
     let state = state_with_attached_resolution(k_max, resolution);
 
-    let (row_pos, _n_reachable) = build_anticipated_slot_row_pos(&state, 2);
+    let (row_pos, _) = build_anticipated_slot_rows(&state, 2);
 
     let slot = 5 % k_max;
     assert!(
@@ -2390,7 +2398,7 @@ fn build_anticipated_slot_row_pos_extended_axis_carries_post_study_target_m5() {
 /// | 3 | `m=4` deposit | `m=4` carry → slot 0 | `m=5` beyond `n_delivery` | `m=5` beyond `n_delivery` |
 /// | 4 | `m=5` beyond `n_delivery` | `m=5` beyond `n_delivery` | `m=6` beyond `n_delivery` | `m=6` beyond `n_delivery` |
 ///
-/// Each carry is the sole reachable entry at its stage (`n_reachable == 1`,
+/// Each carry is the sole reachable entry at its stage (`row_targets.len() == 1`,
 /// `0` at stage 4), landing at `slot * 2 + 1` (plant 1 is always the carry).
 #[test]
 fn anticipated_slot_row_pos_identity_axis_matches_the_recorded_pre_excision_mapping() {
@@ -2410,15 +2418,16 @@ fn anticipated_slot_row_pos_identity_axis_matches_the_recorded_pre_excision_mapp
         (vec![None, None, None, None], 0),
     ];
 
-    for (stage_idx, (expected_row_pos, expected_n_reachable)) in expected.into_iter().enumerate() {
-        let (row_pos, n_reachable) = build_anticipated_slot_row_pos(&state, stage_idx);
+    for (stage_idx, (expected_row_pos, expected_n_targets)) in expected.into_iter().enumerate() {
+        let (row_pos, row_targets) = build_anticipated_slot_rows(&state, stage_idx);
         assert_eq!(
             row_pos, expected_row_pos,
             "stage_idx={stage_idx}: row_pos must match the recorded pre-excision mapping"
         );
         assert_eq!(
-            n_reachable, expected_n_reachable,
-            "stage_idx={stage_idx}: n_reachable must match the recorded pre-excision mapping"
+            row_targets.len(),
+            expected_n_targets,
+            "stage_idx={stage_idx}: the target count must match the recorded pre-excision mapping"
         );
     }
 }
@@ -2488,7 +2497,7 @@ fn two_plant_excised_window_fixture() -> StateSpace {
 fn anticipated_slot_row_pos_walks_physical_targets_across_the_excised_window() {
     let state = two_plant_excised_window_fixture();
 
-    let (row_pos, n_reachable) = build_anticipated_slot_row_pos(&state, 0);
+    let (row_pos, row_targets) = build_anticipated_slot_rows(&state, 0);
 
     assert_eq!(
         row_pos,
@@ -2505,7 +2514,7 @@ fn anticipated_slot_row_pos_walks_physical_targets_across_the_excised_window() {
         "plant 0 must be classified at its ring-shifted physical target (7), \
          not the raw ring index (4)"
     );
-    assert_eq!(n_reachable, 6);
+    assert_eq!(row_targets.len(), 6);
 }
 
 /// The same fixture as
@@ -2525,7 +2534,7 @@ fn anticipated_slot_row_pos_gives_no_row_to_an_excised_delivery() {
     let slot = 4 % state.k_max;
 
     for stage_idx in 0..=3 {
-        let (row_pos, _n_reachable) = build_anticipated_slot_row_pos(&state, stage_idx);
+        let (row_pos, _) = build_anticipated_slot_rows(&state, stage_idx);
         let plant0_at_r4 = row_pos[slot * state.n_anticipated];
         if stage_idx == 0 {
             assert!(
@@ -2569,7 +2578,7 @@ fn anticipated_slot_row_pos_masks_per_plant_at_the_extended_axis_bound() {
     };
     let state = state_with_attached_resolution(3, resolution);
 
-    let (row_pos, n_reachable) = build_anticipated_slot_row_pos(&state, 1);
+    let (row_pos, row_targets) = build_anticipated_slot_rows(&state, 1);
 
     assert_eq!(
         row_pos,
@@ -2577,14 +2586,14 @@ fn anticipated_slot_row_pos_masks_per_plant_at_the_extended_axis_bound() {
         "plant A's slot at depth=1 (physical target 4, at n_delivery=4) must be \
          masked while plant B's own physical target (3) is still classified"
     );
-    assert_eq!(n_reachable, 3);
+    assert_eq!(row_targets.len(), 3);
 }
 
 // ── Mixed-lead reachability: mask vs. the LP's own latch set ─────────────
 
 /// Leads `(1, 3)`, `k_max = 3`, 4 study stages, no post-study calendar. At
 /// every stage the mask's commitment-hold tail must equal the union, over
-/// every stage, of the LP's own carry map ([`build_anticipated_slot_row_pos`])
+/// every stage, of the LP's own carry map ([`build_anticipated_slot_rows`])
 /// plus its deposit map ([`build_anticipated_decision_row_pos`]) — never a
 /// per-plant-lead-bounded rule, under which the lead-1 plant's slot 1
 /// at stage 0 would be excluded even though the LP latches it (a fresh
@@ -2605,7 +2614,7 @@ fn mixed_lead_nonzero_mask_covers_every_slot_the_lp_latches() {
 
     let mut latched: Vec<usize> = Vec::new();
     for (t, &expected) in expected_by_stage.iter().enumerate() {
-        let mut this_stage: Vec<usize> = build_anticipated_slot_row_pos(&state, t)
+        let mut this_stage: Vec<usize> = build_anticipated_slot_rows(&state, t)
             .0
             .iter()
             .enumerate()
@@ -2725,7 +2734,7 @@ fn study_time_value(n_stages: usize) -> TimeValue {
 /// Build a `ResolvedBounds` with zero entities but the given `n_stages`.
 ///
 /// Used to exercise the `is_anticipated_decision_active` gate
-/// in [`super::AnticipatedLayout::state_out_def_rows`] without needing real entity data.
+/// in [`StageGeometry::anticipated_state_out_def`] without needing real entity data.
 fn bounds_with_n_stages(n_stages: usize) -> ResolvedBounds {
     bounds_with_pumping(0, n_stages)
 }
@@ -2764,7 +2773,7 @@ impl AntFixturesWithNStages {
 /// The ring's own out-block start (`StateSpace::commit_out.start`) is sourced
 /// from the state-region position immediately after `transit_buckets_out`,
 /// `col_line_fwd_start` follows `anticipated_decision`
-/// directly, and [`super::AnticipatedLayout::state_out_def_rows`] counts both active
+/// directly, and [`StageGeometry::anticipated_state_out_def`] counts both active
 /// plants at stage 0.
 ///
 /// Fixture: `n_anticipated=2`, `K=[2,3]`, `k_max=3`, `n_stages=6`,
@@ -2791,14 +2800,14 @@ fn test_layout_state_out_block_adjacent_to_decision() {
         layout.geometry.anticipated_decision.start + 2,
         "line_fwd must be immediately after the anticipated_decision block"
     );
-    assert_eq!(layout.anticipated.state_out_def_rows.len(), 2);
+    assert_eq!(layout.geometry.anticipated_state_out_def.len(), 2);
     assert_eq!(
-        layout.anticipated.state_out_def_rows.start,
-        layout.anticipated.fishing_rows.end
+        layout.geometry.anticipated_state_out_def.start,
+        layout.geometry.anticipated_fishing.end
     );
 }
 
-/// [`super::AnticipatedLayout::state_out_def_rows`] is empty when all plants are
+/// [`StageGeometry::anticipated_state_out_def`] is empty when all plants are
 /// inactive at the given stage, but the column block stays allocated.
 ///
 /// Fixture: `n_anticipated=2`, `K=[2,3]`, `n_stages=6`, `stage_idx=5`.
@@ -2813,7 +2822,7 @@ fn test_layout_state_out_def_rows_zero_when_all_inactive() {
     let stage = minimal_stage();
     let layout = StageLayout::new(&ctx, &stage, 5);
 
-    assert_eq!(layout.anticipated.state_out_def_rows.len(), 0);
+    assert_eq!(layout.geometry.anticipated_state_out_def.len(), 0);
     // Column block stays allocated at the state-region offset regardless of
     // activity: N*(1+L) + B = 0.
     assert_eq!(layout.state.commit_out.start, 0);
@@ -2827,7 +2836,7 @@ fn test_layout_no_anticipated_emits_no_state_out_def_rows() {
     let stage = minimal_stage();
     let layout = StageLayout::new(&ctx, &stage, 0);
 
-    assert_eq!(layout.anticipated.state_out_def_rows.len(), 0);
+    assert_eq!(layout.geometry.anticipated_state_out_def.len(), 0);
 }
 
 // ── Pumping-flow column region ─────────────────────────────────────────────
@@ -3253,11 +3262,11 @@ fn withdrawal_and_operational_columns_collapse_onto_evap_col_start_when_no_hydro
 /// With `n_hydros == 0` every operational-violation row block is empty, so
 /// `RangeCursor::alloc(0)` leaves all four row starts at the shared
 /// post-equipment row cursor, which with zero evap hydros equals
-/// `row_evap_start()`. A multi-block stage keeps that cursor non-trivial (not
+/// `geometry.evaporation.start`. A multi-block stage keeps that cursor non-trivial (not
 /// the degenerate one-row case), so a hand-computed offset that reintroduces a
 /// `0..0` empty-range fallback would shift these starts off it and fail here.
 #[test]
-fn operational_violation_rows_collapse_onto_row_evap_start_when_no_hydros() {
+fn operational_violation_rows_collapse_onto_the_evaporation_start_when_no_hydros() {
     let mut fixtures = ZeroEntityFixtures::new();
     let ctx = fixtures.make_ctx(vec![], &[]);
     let stage = PumpingFixtures::stage_with_blocks(4);
@@ -3270,21 +3279,21 @@ fn operational_violation_rows_collapse_onto_row_evap_start_when_no_hydros() {
         "fixture must build a 4-block layout"
     );
 
-    let post_equipment = layout.row_evap_start();
+    let post_equipment = layout.geometry.evaporation.start;
     assert_eq!(
-        layout.oper_violation.min_outflow.start, post_equipment,
+        layout.geometry.oper_violation.min_outflow.start, post_equipment,
         "row_min_outflow_start must collapse onto the post-equipment row cursor when n_hydros == 0"
     );
     assert_eq!(
-        layout.oper_violation.max_outflow.start, post_equipment,
+        layout.geometry.oper_violation.max_outflow.start, post_equipment,
         "row_max_outflow_start"
     );
     assert_eq!(
-        layout.oper_violation.min_turbine.start, post_equipment,
+        layout.geometry.oper_violation.min_turbine.start, post_equipment,
         "row_min_turbine_start"
     );
     assert_eq!(
-        layout.oper_violation.min_generation.start, post_equipment,
+        layout.geometry.oper_violation.min_generation.start, post_equipment,
         "row_min_generation_start"
     );
 }
@@ -3293,7 +3302,7 @@ fn operational_violation_rows_collapse_onto_row_evap_start_when_no_hydros() {
 
 /// With `n_hydros == 0`, every Group-2 accessor must return the shared
 /// post-equipment cursor — `evap_col_start` for the eight column accessors,
-/// `row_evap_start()` for the five row accessors. Each accessor is a
+/// `geometry.evaporation.start` for the five row accessors. Each accessor is a
 /// bare `self.<range>.start`/`.end`, correct only because `StageLayout::new`
 /// allocates every one of these families through `RangeCursor::alloc`:
 /// `alloc(0)` returns `pos..pos`, so an empty family's `.start` already equals
@@ -3305,7 +3314,7 @@ fn operational_violation_rows_collapse_onto_row_evap_start_when_no_hydros() {
 /// always precede the equipment/slack region, so `evap_col_start` is
 /// provably positive and a spurious `0` is directly detectable. The row cursor is
 /// NOT asserted `!= 0`: with zero hydros AND zero buses no rows precede the
-/// operational-violation block, so `row_evap_start()` is legitimately `0`
+/// operational-violation block, so `geometry.evaporation.start` is legitimately `0`
 /// here (asserting `!= 0` would test a false invariant). The non-zero-row
 /// divergence is covered end-to-end by the D01 hydro-free parity case, whose
 /// load-balance rows make the row cursor positive.
@@ -3362,32 +3371,32 @@ fn group2_accessors_return_post_equipment_cursor_when_no_hydros() {
         );
     }
 
-    // Row cursor: `row_evap_start()` is `fpha_rows_end`. The four
+    // Row cursor: `geometry.evaporation.start` is `fpha_rows_end`. The four
     // operational-violation row accessors collapse onto that same cursor when
     // n_evap_hydros == 0. Each must equal it, never a bare `.start`.
-    let post_row = layout.row_evap_start();
+    let post_row = layout.geometry.evaporation.start;
     for (value, name) in [
-        (layout.row_evap_start(), "row_evap_start"),
+        (layout.geometry.evaporation.start, "evaporation_start"),
         (
-            layout.oper_violation.min_outflow.start,
+            layout.geometry.oper_violation.min_outflow.start,
             "row_min_outflow_start",
         ),
         (
-            layout.oper_violation.max_outflow.start,
+            layout.geometry.oper_violation.max_outflow.start,
             "row_max_outflow_start",
         ),
         (
-            layout.oper_violation.min_turbine.start,
+            layout.geometry.oper_violation.min_turbine.start,
             "row_min_turbine_start",
         ),
         (
-            layout.oper_violation.min_generation.start,
+            layout.geometry.oper_violation.min_generation.start,
             "row_min_generation_start",
         ),
     ] {
         assert_eq!(
             value, post_row,
-            "{name} must equal row_evap_start() when n_hydros == 0"
+            "{name} must equal the evaporation start when n_hydros == 0"
         );
     }
 }
@@ -4013,7 +4022,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
             .get(i)
             .copied()
             .flatten()
-            .map(|pos| entity_flat(&anticipated.fishing_rows, pos));
+            .map(|pos| entity_flat(&geom.anticipated_fishing, pos));
         let actual = layout.anticipated_fishing_row(AnticipatedLocal::new(i));
         assert_eq!(actual, expected, "fishing row disagreement at local {i}");
         if let Some(row) = actual {
@@ -4023,7 +4032,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
     fishing_rows.sort_unstable();
     assert_eq!(
         fishing_rows,
-        anticipated.fishing_rows.clone().collect::<Vec<_>>(),
+        geom.anticipated_fishing.clone().collect::<Vec<_>>(),
         "fishing rows must exactly cover their allocated range"
     );
     counts[0] = fishing_rows.len();
@@ -4035,7 +4044,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
             .get(i)
             .copied()
             .flatten()
-            .map(|pos| entity_flat(&anticipated.state_out_def_rows, pos));
+            .map(|pos| entity_flat(&geom.anticipated_state_out_def, pos));
         let actual = layout.anticipated_state_out_def_row(AnticipatedLocal::new(i));
         assert_eq!(
             actual, expected,
@@ -4048,7 +4057,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
     state_out_def_rows.sort_unstable();
     assert_eq!(
         state_out_def_rows,
-        anticipated.state_out_def_rows.clone().collect::<Vec<_>>(),
+        geom.anticipated_state_out_def.clone().collect::<Vec<_>>(),
         "state-out-def rows must exactly cover their allocated range"
     );
     counts[1] = state_out_def_rows.len();
@@ -4057,7 +4066,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
     let mut col_entries: Vec<Vec<(usize, f64)>> = vec![Vec::new(); layout.num_cols];
     ring.emit_carry_rows(
         &anticipated.anticipated_slot_row_pos,
-        anticipated.slot_definition_rows.start,
+        geom.anticipated_slot_definition.start,
         &mut col_entries,
     );
 
@@ -4068,7 +4077,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
             .get(i)
             .copied()
             .flatten()
-            .map(|pos| entity_flat(&anticipated.slot_definition_rows, pos));
+            .map(|pos| entity_flat(&geom.anticipated_slot_definition, pos));
         let (slot, lane) = ring.slot_lane_at(i);
         let actual = col_entries[ring.out_col(slot, lane)]
             .first()
@@ -4084,7 +4093,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
     slot_definition_rows.sort_unstable();
     assert_eq!(
         slot_definition_rows,
-        anticipated.slot_definition_rows.clone().collect::<Vec<_>>(),
+        geom.anticipated_slot_definition.clone().collect::<Vec<_>>(),
         "slot definition rows must exactly cover their allocated range"
     );
     counts[2] = slot_definition_rows.len();
@@ -4097,7 +4106,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
                 .get(slot)
                 .copied()
                 .flatten()
-                .map(|pos| layout.rows.transit_bucket_definition.start + pos);
+                .map(|pos| layout.geometry.transit_bucket_definition.start + pos);
             let actual = layout.transit_bucket_definition_row(&bucket.local, slot);
             assert_eq!(
                 actual, expected,
@@ -4112,11 +4121,7 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
     transit_rows.sort_unstable();
     assert_eq!(
         transit_rows,
-        layout
-            .rows
-            .transit_bucket_definition
-            .clone()
-            .collect::<Vec<_>>(),
+        geom.transit_bucket_definition.clone().collect::<Vec<_>>(),
         "transit definition rows must exactly cover their allocated range"
     );
     counts[3] = transit_rows.len();
@@ -4159,12 +4164,12 @@ fn assert_row_addresses(layout: &StageLayout) -> [usize; 8] {
     }
 
     assert_eq!(
-        layout.rows.n_generic_rows,
+        layout.geometry.generic_constraint.len(),
         layout.generic_constraint_rows.len(),
         "n_generic_rows must equal generic_constraint_rows.len()"
     );
     for i in 0..layout.generic_constraint_rows.len() {
-        let expected = layout.rows.row_generic_start + i;
+        let expected = layout.geometry.generic_constraint.start + i;
         let actual = layout.generic_row(i);
         assert_eq!(actual, expected, "generic row disagreement at i={i}");
         counts[7] += 1;
@@ -4252,6 +4257,101 @@ fn row_address_pins_cover_every_family() {
     ];
     for (name, total) in family_names.iter().zip(totals) {
         assert!(total > 0, "{name} never compared");
+    }
+}
+
+/// Each sparse row family's entity list has one entry per row, and the entry
+/// of the row a plant's own row accessor returns is that plant. The fixtures
+/// declare thermals 0 and 1 anticipated, so anticipated-local `i` is
+/// `ThermalSys::new(i)`.
+#[test]
+fn sparse_row_entities_name_the_entity_of_every_sparse_row() {
+    let mut checked = [0usize; 4];
+
+    let mut ant_fixtures = AntFixturesWithNStages::new(6);
+    let ant_ctx = ant_fixtures.make_ctx(vec![2, 3], &[0, 1]);
+    let ant_stage = minimal_stage();
+    for stage_idx in [0, 1] {
+        let layout = StageLayout::new(&ant_ctx, &ant_stage, stage_idx);
+        let entities = &layout.geometry.sparse_row_entities;
+        let geom = &layout.geometry;
+        let anticipated = &layout.anticipated;
+        assert_eq!(
+            entities.anticipated_fishing.len(),
+            geom.anticipated_fishing.len()
+        );
+        assert_eq!(
+            entities.anticipated_state_out_def.len(),
+            geom.anticipated_state_out_def.len()
+        );
+        assert_eq!(
+            entities.anticipated_slot_definition.len(),
+            geom.anticipated_slot_definition.len()
+        );
+        for i in 0..layout.state.n_anticipated {
+            let local = AnticipatedLocal::new(i);
+            if let Some(row) = layout.anticipated_fishing_row(local) {
+                assert_eq!(
+                    entities.anticipated_fishing[row - geom.anticipated_fishing.start],
+                    ThermalSys::new(i),
+                    "stage {stage_idx}: fishing row {row}"
+                );
+                checked[0] += 1;
+            }
+            if let Some(row) = layout.anticipated_state_out_def_row(local) {
+                assert_eq!(
+                    entities.anticipated_state_out_def[row - geom.anticipated_state_out_def.start],
+                    ThermalSys::new(i),
+                    "stage {stage_idx}: state-out-def row {row}"
+                );
+                checked[1] += 1;
+            }
+        }
+        let n_anticipated = layout.state.n_anticipated;
+        for (flat, pos) in anticipated.anticipated_slot_row_pos.iter().enumerate() {
+            if let Some(pos) = *pos {
+                let (thermal, target) = entities.anticipated_slot_definition[pos];
+                assert_eq!(
+                    thermal,
+                    ThermalSys::new(flat % n_anticipated),
+                    "stage {stage_idx}: carry row {pos}"
+                );
+                assert!(
+                    target > stage_idx,
+                    "stage {stage_idx}: carry row {pos} holds a delivery at {target}, not a future one"
+                );
+                checked[2] += 1;
+            }
+        }
+    }
+
+    let mut transit_fixtures = ZeroEntityFixtures::new();
+    transit_fixtures.base.topology.column_order = vec![(HydroSys::new(0), 1)];
+    transit_fixtures.base.topology.per_stage_mask = vec![vec![1]];
+    let transit_ctx = transit_fixtures.make_ctx(vec![], &[]);
+    let transit_stage = minimal_stage();
+    let transit_layout = StageLayout::new(&transit_ctx, &transit_stage, 0);
+    let entities = &transit_layout.geometry.sparse_row_entities;
+    assert_eq!(entities.transit_bucket, vec![(HydroSys::new(0), 1)]);
+    for bucket in DeliveryRing::transit_buckets(transit_layout.state) {
+        for slot in 0..bucket.local.len() {
+            if let Some(row) = transit_layout.transit_bucket_definition_row(&bucket.local, slot) {
+                assert_eq!(
+                    entities.transit_bucket
+                        [row - transit_layout.geometry.transit_bucket_definition.start],
+                    transit_layout.state.transit_bucket_column_order[bucket.local.start + slot],
+                    "transit row {row}"
+                );
+                checked[3] += 1;
+            }
+        }
+    }
+
+    for (name, count) in ["fishing", "state-out-def", "carry", "transit"]
+        .iter()
+        .zip(checked)
+    {
+        assert!(count > 0, "no {name} row checked");
     }
 }
 

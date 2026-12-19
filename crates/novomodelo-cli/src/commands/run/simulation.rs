@@ -5,6 +5,7 @@ use std::sync::mpsc;
 
 use novomodelo_comm::{Communicator, ReduceOp};
 use novomodelo_core::{System, TrainingEvent};
+use novomodelo_io::Config;
 use novomodelo_io::MetadataCost;
 use novomodelo_io::MetadataSimulationSolveStats;
 use novomodelo_io::OutputContext;
@@ -43,6 +44,7 @@ pub(super) fn run_simulation_phase(
     ctx: &RunContext<impl Communicator>,
     system: &System,
     setup: &mut StudySetup,
+    root_config: Option<&Config>,
     training_result: &TrainingResult,
     hostname: &str,
 ) -> Result<(), CliError> {
@@ -201,40 +203,23 @@ pub(super) fn run_simulation_phase(
     }
 
     if ctx.is_root {
-        write_sim_outputs_on_root(
-            ctx,
-            hostname,
-            sim_started_at,
-            &merged_sim_output,
-            &global_scenario_stats,
-            &global_path_rows,
-            &gathered_scenario_costs,
-        )?;
+        let config = root_config.ok_or_else(|| CliError::Internal {
+            message: T::ROOT_CONFIG_MISSING.to_string(),
+        })?;
+        write_simulation_outputs(&WriteSimulationArgs {
+            output_dir: &ctx.output_dir,
+            duals: &config.exports.duals,
+            sim_output: &merged_sim_output,
+            sim_solver_stats: &global_scenario_stats,
+            sim_path_rows: &global_path_rows,
+            sim_scenario_costs: &gathered_scenario_costs,
+            output_ctx: &simulation_output_context(ctx, hostname, sim_started_at),
+            quiet: ctx.quiet,
+            out: &ctx.stdout,
+        })?;
     }
 
     Ok(())
-}
-
-/// Write simulation output files on rank 0.
-fn write_sim_outputs_on_root(
-    ctx: &RunContext<impl Communicator>,
-    hostname: &str,
-    sim_started_at: String,
-    merged_sim_output: &SimulationOutput,
-    global_scenario_stats: &[(u32, SolverStatsDelta)],
-    global_path_rows: &[SimulationPathRecord],
-    gathered_scenario_costs: &[(u32, f64, Option<f64>)],
-) -> Result<(), CliError> {
-    write_simulation_outputs(&WriteSimulationArgs {
-        output_dir: &ctx.output_dir,
-        sim_output: merged_sim_output,
-        sim_solver_stats: global_scenario_stats,
-        sim_path_rows: global_path_rows,
-        sim_scenario_costs: gathered_scenario_costs,
-        output_ctx: &simulation_output_context(ctx, hostname, sim_started_at),
-        quiet: ctx.quiet,
-        out: &ctx.stdout,
-    })
 }
 
 fn simulation_output_context(
@@ -601,6 +586,7 @@ mod tests {
             &peer,
             &loaded.system,
             &mut loaded.setup,
+            loaded.root_config.as_ref(),
             &training.result,
             "localhost",
         );

@@ -1,6 +1,7 @@
 //! The per-node stage solve the forward and simulation drivers run: model load,
 //! prep, solve, stage cost, outgoing state.
 
+use novomodelo_io::config::DualFamily;
 use novomodelo_solver::{SolverInterface, StageTemplate};
 
 use crate::{
@@ -19,14 +20,14 @@ use crate::{
         extraction::{SimLookups, SimStageIds, StudyExtractionInputs, extract_sim_stage_result},
         types::SimulationStageResult,
     },
-    workspace::{CapturedBasis, ScratchBuffers, SolverWorkspace},
+    workspace::{CapturedBasis, SolverWorkspace},
 };
 
 use super::{
     LazyInputs, StageOpeningSolver,
     stage_solve::{
         StageInputs, advance_worker_state, fill_unscaled, fill_unscaled_dual,
-        run_stage_solve_terminal_static,
+        fill_unscaled_reduced_cost, run_stage_solve_terminal_static,
     },
     stage_solve_prep::{
         SingleSolvePrepParams, StageSolvePrep, StateSource, debug_assert_live_weight_is_replayed,
@@ -182,6 +183,7 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
     // `ws`; restored after the last read so the next stage reuses the allocation.
     let mut unscaled_primal = std::mem::take(&mut ws.scratch.unscaled_primal);
     let mut unscaled_dual = std::mem::take(&mut ws.scratch.unscaled_dual);
+    let mut unscaled_reduced_cost = std::mem::take(&mut ws.scratch.unscaled_reduced_cost);
     let (cut_row_slots, mut state_duals, mut coupled_duals, mut cut_dual_slots) = if fuses {
         (
             std::mem::take(&mut ws.scratch.cut_slots_buf),
@@ -234,6 +236,7 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
         // resident cut rows follow it) and the reader takes structural indices
         // only: never check `dual.len()` against the template's row count.
         fill_unscaled_dual(&mut unscaled_dual, view.dual, row_scale);
+        fill_unscaled_reduced_cost(&mut unscaled_reduced_cost, view.reduced_costs, col_scale);
     }
     // The terminal boundary theta prices the post-horizon value-to-go and stays in
     // the cost; the interior form would drop it from the UB alone.
@@ -256,8 +259,8 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
                 &view,
                 &DualExtractionSpec {
                     extracted: parent,
-                    col_scale: &template.col_scale,
-                    row_scale: &template.row_scale,
+                    col_scale,
+                    row_scale,
                     coupling: &ctx.inflow_coupling[t.0],
                     first_cut_row: template.num_rows,
                     cut_row_slots: &cut_row_slots,
@@ -287,6 +290,7 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
 
     ws.scratch.unscaled_primal = unscaled_primal;
     ws.scratch.unscaled_dual = unscaled_dual;
+    ws.scratch.unscaled_reduced_cost = unscaled_reduced_cost;
     advance_worker_state(
         ws,
         state,
@@ -297,7 +301,8 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
 
     if let Some(recording) = recording {
         record_stage(
-            &mut ws.scratch,
+            ws,
+            &policy,
             ctx,
             training_ctx,
             t,
@@ -311,8 +316,9 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
     Ok(stage_cost)
 }
 
-fn record_stage(
-    scratch: &mut ScratchBuffers,
+fn record_stage<S: SolverInterface>(
+    ws: &mut SolverWorkspace<S>,
+    policy: &StagePolicy<'_>,
     ctx: &StageContext<'_>,
     training_ctx: &TrainingContext<'_>,
     t: StageIdx,
@@ -327,8 +333,22 @@ fn record_stage(
         ids,
         out,
     } = recording;
+    // Read before the extraction borrows the scratch: the cut rows' duals sit past
+    // the structural rows the extraction reads.
+    let mut cut_row_duals = std::mem::take(&mut ws.scratch.cut_row_duals);
+    cut_row_duals.clear();
+    if extraction.duals_export.exports(DualFamily::CutWeights) {
+        let first_cut_row = ctx.template(t).num_rows;
+        policy
+            .opening_solver
+            .fill_cut_row_duals(ws, first_cut_row, &mut cut_row_duals);
+        for (slot, _) in &mut cut_row_duals {
+            *slot = policy.pool.policy_slot(*slot);
+        }
+    }
+    ws.scratch.cut_row_duals = cut_row_duals;
     let (extraction_cost, result) = extract_sim_stage_result(
-        scratch,
+        &mut ws.scratch,
         view_objective,
         include_terminal_theta,
         ctx,
@@ -407,9 +427,6 @@ fn prepare_stage_solve<S: SolverInterface>(
         ),
     }
     .map_err(|fault| fault.at_solve(t.0, iteration.unwrap_or(0), scenario_index))?;
-    // Zero theta at the terminal stage (no successor to penalise), but NOT when
-    // boundary cuts are loaded: those constrain theta from below and must stay
-    // visible in the objective.
     let pins_theta = match terminal_theta {
         TerminalTheta::PinnedUnlessBoundary => {
             training_ctx.horizon.is_terminal(t.next().0) && !pool.has_prefix_cuts()

@@ -30,16 +30,16 @@
 #![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
 
 use chrono::NaiveDate;
-use novomodelo_core::ContractType;
 use novomodelo_core::commissioning::hard_storage_floor;
 use novomodelo_core::temporal::NoiseMethod;
 use novomodelo_core::temporal::SeasonCycleType::Monthly;
 use novomodelo_core::temporal::SeasonMap;
 use novomodelo_core::temporal::StageLagTransition;
 use novomodelo_core::temporal::StageStateConfig;
+use novomodelo_core::{ContractType, LineBlockBounds};
 use novomodelo_io::Config;
 use novomodelo_io::config::{
-    BackwardScheduler, FirstIterationTrialStorage, InflowResidualDistribution,
+    BackwardScheduler, DualsExportConfig, FirstIterationTrialStorage, InflowResidualDistribution,
 };
 use novomodelo_solver::ActiveProfile;
 use novomodelo_stochastic::DerivedInflowSeeds;
@@ -133,7 +133,7 @@ use crate::{
     lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime, PointResolution},
     lp::builder::{
         LpBuildInputs, StageGeometry, StateBox, build_stage_templates, contract_family_slot,
-        warn_on_inert_plant_floor_overrides,
+        line_capacity, warn_on_inert_plant_floor_overrides,
     },
     lp::indexer::{
         AnticipatedLocal, AnticipatedPlants, CutStateProjection, HydroCellIndex, HydroSys,
@@ -141,8 +141,8 @@ use crate::{
     },
     policy::orchestration::PeriodicCheckpoint,
     risk_measure::{RiskMeasure, uniform_effective_measure},
-    simulation::EntityCounts,
     simulation::extraction::TransitSeedArc,
+    simulation::{EntityCounts, HydroCommissioning},
     stopping_rule::{StopDecision, StopMask, StoppingRule, StoppingRuleSet},
     time_value::{DeliveryCalendar, TimeValue, WaterDeliveryBasis},
     training::LoadedPolicy,
@@ -268,6 +268,9 @@ pub struct StudySetup {
     /// Production functions and lateral terms threaded into the simulation's
     /// [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) simulation_tailrace: SimulationTailrace,
+
+    /// The simulation dual families to export.
+    pub(crate) duals_export: DualsExportConfig,
 
     /// The bases and trial states of a loaded checkpoint, set by
     /// [`StudySetup::set_loaded_policy`] and moved into the training session
@@ -608,6 +611,7 @@ impl StudySetup {
             energy_conversion,
             hydro_min_storage_hm3: system.hydros().iter().map(|h| h.min_storage_hm3).collect(),
             simulation_tailrace,
+            duals_export: config.duals_export,
             loaded: LoadedPolicy::default(),
             boundary_requirements: config.boundary,
         })
@@ -2214,6 +2218,10 @@ fn resolve_stage_data(
             system,
             &stage_templates.geometry_per_stage,
         ),
+        line_capacities_per_stage: build_line_capacities_per_stage(
+            system,
+            &stage_templates.geometry_per_stage,
+        ),
         contract_slots: build_contract_slots(system),
         stage_templates,
         time_value,
@@ -3036,8 +3044,22 @@ fn reject_recombining_node_enumeration(node_graph: &NodeGraph) -> Result<(), Sdd
 fn build_entity_counts(system: &System) -> EntityCounts {
     EntityCounts {
         hydro_ids: system.hydros().iter().map(|h| h.id.0).collect(),
+        hydro_commissioning: system
+            .hydros()
+            .iter()
+            .map(|h| HydroCommissioning {
+                filling: h.filling,
+                entry_stage_id: h.entry_stage_id,
+                exit_stage_id: h.exit_stage_id,
+            })
+            .collect(),
         hydro_productivities: vec![0.0; system.hydros().len()],
         thermal_ids: system.thermals().iter().map(|t| t.id.0).collect(),
+        thermal_windows: system
+            .thermals()
+            .iter()
+            .map(|t| (t.entry_stage_id, t.exit_stage_id))
+            .collect(),
         line_ids: system.lines().iter().map(|l| l.id.0).collect(),
         bus_ids: system.buses().iter().map(|b| b.id.0).collect(),
         pumping_station_ids: system.pumping_stations().iter().map(|p| p.id.0).collect(),
@@ -3087,6 +3109,35 @@ fn build_contract_prices_per_stage(
                 .flat_map(|c| {
                     (0..n_blks)
                         .map(move |blk| bounds.contract_bounds_at_block(c, t, blk).price_per_mwh)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Build the per-stage line capacities from [`line_capacity`].
+///
+/// Outer index is the study-stage index `t`; each inner slice is flat with the per-stage
+/// stride `geometry_per_stage[t].n_blks` — index `l * n_blks + blk`, `l` in
+/// `system.lines()` order (the order `EntityCounts::line_ids` is built in). A line outside
+/// its commissioning window is `None`.
+fn build_line_capacities_per_stage(
+    system: &System,
+    geometry_per_stage: &[StageGeometry],
+) -> Vec<Vec<Option<LineBlockBounds>>> {
+    let bounds = system.bounds();
+    study_stages_slice(system)
+        .iter()
+        .zip(geometry_per_stage)
+        .enumerate()
+        .map(|(t, (stage, geometry))| {
+            system
+                .lines()
+                .iter()
+                .enumerate()
+                .flat_map(|(l, line)| {
+                    (0..geometry.n_blks)
+                        .map(move |blk| line_capacity(bounds, line, l, t, stage.id, blk))
                 })
                 .collect()
         })
@@ -3572,6 +3623,7 @@ mod transit_seed_round_trip_tests {
                 tailrace_flow_m3s: None,
                 tailrace_level_m: None,
                 net_head_m: None,
+                limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
             }],
             hydro_bus_generation: vec![],
             thermals: vec![],
@@ -3584,7 +3636,10 @@ mod transit_seed_round_trip_tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         }
     }
 

@@ -9,8 +9,8 @@ use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
 use crate::lp::builder::generic_constraints::HydroInflowTerms;
-use crate::lp::builder::layout::PerSolveRow;
-use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry, StateBox};
+use crate::lp::builder::layout::{OperViolationRanges, PerSolveRow};
+use crate::lp::builder::{GenericConstraintRowEntry, SparseRowEntities, StageGeometry, StateBox};
 use crate::lp::indexer::{
     BlockRowFamily, EvaporationIndices, HydroSys, StateSpace, StorageBoundaryGrid,
 };
@@ -294,8 +294,11 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         contract_import,
         contract_export,
         water_balance,
+        transit_bucket_definition,
         load_balance,
         fpha,
+        evaporation,
+        oper_violation,
         filling_target,
         filling_target_col,
         filled_min_storage_floor,
@@ -303,18 +306,32 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         fpha_slack,
         plant_max_turbine,
         plant_max_generation,
+        anticipated_fishing,
+        anticipated_state_out_def,
+        anticipated_slot_definition,
+        generic_constraint,
         per_solve_rows,
         hydro_inflow_terms,
         n_blks,
         storage_internal_start,
         block_mode,
         fpha_hydro_indices,
+        fpha_plane_counts,
         evap_hydro_indices,
         filling_target_hydro_indices,
         filled_min_storage_floor_hydro_indices,
         plant_floor_hydro_indices,
         plant_cap_hydro_indices,
+        sparse_row_entities,
     } = geometry;
+    let OperViolationRanges {
+        min_outflow,
+        max_outflow,
+        min_turbine,
+        min_generation,
+        plant_min_turbine,
+        plant_min_generation,
+    } = oper_violation;
 
     put_usize(buf, state.theta);
     put_range(buf, turbine);
@@ -345,8 +362,20 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     put_range(buf, contract_import);
     put_range(buf, contract_export);
     put_block_row_family(buf, *water_balance);
+    put_range(buf, transit_bucket_definition);
     put_block_row_family(buf, *load_balance);
     put_range(buf, fpha);
+    put_range(buf, evaporation);
+    for range in [
+        min_outflow,
+        max_outflow,
+        min_turbine,
+        min_generation,
+        plant_min_turbine,
+        plant_min_generation,
+    ] {
+        put_range(buf, range);
+    }
     put_range(buf, filling_target);
     put_range(buf, filling_target_col);
     put_range(buf, filled_min_storage_floor);
@@ -354,6 +383,10 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     put_range(buf, fpha_slack);
     put_range(buf, plant_max_turbine);
     put_range(buf, plant_max_generation);
+    put_range(buf, anticipated_fishing);
+    put_range(buf, anticipated_state_out_def);
+    put_range(buf, anticipated_slot_definition);
+    put_range(buf, generic_constraint);
     put_usize(buf, per_solve_rows.len());
     for row in per_solve_rows {
         put_per_solve_row(buf, row);
@@ -374,11 +407,39 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     });
 
     put_hydro_sys_slice(buf, fpha_hydro_indices);
+    put_usize_slice(buf, fpha_plane_counts);
     put_hydro_sys_slice(buf, evap_hydro_indices);
     put_hydro_sys_slice(buf, filling_target_hydro_indices);
     put_hydro_sys_slice(buf, filled_min_storage_floor_hydro_indices);
     put_hydro_sys_slice(buf, plant_floor_hydro_indices);
     put_hydro_sys_slice(buf, plant_cap_hydro_indices);
+
+    put_sparse_row_entities(buf, sparse_row_entities);
+}
+
+fn put_sparse_row_entities(buf: &mut Vec<u8>, entities: &SparseRowEntities) {
+    let SparseRowEntities {
+        transit_bucket,
+        anticipated_fishing,
+        anticipated_state_out_def,
+        anticipated_slot_definition,
+    } = entities;
+    put_usize(buf, transit_bucket.len());
+    for &(hydro, lag) in transit_bucket {
+        put_usize(buf, hydro.get());
+        put_usize(buf, lag);
+    }
+    for thermals in [anticipated_fishing, anticipated_state_out_def] {
+        put_usize(buf, thermals.len());
+        for thermal in thermals {
+            put_usize(buf, thermal.get());
+        }
+    }
+    put_usize(buf, anticipated_slot_definition.len());
+    for &(thermal, target) in anticipated_slot_definition {
+        put_usize(buf, thermal.get());
+        put_usize(buf, target);
+    }
 }
 
 /// Encode every fact of [`StageTemplates`] — the LP templates plus every
@@ -395,8 +456,6 @@ pub(crate) fn encode_stage_templates_facts(
         state_boxes,
         #[cfg(any(test, feature = "test-support"))]
             pre_scaling_templates: _,
-        #[cfg(any(test, feature = "test-support"))]
-            row_families: _,
         block_hours_per_stage,
         cost_scale_factor,
         load_bus_indices,

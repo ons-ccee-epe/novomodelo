@@ -11,14 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Policy
+
 - `policy.boundary.cut_set` in `config.json`: `all` loads every cut of the
   boundary pool, also those the source run deactivated; `active`, the default,
   only the cuts it left active. The boundary summary of `novomodelo run` and
   `novomodelo validate` counts the active cuts.
+
+#### Results and outputs
+
 - `exports.forward_passes` in `config.json` writes the forward passes of the
   training iterations it selects (`last`, `every` or `list`) to
   `training/forward_passes/`, in the layout of `simulation/`. It is refused when
   `training.enabled` is false; a failed write stops the run.
+- `exports.duals` in `config.json` picks the limit prices a run writes:
+  `default`, `selected` (the default plus `families`) or `all`. `selected` and
+  `all` need `simulation.enabled` or `exports.forward_passes`.
+- `simulation/anticipated_in_transit/`: the megawatts and the value of each
+  anticipated commitment between its decision and its delivery.
+- `direct_capacity_mw`, `reverse_capacity_mw` and `loading_percent` in
+  `exchanges`: the line's capacity in each direction for the block and its
+  loading in percent of that capacity.
 - `cargo build -p novomodelo-cli --release --features pt-br` builds a
   `novomodelo` binary whose terminal messages, `--help` text included, are
   in Portuguese. The default build is unchanged.
@@ -29,16 +42,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuse a penalty cost of 0 or less. `turbined_cost`, `diversion_cost`,
   `spillage_cost` and `curtailment_cost` may be 0, with no warning. Set a cost
   above 0 or remove it to take the default. Refusals name entity and stage.
-- **BREAKING:** `inflow_m3s` in `simulation/hydros` is the plant's total inflow
-  in each block. It repeated `incremental_inflow_m3s`: read that column for the
-  earlier values.
 - `scenarios/non_controllable_factors.json` and `scenarios/load_factors.json`
   accept a block `factor` of `0.0`, which zeroes that block's limit; only a
   negative or non-finite factor is refused.
+- **BREAKING:** `inflow_m3s` in `simulation/hydros` is the plant's total inflow
+  in each block. It repeated `incremental_inflow_m3s`: read that column for the
+  earlier values.
 - **BREAKING:** `novomodelo validate` and `novomodelo run` messages cite a
   hydro, thermal or bus once, by name and id, as in `Hydro "FURNAS" (id=6)`,
   where they gave the id or the position in the file. Update readers that
   match the message text.
+- `exchanges`, `thermals`, `hydros`, `hydro_bus_generation`, `in_transit`,
+  `anticipated_lanes` and `violations/generic` gain price columns after the
+  existing ones.
 
 ### Fixed
 

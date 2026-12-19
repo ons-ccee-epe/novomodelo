@@ -107,10 +107,8 @@ def _read_lane_rows(parquet: pathlib.Path) -> list[dict[str, object]]:
 def _lane_values_equal(left: object, right: object) -> bool:
     """Compare one lane cell null-inclusively.
 
-    Every `anticipated_lanes` column is non-nullable by schema, but the
-    comparator stays null-safe for the same reason
-    `test_anticipated_output_parity.py`'s does: a null appearing on only one
-    side is a schema/writer divergence, not something to crash the comparison
+    `anticipated_decision_benefit_per_mwh` is nullable by schema. A null on only
+    one side is a schema/writer divergence, not something to crash the comparison
     loop on.
     """
     if left is None or right is None:

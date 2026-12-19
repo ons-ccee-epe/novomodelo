@@ -1789,12 +1789,13 @@ fn lp_template_invariant_under_anticipated_index_permutation() {
             "stage {stage_idx}: state_start"
         );
         assert_eq!(
-            layout_a.anticipated.fishing_rows.start, layout_b.anticipated.fishing_rows.start,
+            layout_a.geometry.anticipated_fishing.start,
+            layout_b.geometry.anticipated_fishing.start,
             "stage {stage_idx}: fish_start"
         );
         assert_eq!(
-            layout_a.anticipated.fishing_rows.len(),
-            layout_b.anticipated.fishing_rows.len(),
+            layout_a.geometry.anticipated_fishing.len(),
+            layout_b.geometry.anticipated_fishing.len(),
             "stage {stage_idx}: n_fish_rows"
         );
 
@@ -1812,14 +1813,14 @@ fn lp_template_invariant_under_anticipated_index_permutation() {
                 .state
                 .anticipated_resolution
                 .ring_size(&ctx_a.state.anticipated_lead_stages),
-            layout_a.anticipated.fishing_rows.start,
-            layout_b.anticipated.fishing_rows.start,
-            layout_a.anticipated.fishing_rows.len(),
-            layout_a.anticipated.state_out_def_rows.start,
-            layout_b.anticipated.state_out_def_rows.start,
-            layout_a.anticipated.state_out_def_rows.len(),
-            layout_a.anticipated.slot_definition_rows.start,
-            layout_b.anticipated.slot_definition_rows.start,
+            layout_a.geometry.anticipated_fishing.start,
+            layout_b.geometry.anticipated_fishing.start,
+            layout_a.geometry.anticipated_fishing.len(),
+            layout_a.geometry.anticipated_state_out_def.start,
+            layout_b.geometry.anticipated_state_out_def.start,
+            layout_a.geometry.anticipated_state_out_def.len(),
+            layout_a.geometry.anticipated_slot_definition.start,
+            layout_b.geometry.anticipated_slot_definition.start,
             &layout_a.anticipated.anticipated_slot_row_pos,
             &layout_b.anticipated.anticipated_slot_row_pos,
             stage_idx,
@@ -2640,12 +2641,11 @@ fn anticipated_bounds_table_shape_is_two_plants_by_three_stages() {
 
 // ── Operational-violation RHS & matrix-coefficient verification ──────────
 
-use super::super::layout::{RowFamily, StageLayout};
+use super::super::layout::{RowFamily, StageGeometry, StageLayout};
 use crate::DEFAULT_COST_SCALE_FACTOR;
 use crate::hydro_models::{ProductionModelSet, ResolvedProductionModel};
 use novomodelo_core::System;
 use novomodelo_solver::StageTemplate;
-use std::ops::Range;
 
 /// One-hydro system with all operational-violation bounds active (min/max
 /// outflow, min turbine, min generation > 0), two blocks per stage, and
@@ -2826,13 +2826,13 @@ fn relocated_operational_violation_row_counts() {
     let (layout, t) = build_active_violations_layout_and_template();
 
     // 4 row ranges each contain n_hydros * n_blks = 1 * 2 = 2 rows.
-    assert_eq!(layout.oper_violation.min_outflow.len(), 2);
-    assert_eq!(layout.oper_violation.max_outflow.len(), 2);
-    assert_eq!(layout.oper_violation.min_turbine.len(), 2);
-    assert_eq!(layout.oper_violation.min_generation.len(), 2);
+    assert_eq!(layout.geometry.oper_violation.min_outflow.len(), 2);
+    assert_eq!(layout.geometry.oper_violation.max_outflow.len(), 2);
+    assert_eq!(layout.geometry.oper_violation.min_turbine.len(), 2);
+    assert_eq!(layout.geometry.oper_violation.min_generation.len(), 2);
 
     assert!(
-        layout.oper_violation.min_generation.end <= t.num_rows,
+        layout.geometry.oper_violation.min_generation.end <= t.num_rows,
         "operational violation rows exceed num_rows"
     );
 }
@@ -2844,7 +2844,7 @@ fn relocated_min_outflow_row_bounds() {
     let expected_lower = 50.0; // min_outflow_m3s
 
     for blk in 0..2 {
-        let row = layout.oper_violation.min_outflow.start + blk;
+        let row = layout.geometry.oper_violation.min_outflow.start + blk;
         assert!(
             (t.row_lower[row] - expected_lower).abs() < 1e-10,
             "min_outflow row_lower (block {blk}) = {}, expected {}",
@@ -2866,7 +2866,7 @@ fn relocated_max_outflow_row_bounds() {
     let expected_upper = 800.0; // max_outflow_m3s
 
     for blk in 0..2 {
-        let row = layout.oper_violation.max_outflow.start + blk;
+        let row = layout.geometry.oper_violation.max_outflow.start + blk;
         assert_eq!(
             t.row_lower[row],
             f64::NEG_INFINITY,
@@ -2888,7 +2888,7 @@ fn relocated_min_turbine_row_bounds() {
     let expected_lower = 10.0; // min_turbined_m3s
 
     for blk in 0..2 {
-        let row = layout.oper_violation.min_turbine.start + blk;
+        let row = layout.geometry.oper_violation.min_turbine.start + blk;
         assert!(
             (t.row_lower[row] - expected_lower).abs() < 1e-10,
             "min_turbine row_lower (block {blk}) = {}, expected {}",
@@ -2910,7 +2910,7 @@ fn relocated_min_generation_row_bounds() {
     let expected_lower = 5.0; // min_generation_mw
 
     for blk in 0..2 {
-        let row = layout.oper_violation.min_generation.start + blk;
+        let row = layout.geometry.oper_violation.min_generation.start + blk;
         assert!(
             (t.row_lower[row] - expected_lower).abs() < 1e-10,
             "min_generation row_lower (block {blk}) = {}, expected {}",
@@ -2935,7 +2935,7 @@ fn relocated_min_outflow_matrix_coefficients() {
     let n_blks = 2;
 
     for blk in 0..n_blks {
-        let row = layout.oper_violation.min_outflow.start + blk;
+        let row = layout.geometry.oper_violation.min_outflow.start + blk;
 
         let entries = csc_entries_for_col(&t, layout.geometry.turbine.start + blk);
         let v = entries.iter().find(|e| e.0 == row).map(|e| e.1);
@@ -2973,8 +2973,14 @@ fn both_outflow_rows_exclude_diversion() {
         let entries = csc_entries_for_col(&t, div_col);
 
         for (label, start) in [
-            ("min_outflow", layout.oper_violation.min_outflow.start),
-            ("max_outflow", layout.oper_violation.max_outflow.start),
+            (
+                "min_outflow",
+                layout.geometry.oper_violation.min_outflow.start,
+            ),
+            (
+                "max_outflow",
+                layout.geometry.oper_violation.max_outflow.start,
+            ),
         ] {
             let row = start + blk;
             let entry = entries.iter().find(|e| e.0 == row);
@@ -2992,7 +2998,7 @@ fn relocated_max_outflow_matrix_slack_is_negative() {
     let n_blks = 2;
 
     for blk in 0..n_blks {
-        let row = layout.oper_violation.max_outflow.start + blk;
+        let row = layout.geometry.oper_violation.max_outflow.start + blk;
         let entries = csc_entries_for_col(&t, layout.geometry.outflow_above_slack.start + blk);
         let v = entries.iter().find(|e| e.0 == row).map(|e| e.1);
         assert!(
@@ -3009,7 +3015,7 @@ fn relocated_min_turbine_matrix_only_turbine_cols() {
     let n_blks = 2;
 
     for blk in 0..n_blks {
-        let row = layout.oper_violation.min_turbine.start + blk;
+        let row = layout.geometry.oper_violation.min_turbine.start + blk;
 
         let entries = csc_entries_for_col(&t, layout.geometry.turbine.start + blk);
         let v = entries.iter().find(|e| e.0 == row).map(|e| e.1);
@@ -3042,7 +3048,7 @@ fn relocated_min_generation_constant_productivity_coefficients() {
     let rho = 0.5;
 
     for blk in 0..n_blks {
-        let row = layout.oper_violation.min_generation.start + blk;
+        let row = layout.geometry.oper_violation.min_generation.start + blk;
 
         let entries = csc_entries_for_col(&t, layout.geometry.turbine.start + blk);
         let v = entries.iter().find(|e| e.0 == row).map(|e| e.1);
@@ -3072,7 +3078,7 @@ fn relocated_diagnostic_template_operational_violation_correctness() {
     // Per-block formulation: RHS is in rate units (m3/s or MW), not volume/energy.
     let block_hours_0 = 720.0;
 
-    let row = layout.oper_violation.min_outflow.start;
+    let row = layout.geometry.oper_violation.min_outflow.start;
     assert!(
         (t.row_lower[row] - 50.0).abs() < 1e-10,
         "min_outflow row_lower = {}, expected 50.0 (rate units m3/s)",
@@ -3122,21 +3128,21 @@ fn relocated_diagnostic_template_operational_violation_correctness() {
     assert_eq!(t.col_upper[col_gen], f64::INFINITY);
     assert!(t.objective[col_gen] > 0.0);
 
-    let min_turb_row = layout.oper_violation.min_turbine.start;
+    let min_turb_row = layout.geometry.oper_violation.min_turbine.start;
     assert!(
         (t.row_lower[min_turb_row] - 10.0).abs() < 1e-10,
         "min_turbine row_lower = {}, expected 10.0 (rate units m3/s)",
         t.row_lower[min_turb_row],
     );
 
-    let min_gen_row = layout.oper_violation.min_generation.start;
+    let min_gen_row = layout.geometry.oper_violation.min_generation.start;
     assert!(
         (t.row_lower[min_gen_row] - 5.0).abs() < 1e-10,
         "min_generation row_lower = {}, expected 5.0 (rate units MW)",
         t.row_lower[min_gen_row],
     );
 
-    let max_outflow_row = layout.oper_violation.max_outflow.start;
+    let max_outflow_row = layout.geometry.oper_violation.max_outflow.start;
     assert!(
         (t.row_upper[max_outflow_row] - 800.0).abs() < 1e-10,
         "max_outflow row_upper = {}, expected 800.0 (rate units m3/s)",
@@ -3967,16 +3973,33 @@ fn stage_geometry_rerouted_ranges_match_layout_source_at_every_stage() {
 }
 
 /// The non-empty row families of every stage tile `0..num_rows` exactly: each
-/// row has one family, and the families follow the allocation order. The union
+/// row has one family, and the families follow the allocation order. Each
+/// family's typed range is the one `StageGeometry::row_families` lists for it. The union
 /// assertion guards the test's power, so a fixture that stops reaching a family
 /// fails here rather than passing on empty ranges.
 #[test]
 fn row_families_partition_every_stage_row() {
     let check_partition = |fixture: &str,
                            stage: usize,
-                           families: &[(RowFamily, Range<usize>)],
+                           geometry: &StageGeometry,
                            num_rows: usize|
      -> Vec<RowFamily> {
+        let families = geometry.row_families();
+        assert_eq!(
+            families
+                .iter()
+                .map(|(family, _)| *family)
+                .collect::<Vec<_>>(),
+            RowFamily::ALL,
+            "{fixture} stage {stage}: row_families lists every variant once, in allocation order"
+        );
+        for (family, range) in &families {
+            assert_eq!(
+                &geometry.row_family(*family),
+                range,
+                "{fixture} stage {stage}: row_family({family:?}) disagrees with its row_families entry"
+            );
+        }
         let mut owner: Vec<Option<RowFamily>> = vec![None; num_rows];
         let mut previous_start = 0;
         let mut placed = Vec::new();
@@ -4014,7 +4037,7 @@ fn row_families_partition_every_stage_row() {
     union.extend(check_partition(
         "active violations",
         0,
-        &layout.row_families(),
+        &layout.geometry,
         template.num_rows,
     ));
 
@@ -4031,15 +4054,15 @@ fn row_families_partition_every_stage_row() {
     )
     .expect("build_stage_templates: valid system");
     assert_eq!(
-        templates.row_families().len(),
+        templates.geometry_per_stage.len(),
         templates.templates.len(),
         "one row-family record per stage"
     );
-    for (stage, families) in templates.row_families().iter().enumerate() {
+    for (stage, geometry) in templates.geometry_per_stage.iter().enumerate() {
         union.extend(check_partition(
             "contracts, filling and anticipated",
             stage,
-            families,
+            geometry,
             templates.templates[stage].num_rows,
         ));
     }

@@ -480,10 +480,11 @@ impl Study {
         let threads = self.threads;
         let setup = &mut self.setup;
         let system = self.system.as_ref();
+        let duals = &self.config.exports.duals;
         let training_result = &policy.training_result;
 
         run_in_scoped_pool(threads, |n| {
-            run_simulation_phase_py(setup, &out_dir, system, training_result, n)
+            run_simulation_phase_py(setup, &out_dir, system, duals, training_result, n)
         })?
     }
 

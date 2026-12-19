@@ -153,6 +153,111 @@
         }
       ]
     },
+    "DualFamily": {
+      "description": "A family of duals, named after the entity it prices.",
+      "oneOf": [
+        {
+          "const": "hydro_outflow",
+          "description": "Minimum and maximum outflow of the hydro plants.",
+          "type": "string"
+        },
+        {
+          "const": "hydro_turbined",
+          "description": "Minimum and maximum turbined flow of the hydro plants and their cells.",
+          "type": "string"
+        },
+        {
+          "const": "hydro_generation",
+          "description": "Minimum and maximum generation of the hydro plants and their cells.",
+          "type": "string"
+        },
+        {
+          "const": "hydro_storage",
+          "description": "Storage bounds of the hydro plants and the minimum-storage floor of a\nfilled reservoir.",
+          "type": "string"
+        },
+        {
+          "const": "hydro_evaporation",
+          "description": "Evaporation of the hydro plants.",
+          "type": "string"
+        },
+        {
+          "const": "filling_target",
+          "description": "Reservoir filling targets.",
+          "type": "string"
+        },
+        {
+          "const": "thermal_generation",
+          "description": "Generation bounds of the thermal plants.",
+          "type": "string"
+        },
+        {
+          "const": "fpha_active_planes",
+          "description": "The production-function planes of the hydro plants that bind.",
+          "type": "string"
+        },
+        {
+          "const": "cut_weights",
+          "description": "The weight of each piece of the future-cost function.",
+          "type": "string"
+        }
+      ]
+    },
+    "DualsExportConfig": {
+      "description": "Dual export settings (`config.json → exports.duals`), keyed by `method`. The\nwater value, the bus price, the in-transit water, the anticipated thermal, the\nexchange and the generic constraints are written under every method.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "No family.",
+          "properties": {
+            "method": {
+              "const": "default",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The listed families.",
+          "properties": {
+            "families": {
+              "description": "Families to export, each listed once; at least one.",
+              "items": {
+                "$ref": "#/$defs/DualFamily"
+              },
+              "type": "array"
+            },
+            "method": {
+              "const": "selected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "families"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Every family.",
+          "properties": {
+            "method": {
+              "const": "all",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "EstimationConfig": {
       "additionalProperties": false,
       "description": "Time series estimation settings (`config.json → estimation`).\n\nControls automatic parameter estimation when historical inflow data is\nprovided without explicit model statistics or coefficients.",
@@ -204,6 +309,13 @@
       "additionalProperties": false,
       "description": "Export flags controlling which outputs are written to disk\n(`config.json → exports`).",
       "properties": {
+        "duals": {
+          "$ref": "#/$defs/DualsExportConfig",
+          "default": {
+            "method": "default"
+          },
+          "description": "Duals to export, keyed by `method`. Absent selects `default`;\n`selected` and `all` require `simulation.enabled` or\n`exports.forward_passes`."
+        },
         "forward_passes": {
           "anyOf": [
             {
@@ -1524,6 +1636,9 @@
     "exports": {
       "$ref": "#/$defs/ExportsConfig",
       "default": {
+        "duals": {
+          "method": "default"
+        },
         "forward_passes": null,
         "fpha_deviation_points": false,
         "states": false,

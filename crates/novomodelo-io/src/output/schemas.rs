@@ -162,6 +162,28 @@ fn build_hydros_schema() -> Schema {
         Field::new("tailrace_flow_m3s", DataType::Float64, true),
         Field::new("tailrace_level_m", DataType::Float64, true),
         Field::new("net_head_m", DataType::Float64, true),
+        Field::new("min_outflow_marginal_cost_per_hm3", DataType::Float64, true),
+        Field::new("max_outflow_benefit_per_hm3", DataType::Float64, true),
+        Field::new(
+            "min_turbined_marginal_cost_per_hm3",
+            DataType::Float64,
+            true,
+        ),
+        Field::new("max_turbined_benefit_per_hm3", DataType::Float64, true),
+        Field::new(
+            "min_generation_marginal_cost_per_mwh",
+            DataType::Float64,
+            true,
+        ),
+        Field::new("max_generation_benefit_per_mwh", DataType::Float64, true),
+        Field::new("min_storage_marginal_cost_per_hm3", DataType::Float64, true),
+        Field::new("max_storage_benefit_per_hm3", DataType::Float64, true),
+        Field::new(
+            "filling_target_marginal_cost_per_hm3",
+            DataType::Float64,
+            true,
+        ),
+        Field::new("evaporation_marginal_cost_per_hm3", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -184,6 +206,18 @@ fn build_hydro_bus_generation_schema() -> Schema {
         Field::new("turbined_m3s", DataType::Float64, false),
         Field::new("generation_mw", DataType::Float64, false),
         Field::new("generation_mwh", DataType::Float64, false),
+        Field::new(
+            "min_turbined_marginal_cost_per_hm3",
+            DataType::Float64,
+            true,
+        ),
+        Field::new("max_turbined_benefit_per_hm3", DataType::Float64, true),
+        Field::new(
+            "min_generation_marginal_cost_per_mwh",
+            DataType::Float64,
+            true,
+        ),
+        Field::new("max_generation_benefit_per_mwh", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -210,6 +244,22 @@ fn build_thermals_schema() -> Schema {
         Field::new("anticipated_committed_mw", DataType::Float64, true),
         Field::new("anticipated_decision_mw", DataType::Float64, true),
         Field::new("operative_state_code", DataType::Int8, false),
+        Field::new(
+            "min_generation_marginal_cost_per_mwh",
+            DataType::Float64,
+            true,
+        ),
+        Field::new("max_generation_benefit_per_mwh", DataType::Float64, true),
+        Field::new(
+            "anticipated_decision_benefit_per_mwh",
+            DataType::Float64,
+            true,
+        ),
+        Field::new(
+            "anticipated_committed_benefit_per_mwh",
+            DataType::Float64,
+            true,
+        ),
     ]);
     Schema::new(fields)
 }
@@ -236,6 +286,11 @@ fn build_exchanges_schema() -> Schema {
         Field::new("losses_mwh", DataType::Float64, false),
         Field::new("exchange_cost", DataType::Float64, false),
         Field::new("operative_state_code", DataType::Int8, false),
+        Field::new("direct_capacity_mw", DataType::Float64, true),
+        Field::new("reverse_capacity_mw", DataType::Float64, true),
+        Field::new("loading_percent", DataType::Float64, true),
+        Field::new("direct_exchange_benefit_per_mwh", DataType::Float64, true),
+        Field::new("reverse_exchange_benefit_per_mwh", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -379,6 +434,7 @@ fn build_in_transit_schema() -> Schema {
         Field::new("delayed_arrival_hm3", DataType::Float64, false),
         Field::new("arrival_start_date", DataType::Date32, true),
         Field::new("arrival_end_date", DataType::Date32, true),
+        Field::new("in_transit_water_value_per_hm3", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -445,6 +501,11 @@ fn build_anticipated_lanes_schema() -> Schema {
         Field::new("carried_committed_mw", DataType::Float64, false),
         Field::new("delivery_start_date", DataType::Date32, false),
         Field::new("delivery_end_date", DataType::Date32, false),
+        Field::new(
+            "anticipated_decision_benefit_per_mwh",
+            DataType::Float64,
+            true,
+        ),
     ]);
     Schema::new(fields)
 }
@@ -461,6 +522,29 @@ pub(crate) fn anticipated_lanes_schema() -> Arc<Schema> {
     Arc::clone(&ANTICIPATED_LANES_SCHEMA)
 }
 
+fn build_anticipated_in_transit_schema() -> Schema {
+    let mut fields = simulation_row_prefix();
+    fields.extend([
+        Field::new("thermal_id", DataType::Int32, false),
+        Field::new("delivery_start_date", DataType::Date32, false),
+        Field::new("delivery_end_date", DataType::Date32, false),
+        Field::new("committed_mw", DataType::Float64, false),
+        Field::new("committed_benefit_per_mwh", DataType::Float64, false),
+    ]);
+    Schema::new(fields)
+}
+
+static ANTICIPATED_IN_TRANSIT_SCHEMA: LazyLock<Arc<Schema>> =
+    LazyLock::new(|| Arc::new(build_anticipated_in_transit_schema()));
+
+/// Schema of the anticipated commitments in transit.
+///
+/// One row per stage, thermal and delivery stage for a commitment decided in an
+/// earlier stage and not yet delivered, deliveries after the study included.
+pub(crate) fn anticipated_in_transit_schema() -> Arc<Schema> {
+    Arc::clone(&ANTICIPATED_IN_TRANSIT_SCHEMA)
+}
+
 fn build_generic_violations_schema() -> Schema {
     let mut fields = simulation_row_prefix();
     fields.extend([
@@ -468,6 +552,8 @@ fn build_generic_violations_schema() -> Schema {
         Field::new("constraint_id", DataType::Int32, false),
         Field::new("slack_value", DataType::Float64, false),
         Field::new("slack_cost", DataType::Float64, false),
+        Field::new("bound_lower_marginal_cost", DataType::Float64, true),
+        Field::new("bound_upper_benefit", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -512,6 +598,45 @@ static GENERIC_ACTIVATION_SCHEMA: LazyLock<Arc<Schema>> =
 /// - on an active row, a bound is null where the row has no such side.
 pub(crate) fn generic_activation_schema() -> Arc<Schema> {
     Arc::clone(&GENERIC_ACTIVATION_SCHEMA)
+}
+
+fn build_fpha_active_planes_schema() -> Schema {
+    let mut fields = simulation_row_prefix();
+    fields.extend([
+        Field::new("block_id", DataType::Int32, false),
+        Field::new("hydro_id", DataType::Int32, false),
+        Field::new("bus_id", DataType::Int32, false),
+        Field::new("plane_id", DataType::Int32, false),
+        Field::new("plane_benefit_per_mwh", DataType::Float64, false),
+    ]);
+    Schema::new(fields)
+}
+
+static FPHA_ACTIVE_PLANES_SCHEMA: LazyLock<Arc<Schema>> =
+    LazyLock::new(|| Arc::new(build_fpha_active_planes_schema()));
+
+/// Schema of the per-scenario prices of the production-function planes, one row
+/// per plane whose price differs from zero.
+pub(crate) fn fpha_active_planes_schema() -> Arc<Schema> {
+    Arc::clone(&FPHA_ACTIVE_PLANES_SCHEMA)
+}
+
+fn build_row_weights_schema() -> Schema {
+    let mut fields = simulation_row_prefix();
+    fields.extend([
+        Field::new("slot_index", DataType::Int32, false),
+        Field::new("weight", DataType::Float64, false),
+    ]);
+    Schema::new(fields)
+}
+
+static ROW_WEIGHTS_SCHEMA: LazyLock<Arc<Schema>> =
+    LazyLock::new(|| Arc::new(build_row_weights_schema()));
+
+/// Schema of the per-scenario weights of the future-cost function's pieces, one
+/// row per piece in the stage LP, in LP row order.
+pub(crate) fn row_weights_schema() -> Arc<Schema> {
+    Arc::clone(&ROW_WEIGHTS_SCHEMA)
 }
 
 /// Schema of the per-scenario node-path trace.
@@ -983,6 +1108,18 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         schema_fn: build_generic_activation_schema,
     },
     SchemaRegistryEntry {
+        name: "fpha_active_planes",
+        csv_label: Some("fpha_active_planes"),
+        metadata_from: None,
+        schema_fn: build_fpha_active_planes_schema,
+    },
+    SchemaRegistryEntry {
+        name: "cut_weights",
+        csv_label: Some("cut_weights"),
+        metadata_from: None,
+        schema_fn: build_row_weights_schema,
+    },
+    SchemaRegistryEntry {
         name: "paths",
         csv_label: Some("paths"),
         metadata_from: None,
@@ -1035,6 +1172,12 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         csv_label: Some("anticipated_lanes"),
         metadata_from: None,
         schema_fn: build_anticipated_lanes_schema,
+    },
+    SchemaRegistryEntry {
+        name: "anticipated_in_transit",
+        csv_label: Some("anticipated_in_transit"),
+        metadata_from: None,
+        schema_fn: build_anticipated_in_transit_schema,
     },
     SchemaRegistryEntry {
         name: "generic_constraint_rows",
@@ -1193,10 +1336,28 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         schema_fn: || with_forward_pass_identity(&build_generic_activation_schema()),
     },
     SchemaRegistryEntry {
+        name: "forward_pass_fpha_active_planes",
+        csv_label: None,
+        metadata_from: Some("fpha_active_planes"),
+        schema_fn: || with_forward_pass_identity(&build_fpha_active_planes_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_cut_weights",
+        csv_label: None,
+        metadata_from: Some("cut_weights"),
+        schema_fn: || with_forward_pass_identity(&build_row_weights_schema()),
+    },
+    SchemaRegistryEntry {
         name: "forward_pass_anticipated_lanes",
         csv_label: None,
         metadata_from: Some("anticipated_lanes"),
         schema_fn: || with_forward_pass_identity(&build_anticipated_lanes_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_anticipated_in_transit",
+        csv_label: None,
+        metadata_from: Some("anticipated_in_transit"),
+        schema_fn: || with_forward_pass_identity(&build_anticipated_in_transit_schema()),
     },
     SchemaRegistryEntry {
         name: "forward_pass_paths",
@@ -1241,15 +1402,307 @@ mod tests {
             .is_nullable()
     }
 
+    type TableColumns = (
+        &'static str,
+        fn() -> Arc<Schema>,
+        &'static [(&'static str, DataType, bool)],
+    );
+
+    const PRICE_TABLES: &[TableColumns] = &[
+        (
+            "exchanges",
+            exchanges_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("line_id", DataType::Int32, false),
+                ("direct_flow_mw", DataType::Float64, false),
+                ("reverse_flow_mw", DataType::Float64, false),
+                ("net_flow_mw", DataType::Float64, false),
+                ("net_flow_mwh", DataType::Float64, false),
+                ("losses_mw", DataType::Float64, false),
+                ("losses_mwh", DataType::Float64, false),
+                ("exchange_cost", DataType::Float64, false),
+                ("operative_state_code", DataType::Int8, false),
+                ("direct_capacity_mw", DataType::Float64, true),
+                ("reverse_capacity_mw", DataType::Float64, true),
+                ("loading_percent", DataType::Float64, true),
+                ("direct_exchange_benefit_per_mwh", DataType::Float64, true),
+                ("reverse_exchange_benefit_per_mwh", DataType::Float64, true),
+            ],
+        ),
+        (
+            "thermals",
+            thermals_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("thermal_id", DataType::Int32, false),
+                ("generation_mw", DataType::Float64, false),
+                ("generation_mwh", DataType::Float64, false),
+                ("generation_cost", DataType::Float64, false),
+                ("is_anticipated", DataType::Boolean, false),
+                ("anticipated_committed_mw", DataType::Float64, true),
+                ("anticipated_decision_mw", DataType::Float64, true),
+                ("operative_state_code", DataType::Int8, false),
+                (
+                    "min_generation_marginal_cost_per_mwh",
+                    DataType::Float64,
+                    true,
+                ),
+                ("max_generation_benefit_per_mwh", DataType::Float64, true),
+                (
+                    "anticipated_decision_benefit_per_mwh",
+                    DataType::Float64,
+                    true,
+                ),
+                (
+                    "anticipated_committed_benefit_per_mwh",
+                    DataType::Float64,
+                    true,
+                ),
+            ],
+        ),
+        (
+            "anticipated_lanes",
+            anticipated_lanes_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("thermal_id", DataType::Int32, false),
+                ("deposited_decision_mw", DataType::Float64, false),
+                ("carried_committed_mw", DataType::Float64, false),
+                ("delivery_start_date", DataType::Date32, false),
+                ("delivery_end_date", DataType::Date32, false),
+                (
+                    "anticipated_decision_benefit_per_mwh",
+                    DataType::Float64,
+                    true,
+                ),
+            ],
+        ),
+        (
+            "anticipated_in_transit",
+            anticipated_in_transit_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("thermal_id", DataType::Int32, false),
+                ("delivery_start_date", DataType::Date32, false),
+                ("delivery_end_date", DataType::Date32, false),
+                ("committed_mw", DataType::Float64, false),
+                ("committed_benefit_per_mwh", DataType::Float64, false),
+            ],
+        ),
+        (
+            "fpha_active_planes",
+            fpha_active_planes_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, false),
+                ("hydro_id", DataType::Int32, false),
+                ("bus_id", DataType::Int32, false),
+                ("plane_id", DataType::Int32, false),
+                ("plane_benefit_per_mwh", DataType::Float64, false),
+            ],
+        ),
+        (
+            "cut_weights",
+            row_weights_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("slot_index", DataType::Int32, false),
+                ("weight", DataType::Float64, false),
+            ],
+        ),
+        (
+            "hydros",
+            hydros_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("hydro_id", DataType::Int32, false),
+                ("turbined_m3s", DataType::Float64, false),
+                ("spillage_m3s", DataType::Float64, false),
+                ("outflow_m3s", DataType::Float64, false),
+                ("evaporation_m3s", DataType::Float64, true),
+                ("diverted_inflow_m3s", DataType::Float64, true),
+                ("diverted_outflow_m3s", DataType::Float64, true),
+                ("incremental_inflow_m3s", DataType::Float64, false),
+                ("inflow_m3s", DataType::Float64, false),
+                ("storage_initial_hm3", DataType::Float64, false),
+                ("storage_final_hm3", DataType::Float64, false),
+                ("generation_mw", DataType::Float64, false),
+                ("generation_mwh", DataType::Float64, false),
+                (
+                    "equivalent_productivity_mw_per_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                (
+                    "accumulated_productivity_mw_per_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                ("incremental_inflow_energy_mw", DataType::Float64, false),
+                ("stored_energy_initial_mwh", DataType::Float64, false),
+                ("stored_energy_final_mwh", DataType::Float64, false),
+                ("spillage_cost", DataType::Float64, false),
+                ("water_value_per_hm3", DataType::Float64, false),
+                ("storage_binding_code", DataType::Int8, false),
+                ("operative_state_code", DataType::Int8, false),
+                ("turbined_slack_m3s", DataType::Float64, false),
+                ("outflow_slack_below_m3s", DataType::Float64, false),
+                ("outflow_slack_above_m3s", DataType::Float64, false),
+                ("generation_slack_mw", DataType::Float64, false),
+                ("fpha_violation_mw", DataType::Float64, false),
+                ("storage_violation_below_hm3", DataType::Float64, false),
+                ("filling_target_violation_hm3", DataType::Float64, false),
+                ("evaporation_violation_pos_m3s", DataType::Float64, false),
+                ("evaporation_violation_neg_m3s", DataType::Float64, false),
+                ("inflow_nonnegativity_slack_m3s", DataType::Float64, false),
+                (
+                    "water_withdrawal_violation_pos_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                (
+                    "water_withdrawal_violation_neg_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                (
+                    "integrated_equivalent_productivity_mw_per_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                (
+                    "integrated_accumulated_productivity_mw_per_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                ("stored_energy_initial_mw", DataType::Float64, false),
+                ("stored_energy_final_mw", DataType::Float64, false),
+                ("tailrace_flow_m3s", DataType::Float64, true),
+                ("tailrace_level_m", DataType::Float64, true),
+                ("net_head_m", DataType::Float64, true),
+                ("min_outflow_marginal_cost_per_hm3", DataType::Float64, true),
+                ("max_outflow_benefit_per_hm3", DataType::Float64, true),
+                (
+                    "min_turbined_marginal_cost_per_hm3",
+                    DataType::Float64,
+                    true,
+                ),
+                ("max_turbined_benefit_per_hm3", DataType::Float64, true),
+                (
+                    "min_generation_marginal_cost_per_mwh",
+                    DataType::Float64,
+                    true,
+                ),
+                ("max_generation_benefit_per_mwh", DataType::Float64, true),
+                ("min_storage_marginal_cost_per_hm3", DataType::Float64, true),
+                ("max_storage_benefit_per_hm3", DataType::Float64, true),
+                (
+                    "filling_target_marginal_cost_per_hm3",
+                    DataType::Float64,
+                    true,
+                ),
+                ("evaporation_marginal_cost_per_hm3", DataType::Float64, true),
+            ],
+        ),
+        (
+            "hydro_bus_generation",
+            hydro_bus_generation_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("hydro_id", DataType::Int32, false),
+                ("bus_id", DataType::Int32, false),
+                ("turbined_m3s", DataType::Float64, false),
+                ("generation_mw", DataType::Float64, false),
+                ("generation_mwh", DataType::Float64, false),
+                (
+                    "min_turbined_marginal_cost_per_hm3",
+                    DataType::Float64,
+                    true,
+                ),
+                ("max_turbined_benefit_per_hm3", DataType::Float64, true),
+                (
+                    "min_generation_marginal_cost_per_mwh",
+                    DataType::Float64,
+                    true,
+                ),
+                ("max_generation_benefit_per_mwh", DataType::Float64, true),
+            ],
+        ),
+        (
+            "in_transit",
+            in_transit_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("hydro_id", DataType::Int32, false),
+                ("lag", DataType::Int32, false),
+                ("in_transit_volume_hm3", DataType::Float64, false),
+                ("delayed_arrival_hm3", DataType::Float64, false),
+                ("arrival_start_date", DataType::Date32, true),
+                ("arrival_end_date", DataType::Date32, true),
+                ("in_transit_water_value_per_hm3", DataType::Float64, true),
+            ],
+        ),
+        (
+            "violations/generic",
+            generic_violations_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("constraint_id", DataType::Int32, false),
+                ("slack_value", DataType::Float64, false),
+                ("slack_cost", DataType::Float64, false),
+                ("bound_lower_marginal_cost", DataType::Float64, true),
+                ("bound_upper_benefit", DataType::Float64, true),
+            ],
+        ),
+    ];
+
+    #[test]
+    fn price_tables_have_exactly_these_columns() {
+        for (table, schema, columns) in PRICE_TABLES {
+            assert_fields_match(table, &schema(), columns);
+        }
+    }
+
     #[track_caller]
-    fn assert_fields_match(schema: &Schema, expected: &[(&str, DataType, bool)]) {
+    fn assert_fields_match(table: &str, schema: &Schema, expected: &[(&str, DataType, bool)]) {
         assert_eq!(
             field_names(schema),
-            expected.iter().map(|(name, ..)| *name).collect::<Vec<_>>()
+            expected.iter().map(|(name, ..)| *name).collect::<Vec<_>>(),
+            "{table}"
         );
         for (name, dtype, nullable) in expected {
-            assert_eq!(field_type(schema, name), *dtype, "{name} type");
-            assert_eq!(is_nullable(schema, name), *nullable, "{name} nullability");
+            assert_eq!(field_type(schema, name), *dtype, "{table} {name} type");
+            assert_eq!(
+                is_nullable(schema, name),
+                *nullable,
+                "{table} {name} nullability"
+            );
         }
     }
 
@@ -1349,215 +1802,6 @@ mod tests {
                 "column {col} must not be nullable"
             );
         }
-    }
-
-    #[test]
-    fn hydros_schema_field_count_and_names() {
-        let schema = hydros_schema();
-        assert_eq!(
-            schema.fields().len(),
-            45,
-            "hydros schema must have 45 fields"
-        );
-        let names = field_names(&schema);
-        assert_eq!(
-            names,
-            vec![
-                "scenario_id",
-                "stage_id",
-                "node_id",
-                "block_id",
-                "hydro_id",
-                "turbined_m3s",
-                "spillage_m3s",
-                "outflow_m3s",
-                "evaporation_m3s",
-                "diverted_inflow_m3s",
-                "diverted_outflow_m3s",
-                "incremental_inflow_m3s",
-                "inflow_m3s",
-                "storage_initial_hm3",
-                "storage_final_hm3",
-                "generation_mw",
-                "generation_mwh",
-                "equivalent_productivity_mw_per_m3s",
-                "accumulated_productivity_mw_per_m3s",
-                "incremental_inflow_energy_mw",
-                "stored_energy_initial_mwh",
-                "stored_energy_final_mwh",
-                "spillage_cost",
-                "water_value_per_hm3",
-                "storage_binding_code",
-                "operative_state_code",
-                "turbined_slack_m3s",
-                "outflow_slack_below_m3s",
-                "outflow_slack_above_m3s",
-                "generation_slack_mw",
-                "fpha_violation_mw",
-                "storage_violation_below_hm3",
-                "filling_target_violation_hm3",
-                "evaporation_violation_pos_m3s",
-                "evaporation_violation_neg_m3s",
-                "inflow_nonnegativity_slack_m3s",
-                "water_withdrawal_violation_pos_m3s",
-                "water_withdrawal_violation_neg_m3s",
-                "integrated_equivalent_productivity_mw_per_m3s",
-                "integrated_accumulated_productivity_mw_per_m3s",
-                "stored_energy_initial_mw",
-                "stored_energy_final_mw",
-                "tailrace_flow_m3s",
-                "tailrace_level_m",
-                "net_head_m",
-            ]
-        );
-    }
-
-    #[test]
-    fn hydros_schema_nullable_fields() {
-        let schema = hydros_schema();
-        for col in &[
-            "block_id",
-            "evaporation_m3s",
-            "diverted_inflow_m3s",
-            "diverted_outflow_m3s",
-            "tailrace_flow_m3s",
-            "tailrace_level_m",
-            "net_head_m",
-        ] {
-            assert!(is_nullable(&schema, col), "column {col} must be nullable");
-        }
-        for col in &[
-            "scenario_id",
-            "stage_id",
-            "node_id",
-            "hydro_id",
-            "turbined_m3s",
-            "spillage_m3s",
-            "outflow_m3s",
-            "incremental_inflow_m3s",
-            "inflow_m3s",
-            "storage_initial_hm3",
-            "storage_final_hm3",
-            "generation_mw",
-            "generation_mwh",
-            "equivalent_productivity_mw_per_m3s",
-            "accumulated_productivity_mw_per_m3s",
-            "incremental_inflow_energy_mw",
-            "stored_energy_initial_mwh",
-            "stored_energy_final_mwh",
-            "spillage_cost",
-            "water_value_per_hm3",
-            "storage_binding_code",
-            "operative_state_code",
-            "turbined_slack_m3s",
-            "outflow_slack_below_m3s",
-            "outflow_slack_above_m3s",
-            "generation_slack_mw",
-            "fpha_violation_mw",
-            "storage_violation_below_hm3",
-            "filling_target_violation_hm3",
-            "evaporation_violation_pos_m3s",
-            "evaporation_violation_neg_m3s",
-            "inflow_nonnegativity_slack_m3s",
-            "water_withdrawal_violation_pos_m3s",
-            "water_withdrawal_violation_neg_m3s",
-            "integrated_equivalent_productivity_mw_per_m3s",
-            "integrated_accumulated_productivity_mw_per_m3s",
-            "stored_energy_initial_mw",
-            "stored_energy_final_mw",
-        ] {
-            assert!(
-                !is_nullable(&schema, col),
-                "column {col} must not be nullable"
-            );
-        }
-    }
-
-    #[test]
-    fn hydro_bus_generation_schema_field_count_and_names() {
-        let schema = hydro_bus_generation_schema();
-        assert_eq!(
-            schema.fields().len(),
-            9,
-            "hydro_bus_generation schema must have 9 fields"
-        );
-        let names = field_names(&schema);
-        assert_eq!(
-            names,
-            vec![
-                "scenario_id",
-                "stage_id",
-                "node_id",
-                "block_id",
-                "hydro_id",
-                "bus_id",
-                "turbined_m3s",
-                "generation_mw",
-                "generation_mwh",
-            ]
-        );
-        assert!(
-            is_nullable(&schema, "block_id"),
-            "block_id must be nullable"
-        );
-        for col in &[
-            "scenario_id",
-            "stage_id",
-            "node_id",
-            "hydro_id",
-            "bus_id",
-            "turbined_m3s",
-            "generation_mw",
-            "generation_mwh",
-        ] {
-            assert!(
-                !is_nullable(&schema, col),
-                "column {col} must not be nullable"
-            );
-        }
-        for col in &[
-            "scenario_id",
-            "stage_id",
-            "node_id",
-            "block_id",
-            "hydro_id",
-            "bus_id",
-        ] {
-            assert_eq!(field_type(&schema, col), DataType::Int32);
-        }
-        for col in &["turbined_m3s", "generation_mw", "generation_mwh"] {
-            assert_eq!(field_type(&schema, col), DataType::Float64);
-        }
-    }
-
-    #[test]
-    fn thermals_schema_field_count() {
-        let schema = thermals_schema();
-        assert_eq!(
-            schema.fields().len(),
-            12,
-            "thermals schema must have 12 fields"
-        );
-    }
-
-    #[test]
-    fn thermals_schema_anticipated_fields_nullable() {
-        let schema = thermals_schema();
-        assert!(is_nullable(&schema, "anticipated_committed_mw"));
-        assert!(is_nullable(&schema, "anticipated_decision_mw"));
-        assert!(!is_nullable(&schema, "is_anticipated"));
-        assert_eq!(field_type(&schema, "is_anticipated"), DataType::Boolean);
-        assert_eq!(field_type(&schema, "operative_state_code"), DataType::Int8);
-    }
-
-    #[test]
-    fn exchanges_schema_field_count() {
-        let schema = exchanges_schema();
-        assert_eq!(
-            schema.fields().len(),
-            13,
-            "exchanges schema must have 13 fields"
-        );
     }
 
     #[test]
@@ -1707,16 +1951,6 @@ mod tests {
     }
 
     #[test]
-    fn generic_violations_schema_field_count() {
-        let schema = generic_violations_schema();
-        assert_eq!(
-            schema.fields().len(),
-            7,
-            "generic_violations schema must have 7 fields"
-        );
-    }
-
-    #[test]
     fn generic_activation_schema_names_types_and_nullability() {
         let schema = generic_activation_schema();
         let expected: &[(&str, DataType, bool)] = &[
@@ -1729,7 +1963,7 @@ mod tests {
             ("bound_lower", DataType::Float64, true),
             ("bound_upper", DataType::Float64, true),
         ];
-        assert_fields_match(&schema, expected);
+        assert_fields_match("generic_activation", &schema, expected);
     }
 
     #[test]
@@ -1986,6 +2220,8 @@ mod tests {
             (in_transit_schema(), "in_transit"),
             (generic_violations_schema(), "generic_violations"),
             (generic_activation_schema(), "generic_activation"),
+            (fpha_active_planes_schema(), "fpha_active_planes"),
+            (row_weights_schema(), "cut_weights"),
             (Arc::new(paths_schema()), "paths"),
             (Arc::new(convergence_schema()), "convergence"),
             (Arc::new(iteration_timing_schema()), "iteration_timing"),
@@ -2017,18 +2253,20 @@ mod tests {
             .collect();
         let expected: &[(&str, usize)] = &[
             ("costs", 30),
-            ("hydros", 45),
-            ("hydro_bus_generation", 9),
-            ("thermals", 12),
-            ("exchanges", 13),
+            ("hydros", 55),
+            ("hydro_bus_generation", 13),
+            ("thermals", 16),
+            ("exchanges", 18),
             ("buses", 12),
             ("pumping_stations", 11),
             ("contracts", 10),
             ("non_controllables", 12),
             ("inflow_lags", 6),
-            ("in_transit", 9),
-            ("generic_violations", 7),
+            ("in_transit", 10),
+            ("generic_violations", 9),
             ("generic_activation", 8),
+            ("fpha_active_planes", 8),
+            ("cut_weights", 5),
             ("paths", 3),
             ("convergence", 16),
             ("iteration_timing", 19),
@@ -2099,7 +2337,7 @@ mod tests {
     /// the same change.
     #[test]
     fn output_schema_registry_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_SCHEMA_COUNT: usize = 52;
+        const EXPECTED_SCHEMA_COUNT: usize = 58;
         assert_eq!(
             OUTPUT_SCHEMAS.len(),
             EXPECTED_SCHEMA_COUNT,

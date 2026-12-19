@@ -56,6 +56,9 @@ IterationListHoldsZero = as iterações começam em 1; remova 0 de values
 IterationListedTwice = a iteração 3 está listada mais de uma vez; liste cada iteração uma única vez
 IterationListNotIncreasing = values deve estar em ordem crescente, mas 2 vem depois de 4; ordene a lista
 IterationAboveLimit = a iteração 6 está acima do maior iteration_limit (5) em training.stopping_rules, de modo que a execução nunca a alcança; remova-a ou aumente o limite
+DualsExportWithoutOutput = as variáveis duais só são exportadas por uma execução que simula ou exporta simulações forward, mas simulation.enabled é false e exports.forward_passes não está definido; defina simulation.enabled como true, defina exports.forward_passes ou remova exports.duals
+DualFamilyListEmpty = families está vazio; liste ao menos uma família ou use o method default
+DualFamilyListedTwice = a família hydro_outflow está listada mais de uma vez; liste cada família uma única vez
 
 # case: schema-reason.Constraints
 NoRoomForDataIds = os ids de parâmetros escalares não deixam espaço para os termos de dados e os seletores das restrições

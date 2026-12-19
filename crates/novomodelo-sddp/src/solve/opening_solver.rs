@@ -73,6 +73,34 @@ impl StageOpeningSolver {
         matches!(self, StageOpeningSolver::Frozen)
     }
 
+    /// Fills `out` with `(slot, y)` for every cut row of the LP that just
+    /// finished, in LP row order and zero duals included, read from the solve's
+    /// unscaled dual. The frozen LP's cut rows follow the template from
+    /// `first_cut_row` in the order the stage prep loaded their slots; the lazy
+    /// LP's follow its row map.
+    pub(crate) fn fill_cut_row_duals<S: SolverInterface>(
+        &self,
+        ws: &SolverWorkspace<S>,
+        first_cut_row: usize,
+        out: &mut Vec<(usize, f64)>,
+    ) {
+        let dual = &ws.scratch.unscaled_dual;
+        match self {
+            StageOpeningSolver::Frozen => {
+                fill_cut_rows_in_order(dual, &ws.scratch.cut_slots_buf, first_cut_row, out);
+            }
+            StageOpeningSolver::Lazy(_) => {
+                let row_map = &ws.backward_accum.dcs_solve.row_map;
+                fill_cut_rows_in_order(
+                    dual,
+                    row_map.resident_slots(),
+                    row_map.base_row_offset(),
+                    out,
+                );
+            }
+        }
+    }
+
     /// Fills `out` with the zero-free `(slot, y)` cut-row duals of the lazy solve
     /// that just finished, in ascending slot order, read through its row map; the
     /// frozen mode leaves `out` untouched, since its extraction reads them in row
@@ -170,6 +198,28 @@ impl StageOpeningSolver {
     }
 }
 
+/// `(slots[k], dual[first_row + k])` for every `k`: the cut rows sit after the
+/// structural rows, one per slot in LP row order.
+fn fill_cut_rows_in_order(
+    dual: &[f64],
+    slots: &[usize],
+    first_row: usize,
+    out: &mut Vec<(usize, f64)>,
+) {
+    debug_assert_eq!(
+        dual.len(),
+        first_row + slots.len(),
+        "the LP holds the structural rows then one row per cut slot"
+    );
+    out.clear();
+    out.extend(
+        slots
+            .iter()
+            .enumerate()
+            .map(|(k, &slot)| (slot, dual[first_row + k])),
+    );
+}
+
 /// Fills `out` with (pool slot, raw cut-row dual) pairs for the lazy solve's
 /// resident cuts, in ascending slot order.
 ///
@@ -199,9 +249,21 @@ fn fill_resident_cut_dual_slots(
 
 #[cfg(test)]
 mod tests {
-    use super::fill_resident_cut_dual_slots;
+    use super::{fill_cut_rows_in_order, fill_resident_cut_dual_slots};
     use crate::cut::{CutPool, CutRowMap};
     use crate::setup::NodeId;
+
+    /// The cut rows follow the two structural rows in slot-list order, zero
+    /// duals kept, whatever order the slots themselves take.
+    #[test]
+    fn fill_cut_rows_in_order_pairs_each_slot_with_its_row() {
+        let dual = [9.0, 9.0, 0.5, 0.0, 0.25];
+        let mut out = vec![(99, 99.0)];
+
+        fill_cut_rows_in_order(&dual, &[4, 0, 2], 2, &mut out);
+
+        assert_eq!(out, [(4, 0.5), (0, 0.0), (2, 0.25)]);
+    }
 
     /// Slots 3 then 1 are resident, so the row map's order (3, 1) is not slot
     /// order; the pairs follow ascending slot and slot 1's zero dual yields no pair.

@@ -26,8 +26,10 @@ use novomodelo_io::HydroGeometryRow;
 use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 use serde::{Deserialize, Serialize};
 
+use crate::SddpError;
 use crate::energy_conversion::HydroEnergyProductivityOverride;
 use crate::fpha_fitting::ProductionFunction;
+use crate::validation_reason::ValidationReason;
 
 // ── Fingerprint folding ───────────────────────────────────────────────────────
 
@@ -89,6 +91,9 @@ pub struct ProductionModelSet {
     /// `[h][t]` is the fit's production function at a computed-FPHA stage; empty when
     /// none are kept.
     fpha_production_functions: Vec<Vec<Option<Arc<ProductionFunction>>>>,
+    /// `[h][t]` holds the plane ids an input file declared, in plane order; empty for a
+    /// computed stage, whose plane id is its position. Empty when no stage declares any.
+    declared_plane_ids: Vec<Vec<Vec<i32>>>,
 }
 
 impl ProductionModelSet {
@@ -117,7 +122,53 @@ impl ProductionModelSet {
             stage_models: models,
             n_stages,
             fpha_production_functions: Vec::new(),
+            declared_plane_ids: Vec::new(),
         }
+    }
+
+    /// Keeps the plane ids each input hyperplane row declared, `per_hydro[h][t]`.
+    ///
+    /// # Errors
+    ///
+    /// [`SddpError::Validation`] when a non-empty list differs in length from the plane
+    /// count of its `(hydro, stage)`.
+    pub(crate) fn with_declared_plane_ids(
+        mut self,
+        per_hydro: Vec<Vec<Vec<i32>>>,
+    ) -> Result<Self, SddpError> {
+        debug_assert_eq!(
+            per_hydro.len(),
+            self.n_hydros(),
+            "outer dimension must equal n_hydros"
+        );
+        for (hydro, per_stage) in per_hydro.iter().enumerate() {
+            for (stage, ids) in per_stage.iter().enumerate() {
+                let n_planes = match self.model(hydro, stage) {
+                    ResolvedProductionModel::Fpha { planes } => planes.len(),
+                    ResolvedProductionModel::ConstantProductivity { .. } => 0,
+                };
+                if !ids.is_empty() && ids.len() != n_planes {
+                    return Err(SddpError::from(ValidationReason::Internal(format!(
+                        "hydro index {hydro} stage index {stage} declares {} plane ids for {n_planes} planes",
+                        ids.len()
+                    ))));
+                }
+            }
+        }
+        self.declared_plane_ids = per_hydro;
+        Ok(self)
+    }
+
+    /// The id of plane `position` of `(hydro, stage)`: the declared one, or the position
+    /// when the planes were computed.
+    #[must_use]
+    pub fn plane_id(&self, hydro: usize, stage: usize, position: usize) -> i32 {
+        self.declared_plane_ids
+            .get(hydro)
+            .and_then(|per_stage| per_stage.get(stage))
+            .and_then(|ids| ids.get(position))
+            .copied()
+            .unwrap_or_else(|| i32::try_from(position).unwrap_or(i32::MAX))
     }
 
     /// Keeps each hydro's per-stage production functions, `per_hydro[h][t]`.
@@ -1054,6 +1105,33 @@ mod tests {
             ),
             "model(1, 2) must be ConstantProductivity with productivity 0.85"
         );
+    }
+
+    #[test]
+    fn plane_id_is_the_declared_id_or_the_position() {
+        let fpha = || ResolvedProductionModel::Fpha {
+            planes: vec![
+                FphaPlane {
+                    intercept: 1.0,
+                    gamma_v: 0.0,
+                    gamma_q: 1.0,
+                    gamma_s: 0.0,
+                };
+                3
+            ],
+        };
+        let set = ProductionModelSet::new(vec![vec![fpha(), fpha()]], &minimal_hydros(1), 2)
+            .with_declared_plane_ids(vec![vec![vec![10, 20, 40], Vec::new()]])
+            .expect("three ids for three planes");
+
+        let declared: Vec<i32> = (0..3)
+            .map(|position| set.plane_id(0, 0, position))
+            .collect();
+        let computed: Vec<i32> = (0..3)
+            .map(|position| set.plane_id(0, 1, position))
+            .collect();
+        assert_eq!(declared, [10, 20, 40]);
+        assert_eq!(computed, [0, 1, 2]);
     }
 
     #[cfg(debug_assertions)]

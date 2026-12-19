@@ -52,8 +52,8 @@ use novomodelo_sddp::{
     setup::{ExtendedStageDates, node_graph::Traversal},
     simulate,
     simulation::{
-        EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace,
-        StudyExtractionInputs, TransitSeedInputs,
+        EntityCounts, HydroCommissioning, SimulationConfig, SimulationOutputSpec,
+        SimulationTailrace, StudyExtractionInputs, TransitSeedInputs,
     },
     test_support::{permissive_state_boxes, template_structure::state_lag_dims},
     train,
@@ -387,8 +387,10 @@ fn build_fixture_from(spec: &FixtureSpec, inflow_method: InflowNonNegativityMeth
 
     let entity_counts = EntityCounts {
         hydro_ids: system.hydros().iter().map(|h| h.id.0).collect(),
+        hydro_commissioning: vec![HydroCommissioning::default(); system.hydros().len()],
         hydro_productivities: vec![1.0; system.hydros().len()],
         thermal_ids: vec![],
+        thermal_windows: vec![],
         line_ids: vec![],
         bus_ids: system.buses().iter().map(|b| b.id.0).collect(),
         pumping_station_ids: vec![],
@@ -591,12 +593,20 @@ fn simulate_fixture(
             result_tx: &result_tx,
             event_sender: None,
             extraction: StudyExtractionInputs {
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
+                production_models: &novomodelo_sddp::hydro_models::ProductionModelSet::new(
+                    Vec::new(),
+                    &[],
+                    0,
+                ),
                 hydro_cell_index: &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &fx.stage_templates.block_hours_per_stage,
                 entity_counts: &fx.entity_counts,
                 generic_constraint_row_entries: &fx.stage_templates.generic_constraint_row_entries,
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &vec![Vec::new(); N_STAGES],
+                line_capacities_per_stage: &vec![Vec::new(); N_STAGES],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),

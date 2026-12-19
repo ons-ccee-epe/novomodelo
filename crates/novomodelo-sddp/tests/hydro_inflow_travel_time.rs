@@ -758,9 +758,8 @@ fn matrix_entry(tpl: &StageTemplate, row: usize, col: usize) -> f64 {
 }
 
 /// The first `hydro_inflow` row for `stage`: generic-constraint rows are the
-/// last row family the builder allocates (`layout.rows.row_generic_start =
-/// row.pos()` immediately before `enumerate_generic_constraint_rows`, and no
-/// row family is allocated after it), so they occupy the trailing
+/// last row family the builder allocates (`StageGeometry::generic_constraint`,
+/// and no row family is allocated after it), so they occupy the trailing
 /// `generic_constraint_row_entries[stage].len()` rows of `[0, num_rows)`.
 fn generic_row_start(templates: &StageTemplates, stage: usize) -> usize {
     let tpl = &templates.templates[stage];

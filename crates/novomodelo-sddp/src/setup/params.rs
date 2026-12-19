@@ -5,9 +5,9 @@ use std::path::Path;
 use novomodelo_core::ScalarParameter;
 use novomodelo_io::Config;
 use novomodelo_io::config::{
-    BackwardScheduler, CheckpointSchedule, FirstIterationTrialStorage, ForwardPassesResolution,
-    InflowResidualDistribution, IterationSelection, NumScenariosResolution,
-    PhaseSolverProfileConfig, SimulationRowSet, StoppingRuleConfig,
+    BackwardScheduler, CheckpointSchedule, DualsExportConfig, FirstIterationTrialStorage,
+    ForwardPassesResolution, InflowResidualDistribution, IterationSelection,
+    NumScenariosResolution, PhaseSolverProfileConfig, SimulationRowSet, StoppingRuleConfig,
 };
 use novomodelo_io::constraints::ScenarioLayer;
 use serde::{Deserialize, Serialize};
@@ -189,6 +189,8 @@ pub struct StudyParams {
     pub checkpoint_schedule: Option<CheckpointSchedule>,
     /// `exports.forward_passes.iterations`; `None` when the export is off.
     pub forward_pass_iterations: Option<IterationSelection>,
+    /// `exports.duals`: which simulation duals are exported.
+    pub duals_export: DualsExportConfig,
     /// Caller-supplied scalar parameters from `constraints/generic_parameters.json`
     /// to ensure boundary-configured studies cannot build against an empty table by omission.
     pub scalar_parameters: Vec<ScalarParameter>,
@@ -376,6 +378,7 @@ impl StudyParams {
             export_states: config.exports.states,
             checkpoint_schedule: config.checkpoint_schedule(Path::new("config.json"))?,
             forward_pass_iterations: config.exports.forward_passes.clone().map(|f| f.iterations),
+            duals_export: config.exports.duals.clone(),
             scalar_parameters,
             generic_scenario,
         })
