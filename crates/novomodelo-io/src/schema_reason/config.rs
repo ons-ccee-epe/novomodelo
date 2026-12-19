@@ -96,6 +96,10 @@ pub enum ConfigReason {
     },
     /// `exports.forward_passes` is set on a run with `training.enabled` false.
     ForwardPassExportWithoutTraining,
+    /// `exports.statistics.forward_passes` is true while `exports.forward_passes` is not set.
+    StatisticsForwardPassesWithoutExport,
+    /// `exports.statistics.simulation` is true on a run with `simulation.enabled` false.
+    StatisticsSimulationWithoutSimulation,
     /// An iteration selection whose `count` is 0.
     IterationCountZero,
     /// An iteration selection whose `interval_iterations` is 0.
@@ -208,6 +212,15 @@ impl fmt::Display for ConfigReason {
                 "forward passes are exported only by a run that trains, but training.enabled \
                  is false; set training.enabled to true or remove exports.forward_passes",
             ),
+            Self::StatisticsForwardPassesWithoutExport => f.write_str(
+                "forward-pass statistics need exported forward passes, but exports.forward_passes \
+                 is not set; set exports.forward_passes or set exports.statistics.forward_passes \
+                 to false",
+            ),
+            Self::StatisticsSimulationWithoutSimulation => f.write_str(
+                "simulation statistics need a simulation, but simulation.enabled is false; set \
+                 simulation.enabled to true or set exports.statistics.simulation to false",
+            ),
             Self::IterationCountZero => f.write_str("count must be at least 1"),
             Self::IterationIntervalZero => f.write_str("interval_iterations must be at least 1"),
             Self::IterationListEmpty => f.write_str("values is empty; list at least one iteration"),
@@ -313,6 +326,14 @@ impl ConfigReason {
                 "ForwardPassExportWithoutTraining",
                 Self::ForwardPassExportWithoutTraining,
             ),
+            (
+                "StatisticsForwardPassesWithoutExport",
+                Self::StatisticsForwardPassesWithoutExport,
+            ),
+            (
+                "StatisticsSimulationWithoutSimulation",
+                Self::StatisticsSimulationWithoutSimulation,
+            ),
             ("IterationCountZero", Self::IterationCountZero),
             ("IterationIntervalZero", Self::IterationIntervalZero),
             ("IterationListEmpty", Self::IterationListEmpty),
@@ -359,7 +380,8 @@ mod tests {
         IterationListHoldsZero, IterationListNotIncreasing, IterationListedTwice,
         OpeningsOutsideTraining, OverrideBaseNotObject, OverrideKeyEmptySegment,
         PolicyPathCoversOutputDir, PolicyPathInRemovedDir, PolicyPathInWrittenDir,
-        RangeFromAfterTo, RequiredFieldMissing, SeedRequired,
+        RangeFromAfterTo, RequiredFieldMissing, SeedRequired, StatisticsForwardPassesWithoutExport,
+        StatisticsSimulationWithoutSimulation,
     };
     use super::{ClearedDirRelation, ConfigReason};
 
@@ -393,7 +415,7 @@ mod tests {
 
     #[test]
     fn display_matches_the_pre_migration_text() {
-        let table: [(ConfigReason, &str); 23] = [
+        let table: [(ConfigReason, &str); 25] = [
             (
                 ForwardPassCountMissing,
                 "a forward-pass count is required via training.selection",
@@ -480,6 +502,14 @@ mod tests {
                 ForwardPassExportWithoutTraining,
                 "forward passes are exported only by a run that trains, but training.enabled \
                  is false; set training.enabled to true or remove exports.forward_passes",
+            ),
+            (
+                StatisticsForwardPassesWithoutExport,
+                "forward-pass statistics need exported forward passes, but exports.forward_passes is not set; set exports.forward_passes or set exports.statistics.forward_passes to false",
+            ),
+            (
+                StatisticsSimulationWithoutSimulation,
+                "simulation statistics need a simulation, but simulation.enabled is false; set simulation.enabled to true or set exports.statistics.simulation to false",
             ),
             (IterationCountZero, "count must be at least 1"),
             (

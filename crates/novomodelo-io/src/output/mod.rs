@@ -34,6 +34,14 @@ pub(crate) mod schemas;
 pub mod simulation_writer;
 pub mod software;
 pub mod solver_stats_writer;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no caller outside the module until its public entry points exist"
+    )
+)]
+mod statistics;
 pub mod stochastic;
 pub mod training_writer;
 

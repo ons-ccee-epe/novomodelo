@@ -2078,6 +2078,18 @@ fn config_reason(reason: &ConfigReason) -> String {
              exports.forward_passes"
                 .to_owned()
         }
+        ConfigReason::StatisticsForwardPassesWithoutExport => {
+            "as estatísticas das simulações forward exigem simulações forward exportadas, mas \
+             exports.forward_passes não está definido; defina exports.forward_passes ou defina \
+             exports.statistics.forward_passes como false"
+                .to_owned()
+        }
+        ConfigReason::StatisticsSimulationWithoutSimulation => {
+            "as estatísticas da simulação exigem uma simulação, mas simulation.enabled é false; \
+             defina simulation.enabled como true ou defina exports.statistics.simulation como \
+             false"
+                .to_owned()
+        }
         ConfigReason::IterationCountZero => "count deve ser pelo menos 1".to_owned(),
         ConfigReason::IterationIntervalZero => {
             "interval_iterations deve ser pelo menos 1".to_owned()

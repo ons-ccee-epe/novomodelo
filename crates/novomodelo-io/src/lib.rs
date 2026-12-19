@@ -41,6 +41,7 @@ pub mod schema;
 
 pub(crate) mod boundary;
 pub mod broadcast;
+pub(crate) mod compensated_sum;
 pub mod config;
 pub mod constraint_reason;
 pub mod constraints;
