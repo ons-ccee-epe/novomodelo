@@ -5,22 +5,14 @@
 //! a background I/O thread for Parquet output writing.
 
 pub mod aggregation;
-pub(crate) mod anticipated_duals;
-pub(crate) mod cell_duals;
 pub mod config;
-pub(crate) mod cut_duals;
 pub(crate) mod enumerated;
 pub mod error;
 pub mod extraction;
-pub(crate) mod fpha_duals;
-pub(crate) mod generic_duals;
-pub(crate) mod hydro_duals;
-pub(crate) mod line_duals;
 pub mod pipeline;
+pub(crate) mod prices;
 pub(crate) mod state;
 pub mod tailrace;
-pub(crate) mod thermal_duals;
-pub(crate) mod travel_time_duals;
 pub mod types;
 
 pub use aggregation::{SimulationWeighting, aggregate_simulation};

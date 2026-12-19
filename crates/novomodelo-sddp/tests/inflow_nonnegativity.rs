@@ -592,12 +592,18 @@ fn simulate_fixture(
             event_sender: None,
             extraction: StudyExtractionInputs {
                 duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
+                production_models: &novomodelo_sddp::hydro_models::ProductionModelSet::new(
+                    Vec::new(),
+                    &[],
+                    0,
+                ),
                 hydro_cell_index: &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &fx.stage_templates.block_hours_per_stage,
                 entity_counts: &fx.entity_counts,
                 generic_constraint_row_entries: &fx.stage_templates.generic_constraint_row_entries,
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &vec![Vec::new(); N_STAGES],
+                line_capacities_per_stage: &vec![Vec::new(); N_STAGES],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),

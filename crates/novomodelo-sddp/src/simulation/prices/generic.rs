@@ -5,7 +5,7 @@ use novomodelo_io::config::{DualFamily, DualsExportConfig};
 use novomodelo_io::output::simulation_writer::DualRowFamily;
 
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
-use crate::simulation::thermal_duals::per_hour;
+use crate::simulation::prices::conversion::per_hour;
 use crate::simulation::types::SimulationDualResult;
 
 /// One record per generic-constraint row of the stage, in row order; empty when
@@ -28,10 +28,7 @@ pub(crate) fn generic_constraint_duals(
             let hours = if entry.is_stage_level {
                 stage_hours
             } else {
-                spec.block_hours
-                    .get(entry.block_idx)
-                    .copied()
-                    .unwrap_or(0.0)
+                spec.block_hours[entry.block_idx]
             };
             let row = spec.geometry.generic_constraint_row(i);
             SimulationDualResult {
@@ -97,11 +94,5 @@ mod tests {
     #[test]
     fn a_hard_row_dual_is_not_divided() {
         assert_eq!(generic_row_dual(-6.0, None, 10.0, 3.0), -60.0);
-    }
-
-    #[test]
-    fn a_per_hour_row_without_hours_reads_zero() {
-        let per_hour = slack(PenaltyBasis::PerHour);
-        assert_eq!(generic_row_dual(-6.0, Some(&per_hour), 10.0, 0.0), 0.0);
     }
 }

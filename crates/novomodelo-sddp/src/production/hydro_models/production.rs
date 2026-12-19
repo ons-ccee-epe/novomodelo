@@ -171,6 +171,7 @@ pub fn resolve_production_models_from_artifacts(
     let mut all_models: Vec<Vec<ResolvedProductionModel>> = Vec::with_capacity(n_hydros);
     let mut all_production_functions: Vec<Vec<Option<Arc<ProductionFunction>>>> =
         Vec::with_capacity(n_hydros);
+    let mut all_declared_plane_ids: Vec<Vec<Vec<i32>>> = Vec::with_capacity(n_hydros);
     let mut provenance: Vec<(EntityId, ProductionModelSource)> = Vec::with_capacity(n_hydros);
     let mut export_rows: Vec<FphaHyperplaneRow> = Vec::new();
     let mut fpha_fit_deviations: Vec<FphaFitDeviationEntry> = Vec::new();
@@ -226,6 +227,7 @@ pub fn resolve_production_models_from_artifacts(
         fpha_deviation_point_rows.extend(fit.deviation_point_rows);
         all_models.push(fit.stage_models);
         all_production_functions.push(fit.fpha_production_functions);
+        all_declared_plane_ids.push(fit.declared_plane_ids);
         for diag in fit.fpha_deviations {
             fpha_fit_deviations.push(FphaFitDeviationEntry {
                 hydro_id: hydro.id,
@@ -252,7 +254,8 @@ pub fn resolve_production_models_from_artifacts(
     }
 
     let set = ProductionModelSet::new(all_models, system.hydros(), n_stages)
-        .with_fpha_production_functions(all_production_functions);
+        .with_fpha_production_functions(all_production_functions)
+        .with_declared_plane_ids(all_declared_plane_ids)?;
     Ok((
         set,
         override_table,
@@ -295,6 +298,8 @@ struct PerHydroFit {
     deviation_point_rows: Vec<FphaDeviationPointRow>,
     /// `Some` at a computed-FPHA stage, `None` at every other.
     fpha_production_functions: Vec<Option<Arc<ProductionFunction>>>,
+    /// Per stage, the plane ids of the input hyperplane rows; empty where none were read.
+    declared_plane_ids: Vec<Vec<i32>>,
 }
 
 fn no_turbine_capacity_fit(hydro_id: EntityId, n_stages: usize) -> PerHydroFit {
@@ -308,6 +313,7 @@ fn no_turbine_capacity_fit(hydro_id: EntityId, n_stages: usize) -> PerHydroFit {
         fpha_deviations: Vec::new(),
         deviation_point_rows: Vec::new(),
         fpha_production_functions: vec![None; n_stages],
+        declared_plane_ids: vec![Vec::new(); n_stages],
     }
 }
 
@@ -399,6 +405,7 @@ fn fit_one_hydro(
         };
 
     let mut stage_models: Vec<ResolvedProductionModel> = Vec::with_capacity(n_stages);
+    let mut declared_plane_ids: Vec<Vec<i32>> = Vec::with_capacity(n_stages);
     for (stage_idx, stage) in study_stages.iter().enumerate() {
         let cached_stage_planes = computed_planes_per_stage
             .as_ref()
@@ -412,6 +419,16 @@ fn fit_one_hydro(
             cached_stage_planes,
             Some(override_table),
         )?;
+        let declared = match (&model, source) {
+            (
+                ResolvedProductionModel::Fpha { .. },
+                ProductionModelSource::PrecomputedHyperplanes,
+            ) => hyperplane_rows(hyperplane_map, hydro.id, stage.id)
+                .map(|rows| rows.iter().map(|row| row.plane_id).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        declared_plane_ids.push(declared);
         stage_models.push(model);
     }
 
@@ -422,6 +439,7 @@ fn fit_one_hydro(
         fpha_deviations,
         deviation_point_rows,
         fpha_production_functions,
+        declared_plane_ids,
     })
 }
 
@@ -923,6 +941,18 @@ fn resolve_stage_model(
     }
 }
 
+/// The hyperplane rows of one (hydro, stage): the stage-specific ones, else the all-stage ones.
+fn hyperplane_rows<'a, 'r>(
+    hyperplane_map: &'a HashMap<(EntityId, Option<i32>), Vec<&'r FphaHyperplaneRow>>,
+    hydro_id: EntityId,
+    stage_id: i32,
+) -> Option<&'a [&'r FphaHyperplaneRow]> {
+    hyperplane_map
+        .get(&(hydro_id, Some(stage_id)))
+        .or_else(|| hyperplane_map.get(&(hydro_id, None)))
+        .map(Vec::as_slice)
+}
+
 /// Build an `Fpha` `ResolvedProductionModel` for one (hydro, stage) pair.
 ///
 /// Stage-specific rows `(hydro_id, Some(stage.id))` take priority over the global
@@ -934,17 +964,14 @@ fn build_fpha_model(
     stage: &Stage,
     hyperplane_map: &HashMap<(EntityId, Option<i32>), Vec<&FphaHyperplaneRow>>,
 ) -> Result<ResolvedProductionModel, SddpError> {
-    let rows: &[&FphaHyperplaneRow] = hyperplane_map
-        .get(&(hydro.id, Some(stage.id)))
-        .or_else(|| hyperplane_map.get(&(hydro.id, None)))
-        .ok_or_else(|| {
-            SddpError::from(ValidationReason::ProductionModel(
-                ProductionModelReason::NoHyperplaneRowsForStage {
-                    hydro: hydro.label(),
-                    stage: stage.id,
-                },
-            ))
-        })?;
+    let rows = hyperplane_rows(hyperplane_map, hydro.id, stage.id).ok_or_else(|| {
+        SddpError::from(ValidationReason::ProductionModel(
+            ProductionModelReason::NoHyperplaneRowsForStage {
+                hydro: hydro.label(),
+                stage: stage.id,
+            },
+        ))
+    })?;
 
     if rows.is_empty() {
         return Err(SddpError::from(ValidationReason::Internal(format!(

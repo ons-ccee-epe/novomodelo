@@ -5,7 +5,7 @@ use novomodelo_io::config::{DualFamily, DualsExportConfig};
 
 use crate::lp::indexer::{BlockIdx, HydroCell, HydroSys};
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
-use crate::simulation::thermal_duals::per_hour;
+use crate::simulation::prices::conversion::per_hour;
 use crate::simulation::types::SimulationHydroBusResult;
 
 /// Write the cell duals each family `duals` exports into `cells`, laid out as
@@ -19,8 +19,7 @@ pub(crate) fn fill_hydro_cell_duals(
 ) {
     let min_turbine = duals.exports(DualFamily::MinTurbine);
     let min_generation = duals.exports(DualFamily::MinGeneration);
-    let turbine_bounds =
-        duals.exports(DualFamily::CellTurbineBounds) && !view.reduced_costs.is_empty();
+    let turbine_bounds = duals.exports(DualFamily::CellTurbineBounds);
     if !(min_turbine || min_generation || turbine_bounds) {
         return;
     }
@@ -29,16 +28,15 @@ pub(crate) fn fill_hydro_cell_duals(
         cells.len(),
         spec.hydro_cell_index.n_cells() * geometry.n_blks
     );
-    let mut rows = cells.iter_mut();
+    let mut at = 0;
     for h in 0..spec.entity_counts.hydro_ids.len() {
         let hydro_cells = spec.hydro_cell_index.cells_of(HydroSys::new(h));
         for b in 0..geometry.n_blks {
             let blk = BlockIdx::new(b);
             let rate = |value: f64| per_hour(value, spec.cost_scale_factor, spec.block_hours[b]);
             for c in hydro_cells.clone() {
-                let Some(row) = rows.next() else {
-                    return;
-                };
+                let row = &mut cells[at];
+                at += 1;
                 let cell = HydroCell::new(c);
                 let d = &mut row.duals;
                 if min_turbine {

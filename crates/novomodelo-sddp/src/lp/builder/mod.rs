@@ -44,7 +44,7 @@ mod build_inputs;
 mod columns;
 pub(crate) mod delivery_ring;
 mod entries;
-mod fpha_cursor;
+pub(crate) mod fpha_cursor;
 mod generic_constraints;
 mod hydro_state;
 pub(crate) mod inflow_coupling;
@@ -62,6 +62,7 @@ mod test_support;
 #[cfg(any(test, feature = "test-support"))]
 pub use delivery_ring::DeliveryRing;
 pub use inflow_coupling::InflowCoupling;
+pub use layout::OperViolationRanges;
 pub use layout::RowFamily;
 pub use layout::SparseRowEntities;
 pub use layout::StageGeometry;
@@ -71,6 +72,7 @@ pub use template::StageTemplates;
 
 // --- Crate-internal re-exports ---
 pub(crate) use build_inputs::{LpBuildInputs, ResolvedTailraceLateral};
+pub(crate) use columns::line_capacity;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use entries::assemble_csc;
 pub(crate) use hydro_state::{

@@ -804,12 +804,18 @@ fn train_simulate_write_cycle() {
             event_sender: None,
             extraction: StudyExtractionInputs {
                 duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
+                production_models: &novomodelo_sddp::hydro_models::ProductionModelSet::new(
+                    Vec::new(),
+                    &[],
+                    0,
+                ),
                 hydro_cell_index: &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &vec![vec![744.0]; fx.n_stages],
                 entity_counts: &entity_counts,
                 generic_constraint_row_entries: &vec![Vec::new(); fx.n_stages],
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &vec![Vec::new(); fx.n_stages],
+                line_capacities_per_stage: &vec![Vec::new(); fx.n_stages],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -1319,12 +1325,18 @@ fn simulation_min_outflow_slack_extracted_from_primal() {
             event_sender: None,
             extraction: StudyExtractionInputs {
                 duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
+                production_models: &novomodelo_sddp::hydro_models::ProductionModelSet::new(
+                    Vec::new(),
+                    &[],
+                    0,
+                ),
                 hydro_cell_index: &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &block_hours_per_stage,
                 entity_counts: &entity_counts,
                 generic_constraint_row_entries: &vec![Vec::new(); n_stages],
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &vec![Vec::new(); n_stages],
+                line_capacities_per_stage: &vec![Vec::new(); n_stages],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -1494,12 +1506,18 @@ fn enumerated_census_k1_matches_sampled_single_scenario() {
                     event_sender: None,
                     extraction: StudyExtractionInputs {
                         duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
+                        production_models: &novomodelo_sddp::hydro_models::ProductionModelSet::new(
+                            Vec::new(),
+                            &[],
+                            0,
+                        ),
                         hydro_cell_index: &hydro_cell_index,
                         block_hours_per_stage: &block_hours_per_stage,
                         entity_counts: &entity_counts,
                         generic_constraint_row_entries: &vec![Vec::new(); fx.n_stages],
                         pumping_consumption_mw_per_m3s: &[],
                         contract_prices_per_stage: &vec![Vec::new(); fx.n_stages],
+                        line_capacities_per_stage: &vec![Vec::new(); fx.n_stages],
                         contract_slots: &[],
                         diversion_upstream: &HashMap::new(),
                         tailrace: &SimulationTailrace::default(),
@@ -2764,17 +2782,28 @@ mod duals_export {
 
     const D53: &str = "../../examples/deterministic/d53-hydro-cell-min-floor";
 
-    fn simulate(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
-        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D53);
-        let mut setup = fresh_setup_with(&case, |config| {
+    fn simulate_case(
+        case: &Path,
+        num_scenarios: u32,
+        duals: DualsExportConfig,
+    ) -> Vec<SimulationStageResult> {
+        let mut setup = fresh_setup_with(case, |config| {
             config.simulation.enabled = true;
-            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
+            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios });
             config.exports.duals = duals;
         });
-        let stages: Vec<_> = run_simulation(&mut setup, 1)
+        run_simulation(&mut setup, 1)
             .into_iter()
             .flat_map(|scenario| scenario.stages)
-            .collect();
+            .collect()
+    }
+
+    fn deck(relative: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+    }
+
+    fn simulate(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
+        let stages = simulate_case(&deck(D53), 1, duals);
         assert!(!stages.is_empty(), "the simulation must return stages");
         for stage in &stages {
             assert!(!stage.hydros.is_empty(), "d53 has a hydro");
@@ -3026,16 +3055,7 @@ mod duals_export {
     const BAND_T0_FLOOR_MW: f64 = 35.0;
 
     fn simulate_d13(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
-        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D13);
-        let mut setup = fresh_setup_with(&case, |config| {
-            config.simulation.enabled = true;
-            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
-            config.exports.duals = duals;
-        });
-        let stages: Vec<_> = run_simulation(&mut setup, 1)
-            .into_iter()
-            .flat_map(|scenario| scenario.stages)
-            .collect();
+        let stages = simulate_case(&deck(D13), 1, duals);
         assert!(
             stages.iter().all(|s| !s.generic_violations.is_empty()),
             "d13 has a generic constraint row at every stage"
@@ -3145,7 +3165,7 @@ mod duals_export {
 
         let templates = &setup.inputs.stage_data.stage_templates.templates;
         let template = templates.last().expect("d13 has stages");
-        let (_, dual, reduced_cost) = last_recorded_solution(&pool.workspaces[0]);
+        let (dual, reduced_cost) = last_recorded_solution(&pool.workspaces[0]);
         assert_eq!(reduced_cost.len(), template.num_cols);
         assert_eq!(
             dual.len(),
@@ -3225,16 +3245,7 @@ mod duals_export {
     const D51: &str = "../../examples/deterministic/d51-split-plant-two-bus";
 
     fn simulate_d51(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
-        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D51);
-        let mut setup = fresh_setup_with(&case, |config| {
-            config.simulation.enabled = true;
-            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
-            config.exports.duals = duals;
-        });
-        run_simulation(&mut setup, 1)
-            .into_iter()
-            .flat_map(|scenario| scenario.stages)
-            .collect()
+        simulate_case(&deck(D51), 1, duals)
     }
 
     fn fpha_duals(stage: &SimulationStageResult) -> impl Iterator<Item = &SimulationDualResult> {
@@ -3311,16 +3322,7 @@ mod duals_export {
     const D44: &str = "../../examples/deterministic/d44-travel-time-substage";
 
     fn travel_time_duals_of_d44(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
-        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D44);
-        let mut setup = fresh_setup_with(&case, |config| {
-            config.simulation.enabled = true;
-            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
-            config.exports.duals = duals;
-        });
-        run_simulation(&mut setup, 1)
-            .into_iter()
-            .flat_map(|scenario| scenario.stages)
-            .collect()
+        simulate_case(&deck(D44), 1, duals)
     }
 
     /// `travel_time` is a default family: every stage with transit buckets writes
@@ -3383,22 +3385,14 @@ mod duals_export {
         );
     }
 
-    /// On d13, where `cap_T0` caps thermal 0's generation per block: a row with
-    /// room under its cap prices at zero, and a row that prices at all is at its
-    /// cap or past it. Both kinds of row must occur, so neither check is vacuous.
     /// The `(generation of thermal 0, generic dual)` of every block row of a
     /// d13-shaped deck at `case`, whose one constraint bounds thermal 0.
     fn thermal0_rows(case: &Path) -> Vec<(f64, f64)> {
-        let mut setup = fresh_setup_with(case, |config| {
-            config.simulation.enabled = true;
-            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 2 });
-            config.exports.duals = DualsExportConfig::Selected {
-                families: vec![DualFamily::GenericConstraint],
-            };
-        });
-        let rows: Vec<_> = run_simulation(&mut setup, 1)
+        let selected = DualsExportConfig::Selected {
+            families: vec![DualFamily::GenericConstraint],
+        };
+        let rows: Vec<_> = simulate_case(case, 2, selected)
             .into_iter()
-            .flat_map(|scenario| scenario.stages)
             .flat_map(|stage| {
                 stage
                     .duals
@@ -3505,15 +3499,8 @@ mod duals_export {
     const D37: &str = "../../examples/deterministic/d37-anticipated-commissioning";
 
     fn anticipated_rows(duals: DualsExportConfig) -> Vec<SimulationDualResult> {
-        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D37);
-        let mut setup = fresh_setup_with(&case, |config| {
-            config.simulation.enabled = true;
-            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
-            config.exports.duals = duals;
-        });
-        run_simulation(&mut setup, 1)
+        simulate_case(&deck(D37), 1, duals)
             .into_iter()
-            .flat_map(|scenario| scenario.stages)
             .flat_map(|stage| stage.duals)
             .filter(|d| d.family.exported_by() == DualFamily::AnticipatedDispatch)
             .collect()

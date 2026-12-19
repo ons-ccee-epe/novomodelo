@@ -5851,7 +5851,7 @@ that must not be flattened into one shared keep-live helper:
   axis past the horizon:
   `StateSpace::n_delivery` is the attached resolution's decider length, the
   study stages plus the post-study continuation, so
-  `build_anticipated_slot_row_pos` gates reachability on `m < n_delivery`, not
+  `build_anticipated_slot_rows` gates reachability on `m < n_delivery`, not
   `m < n_stages`) plus the plant's own lead reaching the slot — never on a loaded
   boundary. With no post-study calendar the axis is study-only and every
   `m >= n_stages` slot is masked `[0, 0]`, none created (End-of-horizon masking
@@ -6437,7 +6437,7 @@ shift `slot_k^out − slot_{k+1}^in = 0` (`emit_shift_rows`, whose `−1` lands 
 NEXT slot): a commitment does not migrate slots stage-to-stage — it is held at its
 delivery-target residue until it matures. The water travel-time ring keeps
 `emit_shift_rows`, because its physics genuinely shift; only the anticipated family
-carries. `build_anticipated_slot_row_pos` covers the ring window `{t+1 .. t+k_max}`
+carries. `build_anticipated_slot_rows` covers the ring window `{t+1 .. t+k_max}`
 — the strictly-future, not-yet-due delivery targets, a contiguous run over which
 the modular key `r mod k_max` (ring-axis `r`; The ring axis subsection above) is
 injective (`modular_slot_key_is_injective_on_the_carried_in_flight_set`), so the
@@ -6458,7 +6458,7 @@ bounds.
 Masking is reachability masking over the ENTIRE ring — there is no separate
 appended block with a rule of its own. Every position keeps the two-sided
 reachability masking the shared skeleton always ships together: a masked position
-(`build_anticipated_slot_row_pos`'s per-slot `None`) gets NO definition row (the
+(`build_anticipated_slot_rows`'s per-slot `None`) gets NO definition row (the
 row-cap side) AND a frozen `[0, 0]` outgoing column
 (`DeliveryRing::freeze_masked_columns`, the column-freeze side, over the open
 signed `(-inf, inf)` reachable bound a committed MW value needs) in the SAME pass;
@@ -6522,7 +6522,7 @@ Read: `lp/indexer/state_space.rs` (`StateSpace::commit_out`,
 (`fill_anticipated_slot_definition_entries`,
 `fill_anticipated_state_out_def_entries`), `lp/builder/rows.rs`
 (`fill_anticipated_slot_definition_rows`, `fill_anticipated_state_out_def_rows`),
-`lp/builder/layout.rs` (`build_anticipated_slot_row_pos`), `lp/builder/columns.rs`
+`lp/builder/layout.rs` (`build_anticipated_slot_rows`), `lp/builder/columns.rs`
 (`fill_anticipated_slot_columns`), `policy/policy_export.rs`
 (`build_stage_entity_manifest`). Pinned by the `state_to_lp_column`
 `commit_out`-identity regressions
@@ -6617,7 +6617,7 @@ no code path ever computes a commitment targeting a delivery past the extended
 axis and then truncates it. A post-study-targeted
 delivery (`m` in `[n_stages, n_delivery)`) is CREATED and rides the ring, priced
 through the boundary FCF — masking is exact at `n_delivery`, not `n_stages`.
-`build_anticipated_slot_row_pos`'s per-slot `None` (no carry row) and
+`build_anticipated_slot_rows`'s per-slot `None` (no carry row) and
 `fill_anticipated_slot_columns`'s frozen `[0, 0]` outgoing column, at a slot
 whose ring-axis target `r = stage_idx + depth + 1` (`depth in 0..k_max`) maps,
 through `physical_target` (The ring axis subsection above), to a physical
@@ -6637,7 +6637,7 @@ Read: `lp/indexer/anticipated_gate.rs`
 (`is_anticipated_decision_active_for_delivery`), `lead_time/mod.rs`
 (`PointResolution::decider`), `lp/indexer/state_space.rs`
 (`StateSpace::n_delivery`), `lp/builder/layout.rs`
-(`build_anticipated_slot_row_pos`), `lp/builder/columns.rs`
+(`build_anticipated_slot_rows`), `lp/builder/columns.rs`
 (`fill_anticipated_slot_columns`). Pinned by
 `is_anticipated_decision_active_for_delivery_strict_extended_bound` (the strict
 `< n_delivery` gate on the extended axis; `<=` would admit a delivery at
@@ -6665,7 +6665,7 @@ the ring at the same stage (e.g. a constant-lead plant's stage 0), so
 `depth[t] − genuine_count(t)` under-counts and mis-targets the slot — the
 wrong-but-plausible shortcut `PointResolution::is_ready_at`'s doc comment
 warns against. The correct interior/deposit/padding split is checked PER
-DELIVERY TARGET directly (`build_anticipated_slot_row_pos`): for each
+DELIVERY TARGET directly (`build_anticipated_slot_rows`): for each
 ring-axis target `r = stage_idx + depth + 1` (`depth in 0..k_max`), ring slot
 `r mod k_max` — `ring_index(m) mod k_max` under the physical delivery target
 `m = physical_target(r)` (The ring axis subsection above) — is a deposit iff
@@ -6697,7 +6697,7 @@ Read: `lead_time/mod.rs` (`PointResolution::genuine_decisions_at`,
 `lp/indexer/anticipated_gate.rs`
 (`is_anticipated_decision_active_for_delivery`,
 `anticipated_resolution_for`), `lp/builder/layout.rs`
-(`build_anticipated_slot_row_pos`, `build_anticipated_decision_row_pos`,
+(`build_anticipated_slot_rows`, `build_anticipated_decision_row_pos`,
 `build_anticipated_fishing_row_pos`), `lp/builder/columns.rs`
 (`fill_anticipated_columns`), `lp/builder/entries.rs`
 (`fill_anticipated_state_out_def_entries`, `fill_anticipated_fishing_entries`),

@@ -89,9 +89,9 @@ pub fn classify_stage_rows(
         "stage {stage}: {num_rows_loaded} loaded rows are fewer than the {base} structural rows"
     );
     let mut placed = vec![None; base];
-    for (family, range) in &templates.geometry_per_stage[stage].row_families {
-        for row in range.clone() {
-            place(&mut placed, stage, row, RowClass::Base(*family));
+    for (family, range) in templates.geometry_per_stage[stage].row_families() {
+        for row in range {
+            place(&mut placed, stage, row, RowClass::Base(family));
         }
     }
     with_cut_rows(&placed, stage, num_rows_loaded)
@@ -121,9 +121,9 @@ pub fn classify_expanded_rows(
             RowClass::ExpandedInflowDefinition,
         );
     }
-    for (family, range) in &templates.geometry_per_stage[stage].row_families {
-        for row in range.clone() {
-            place(&mut placed, stage, layout.row(row), RowClass::Base(*family));
+    for (family, range) in templates.geometry_per_stage[stage].row_families() {
+        for row in range {
+            place(&mut placed, stage, layout.row(row), RowClass::Base(family));
         }
     }
     with_cut_rows(&placed, stage, num_rows_loaded)

@@ -198,67 +198,48 @@ impl<'a> TemplateBuildCtx<'a> {
     }
 }
 
-/// Column/row offsets for one stage's in-study anticipated-ring layout
-/// (latch/carry/fish, modular-slot-addressed), carved from
-/// [`StateSpace::commit_out`]/[`StateSpace::commit_in`]. There is no separate
-/// block-layout struct — [`StageLayout::new`] allocates both columns and rows
-/// in one pass.
+/// Position tables and carry-row targets of one stage's in-study anticipated-ring
+/// layout (latch/carry/fish, modular-slot-addressed), carved from
+/// [`StateSpace::commit_out`]/[`StateSpace::commit_in`]; the row ranges are
+/// [`StageGeometry`]'s. There is no separate block-layout struct —
+/// [`StageLayout::new`] allocates both columns and rows in one pass.
 pub(crate) struct AnticipatedLayout {
-    /// The `anticipated_state_out_def` equality row block: one row per plant
-    /// with a genuine, ACTIVE decision this stage
-    /// (`PointResolution::genuine_decisions_at(stage_idx).next()`, AND the
-    /// delivery stage's commissioning window), pinning that decision's ring
-    /// slot (`ring_index(delivery_stage) mod k_max`) to its decision column.
-    /// Immediately after [`Self::fishing_rows`].
-    pub(crate) state_out_def_rows: Range<usize>,
     /// For each plant (local order), this stage's compact row position
     /// within the deposit-row family, or `None` when the plant has no
     /// genuine decision this stage (`PointResolution::genuine_decisions_at`)
     /// or the delivery is commissioning-inactive. Length `n_anticipated`.
     pub(crate) anticipated_decision_row_pos: Vec<Option<usize>>,
-    /// The commitment-MATURITY rows: one per anticipated plant whose
-    /// delivery matures THIS stage (`PointResolution::is_anticipated_at`,
-    /// `false` at a `K = 0` self-delivery). Every such plant gets exactly one
-    /// row here regardless of commissioning activeness — maturity always
-    /// fishes, via [`super::entries::fill_anticipated_fishing_entries`].
-    /// After operational-violation rows.
-    pub(crate) fishing_rows: Range<usize>,
     /// For each anticipated plant (local order), this stage's compact row
     /// position within the maturity-row family, or `None` when no delivery
     /// matures this stage (including a `K = 0` self-delivery, which never
     /// matures through the ring at all). Length `n_anticipated`.
     pub(crate) anticipated_fishing_row_pos: Vec<Option<usize>>,
-    /// The future-window commitment-carry equality rows (same-slot hold,
-    /// `slot^out − slot^in = 0`, routed by
-    /// `fill_anticipated_slot_definition_entries` via
-    /// [`super::delivery_ring::DeliveryRing::emit_carry_rows`]): every
-    /// STRICTLY FUTURE, not-yet-due in-study slot, modular-addressed
-    /// (`ring_index(delivery_target) mod k_max`). The commitment maturing THIS
-    /// stage is never here — it always fishes through the maturity row above;
-    /// carry-to-terminal belongs to the post-study-targeted slot alone, so this
-    /// family and [`Self::fishing_rows`] never double-book the same delivery.
-    /// Immediately after [`Self::state_out_def_rows`].
-    pub(crate) slot_definition_rows: Range<usize>,
     /// For each GLOBAL in-study commitment-hold slot (`(ring_index(m) mod k_max) *
     /// n_anticipated + plant`, modular slot-major/plant-minor —
     /// [`StateSpace::commitment_hold_in_study_offset`]'s own addressing), this
     /// stage's compact row position within the future-window carry-row
     /// family, or `None` when the slot's target is this stage's own latch
-    /// ([`Self::state_out_def_rows`] owns it), matures THIS stage (always
-    /// fished instead, [`Self::fishing_rows`] owns it), is beyond the study
-    /// horizon, or is not yet ready (`PointResolution::is_ready_at`). Length
-    /// `n_anticipated * k_max`.
+    /// ([`StageGeometry::anticipated_state_out_def`] owns it), matures THIS stage
+    /// (always fished instead, [`StageGeometry::anticipated_fishing`] owns it), is
+    /// beyond the study horizon, or is not yet ready
+    /// (`PointResolution::is_ready_at`). Length `n_anticipated * k_max`.
     pub(crate) anticipated_slot_row_pos: Vec<Option<usize>>,
     /// Each carry row's plant and physical delivery target, in row order
-    /// (length [`Self::slot_definition_rows`]'s).
+    /// (length [`StageGeometry::anticipated_slot_definition`]'s).
     pub(crate) slot_row_targets: Vec<(AnticipatedLocal, usize)>,
 }
 
 impl AnticipatedLayout {
     /// Allocate the commitment-maturity rows, then the deposit-row family,
-    /// then the future-window carry rows, in that order: reordering these
-    /// three `row.alloc` calls would shift every family after them.
-    fn new(row: &mut RangeCursor, ctx: &TemplateBuildCtx<'_>, stage_idx: usize) -> Self {
+    /// then the future-window carry rows, in that order, onto `geometry`:
+    /// reordering these three `row.alloc` calls would shift every family after
+    /// them.
+    fn new(
+        row: &mut RangeCursor,
+        geometry: &mut StageGeometry,
+        ctx: &TemplateBuildCtx<'_>,
+        stage_idx: usize,
+    ) -> Self {
         let state = ctx.state;
         // A `K = 0` self-delivery excludes a plant's row this stage, so the
         // maturity-row family is sparse like the deposit-row family below, not
@@ -266,7 +247,7 @@ impl AnticipatedLayout {
         let n_stages = ctx.resolved.bounds.n_stages();
         let (anticipated_fishing_row_pos, n_fishing_rows) =
             build_anticipated_fishing_row_pos(state, n_stages, stage_idx);
-        let fishing_rows = row.alloc(n_fishing_rows);
+        geometry.anticipated_fishing = row.alloc(n_fishing_rows);
 
         let (anticipated_decision_row_pos, n_state_out_def_rows) =
             build_anticipated_decision_row_pos(
@@ -275,18 +256,15 @@ impl AnticipatedLayout {
                 ctx.study_dims.anticipated_plants.windows(),
                 ctx.time_value.delivery_stage_ids(),
             );
-        let state_out_def_rows = row.alloc(n_state_out_def_rows);
+        geometry.anticipated_state_out_def = row.alloc(n_state_out_def_rows);
 
         let (anticipated_slot_row_pos, slot_row_targets) =
             build_anticipated_slot_rows(state, stage_idx);
-        let slot_definition_rows = row.alloc(slot_row_targets.len());
+        geometry.anticipated_slot_definition = row.alloc(slot_row_targets.len());
 
         Self {
-            state_out_def_rows,
             anticipated_decision_row_pos,
-            fishing_rows,
             anticipated_fishing_row_pos,
-            slot_definition_rows,
             anticipated_slot_row_pos,
             slot_row_targets,
         }
@@ -313,21 +291,22 @@ pub(crate) struct EquipmentColumns {
 /// ([`PlantFloor`]). See the min-floor contract. Their paired slack columns
 /// live on [`StageGeometry`]; see [`allocate_oper_violation_slack_columns`]
 /// for why the two halves are allocated separately.
-pub(crate) struct OperViolationRanges {
+#[derive(Debug, Clone, Default)]
+pub struct OperViolationRanges {
     /// Row range for min-outflow constraints (one per hydro per block).
-    pub(crate) min_outflow: Range<usize>,
+    pub min_outflow: Range<usize>,
     /// Row range for max-outflow constraints (one per hydro per block).
-    pub(crate) max_outflow: Range<usize>,
+    pub max_outflow: Range<usize>,
     /// Row range for min-turbine constraints (one per hydro CELL per block).
-    pub(crate) min_turbine: Range<usize>,
+    pub min_turbine: Range<usize>,
     /// Row range for min-generation constraints (one per hydro CELL per block).
-    pub(crate) min_generation: Range<usize>,
+    pub min_generation: Range<usize>,
     /// Row range for plant residual min-turbine constraints (one per
     /// plant-floor hydro per block).
-    pub(crate) plant_min_turbine: Range<usize>,
+    pub plant_min_turbine: Range<usize>,
     /// Row range for plant residual min-generation constraints (one per
     /// plant-floor hydro per block).
-    pub(crate) plant_min_generation: Range<usize>,
+    pub plant_min_generation: Range<usize>,
 }
 
 /// Family lengths shared by [`allocate_oper_violation_slack_columns`] and
@@ -374,57 +353,18 @@ fn allocate_oper_violation_slack_columns(
     geometry.plant_generation_below_slack = col.alloc(sizes.plant_floors);
 }
 
-/// Constraint row ranges shared by every stage's LP that [`StageGeometry`]
-/// does not itself address: travel-time buckets, the generic-constraint
-/// cursor, and the structural row-count scalars.
+/// Row facts [`StageGeometry`] does not address: the transit-bucket position
+/// table and the structural row-count scalar.
 pub(crate) struct ConstraintRows {
-    /// Row range for travel-time bucket definition rows: `b_d^out − b_{d+1}^in
-    /// − deposit_d = 0`, one row per (plant, lag) bucket REACHABLE at this
-    /// stage (`state.transit_bucket_column_order[slot]`'s lag within this stage's
-    /// `per_stage_mask` cap for that plant — see [`Self::transit_bucket_row_pos`]);
-    /// unlike `commit_in`'s active-plant sparseness, a lag beyond the cap gets
-    /// no row at this stage — absent a boundary FCF the cap only shrinks toward
-    /// the horizon end (Terminal credit deferred); with one present the
-    /// terminal cap un-caps instead (Delivery-family right-boundary pricing).
-    /// Placed immediately after the water-balance rows ([`StageGeometry::water_balance`]),
-    /// so the load-balance rows and every row cursor after it shift by this
-    /// stage's reachable count (`<= state.n_buckets`). Empty `start..start`
-    /// when `state.n_buckets == 0` (the B==0 byte-identity anchor: the
-    /// load-balance rows collapse back onto the water-balance end).
-    pub(crate) transit_bucket_definition: Range<usize>,
     /// For each GLOBAL bucket index (`state.transit_bucket_column_order`'s index),
-    /// this stage's compact row position within [`Self::transit_bucket_definition`], or
-    /// `None` when its lag is beyond this stage's reachable cap (no row; the
-    /// matching deposit in [`super::entries`]'s arc-release fill is dropped
-    /// there, not misdirected to another row). Length `state.n_buckets`.
+    /// this stage's compact row position within
+    /// [`StageGeometry::transit_bucket_definition`], or `None` when its lag is
+    /// beyond this stage's reachable cap (no row; the matching deposit in
+    /// [`super::entries`]'s arc-release fill is dropped there, not misdirected
+    /// to another row). Length `state.n_buckets`.
     pub(crate) transit_bucket_row_pos: Vec<Option<usize>>,
-    /// Start of the generic-constraint row family
-    /// ([`StageLayout::generic_constraint_rows`]), after operational-violation rows.
-    pub(crate) row_generic_start: usize,
     /// Total row count.
     pub(crate) num_rows: usize,
-    /// Generic constraint row count.
-    pub(crate) n_generic_rows: usize,
-}
-
-impl ConstraintRows {
-    /// Pure assembly: every row family is already allocated by the caller.
-    /// `generic_rows` is still last in the row chain, so its `.start`/`.len()`
-    /// are `row_generic_start`/`n_generic_rows`.
-    fn new(
-        transit: (Vec<Option<usize>>, Range<usize>),
-        generic_rows: Range<usize>,
-        num_rows: usize,
-    ) -> Self {
-        let (transit_bucket_row_pos, transit_bucket_definition) = transit;
-        Self {
-            transit_bucket_definition,
-            transit_bucket_row_pos,
-            row_generic_start: generic_rows.start,
-            num_rows,
-            n_generic_rows: generic_rows.len(),
-        }
-    }
 }
 
 /// Pre-computed column and row layout offsets for a single stage LP.
@@ -447,15 +387,12 @@ pub(crate) struct StageLayout<'a> {
     /// their entity counts; the runtime and output decoding read this same
     /// type. Construction-only facts that duplicate it are not kept here.
     pub(crate) geometry: StageGeometry,
-    /// In-study anticipated-ring column/row offsets (see [`AnticipatedLayout`]).
+    /// In-study anticipated-ring position tables (see [`AnticipatedLayout`]).
     pub(crate) anticipated: AnticipatedLayout,
     /// Equipment column facts [`StageGeometry`] does not address (see
     /// [`EquipmentColumns`]).
     pub(crate) equipment: EquipmentColumns,
-    /// Operational-violation constraint rows (see [`OperViolationRanges`]).
-    pub(crate) oper_violation: OperViolationRanges,
-    /// Constraint row ranges [`StageGeometry`] does not address (see
-    /// [`ConstraintRows`]).
+    /// Row facts [`StageGeometry`] does not address (see [`ConstraintRows`]).
     pub(crate) rows: ConstraintRows,
     /// Total column count.
     pub(crate) num_cols: usize,
@@ -538,7 +475,7 @@ fn build_transit_bucket_row_pos(
 /// row position within the future-window carry-row family, or `None` when the
 /// slot's physical delivery target `m` is a genuine fresh decision this stage
 /// (`decider[m] == Some(stage_idx)`, the deposit-row family
-/// [`AnticipatedLayout::state_out_def_rows`] owns it instead), beyond the
+/// [`StageGeometry::anticipated_state_out_def`] owns it instead), beyond the
 /// EXTENDED delivery calendar (`m >= state.n_delivery()`),
 /// or not yet ready ([`for_each_live_commitment_slot`]'s own filter,
 /// structural padding). Masking on the study horizon (`m >= n_stages`)
@@ -573,16 +510,6 @@ fn build_anticipated_slot_rows(
         "every carry row must have one Some position in row_pos"
     );
     (row_pos, row_targets)
-}
-
-/// [`build_anticipated_slot_rows`]'s mapping and reachable count.
-#[cfg(test)]
-fn build_anticipated_slot_row_pos(
-    state: &StateSpace,
-    stage_idx: usize,
-) -> (Vec<Option<usize>>, usize) {
-    let (row_pos, row_targets) = build_anticipated_slot_rows(state, stage_idx);
-    (row_pos, row_targets.len())
 }
 
 /// For each plant (local order), this stage's compact row position within
@@ -1207,12 +1134,20 @@ pub(super) enum StageProductionRole {
     Dormant,
 }
 
+struct FphaCellOffsets {
+    local_index: Vec<Option<FphaLocal>>,
+    cell_local_start: Vec<usize>,
+    plane_counts: Vec<usize>,
+    n_cells: usize,
+    total_rows: usize,
+}
+
 fn fpha_cell_offsets(
     ctx: &TemplateBuildCtx<'_>,
     fpha_hydro_indices: &[HydroSys],
     stage_idx: usize,
     n_h: usize,
-) -> (Vec<Option<FphaLocal>>, Vec<usize>, Vec<usize>, usize, usize) {
+) -> FphaCellOffsets {
     let mut fpha_local_index: Vec<Option<FphaLocal>> = vec![None; n_h];
     let mut fpha_plane_counts: Vec<usize> = Vec::with_capacity(fpha_hydro_indices.len());
     let mut fpha_cell_local_start: Vec<usize> = Vec::with_capacity(fpha_hydro_indices.len());
@@ -1237,13 +1172,13 @@ fn fpha_cell_offsets(
         total_fpha_rows += n_cells_h * n_planes;
         fpha_plane_counts.push(n_planes);
     }
-    (
-        fpha_local_index,
-        fpha_cell_local_start,
-        fpha_plane_counts,
-        n_fpha_cells,
-        total_fpha_rows,
-    )
+    FphaCellOffsets {
+        local_index: fpha_local_index,
+        cell_local_start: fpha_cell_local_start,
+        plane_counts: fpha_plane_counts,
+        n_cells: n_fpha_cells,
+        total_rows: total_fpha_rows,
+    }
 }
 
 fn allocate_hydro_columns(
@@ -1319,13 +1254,13 @@ fn allocate_evaporation(
     ctx: &TemplateBuildCtx<'_>,
     stage_id: i32,
     n_evap_slots: usize,
-) -> (Vec<HydroSys>, Vec<EvaporationIndices>) {
+) -> (Vec<HydroSys>, Vec<EvaporationIndices>, Range<usize>) {
     let evap_hydro_indices = identify_evap_hydros(ctx, stage_id);
     let n_evap_hydros = evap_hydro_indices.len();
     let cols = col.alloc(n_evap_hydros * n_evap_slots * EVAP_COLS_PER_HYDRO);
     let rows = row.alloc(n_evap_hydros * n_evap_slots);
     let evap_indices = build_evap_indices(n_evap_hydros, n_evap_slots, cols.start, rows.start);
-    (evap_hydro_indices, evap_indices)
+    (evap_hydro_indices, evap_indices, rows)
 }
 
 /// Read the row and slack-column starts, enumerate the active generic-constraint rows
@@ -1376,8 +1311,11 @@ impl StageGeometry {
             contract_import: 0..0,
             contract_export: 0..0,
             water_balance: BlockRowFamily::one_per_entity(0..0),
+            transit_bucket_definition: 0..0,
             load_balance: BlockRowFamily::one_per_entity(0..0),
             fpha: 0..0,
+            evaporation: 0..0,
+            oper_violation: OperViolationRanges::default(),
             filling_target: 0..0,
             filling_target_col: 0..0,
             filled_min_storage_floor: 0..0,
@@ -1385,6 +1323,10 @@ impl StageGeometry {
             fpha_slack: 0..0,
             plant_max_turbine: 0..0,
             plant_max_generation: 0..0,
+            anticipated_fishing: 0..0,
+            anticipated_state_out_def: 0..0,
+            anticipated_slot_definition: 0..0,
+            generic_constraint: 0..0,
             per_solve_rows: Vec::new(),
             n_blks,
             storage_internal_start: 0,
@@ -1396,7 +1338,6 @@ impl StageGeometry {
             filled_min_storage_floor_hydro_indices: Vec::new(),
             plant_floor_hydro_indices: Vec::new(),
             plant_cap_hydro_indices: Vec::new(),
-            row_families: Vec::new(),
             sparse_row_entities: SparseRowEntities::default(),
         }
     }
@@ -1442,15 +1383,13 @@ impl<'a> StageLayout<'a> {
         let filled_min_storage_floor_hydro_indices =
             identify_filled_min_storage_floor_hydros(ctx, stage.id);
 
-        // `n_fpha_cells` (the running total) sizes the FPHA generation column
-        // family; `total_fpha_rows` sizes its plane rows.
-        let (
-            fpha_local_index,
-            fpha_cell_local_start,
-            fpha_plane_counts,
-            n_fpha_cells,
-            total_fpha_rows,
-        ) = fpha_cell_offsets(ctx, &fpha_hydro_indices, stage_idx, n_h);
+        let FphaCellOffsets {
+            local_index: fpha_local_index,
+            cell_local_start: fpha_cell_local_start,
+            plane_counts: fpha_plane_counts,
+            n_cells: n_fpha_cells,
+            total_rows: total_fpha_rows,
+        } = fpha_cell_offsets(ctx, &fpha_hydro_indices, stage_idx, n_h);
         let n_evap_slots = evaporation_slot_count(stage.block_mode, n_blks);
         let effective_withdrawal_m3s =
             effective_withdrawals(ctx.hydros, ctx.cascade, ctx.positions, stage.id, |h_idx| {
@@ -1513,6 +1452,7 @@ impl<'a> StageLayout<'a> {
         // gated on `boundary_present`.
         let (transit_bucket_row_pos, transit_bucket_definition) =
             allocate_transit_bucket_rows(&mut row, ctx, stage_idx);
+        geometry.transit_bucket_definition = transit_bucket_definition;
         geometry.load_balance = BlockRowFamily::per_block(row.alloc(ctx.buses.len() * n_blks));
 
         // Sized by FPHA CELL, not FPHA plant (`n_fpha_cells` == `fpha_hydro_indices.len()`
@@ -1526,8 +1466,11 @@ impl<'a> StageLayout<'a> {
 
         // One `EVAP_COLS_PER_HYDRO` triple and one row per `(evap hydro, slot)`,
         // strided by `n_evap_slots` (`evaporation_slot_count`).
-        (geometry.evap_hydro_indices, geometry.evap_indices) =
-            allocate_evaporation(&mut col, &mut row, ctx, stage.id, n_evap_slots);
+        (
+            geometry.evap_hydro_indices,
+            geometry.evap_indices,
+            geometry.evaporation,
+        ) = allocate_evaporation(&mut col, &mut row, ctx, stage.id, n_evap_slots);
 
         geometry.withdrawal_slack_neg = col.alloc(n_h);
         geometry.withdrawal_slack_pos = col.alloc(n_h);
@@ -1542,7 +1485,7 @@ impl<'a> StageLayout<'a> {
             plant_floors: geometry.plant_floor_hydro_indices.len() * n_blks,
         };
         allocate_oper_violation_slack_columns(&mut col, &mut geometry, oper_violation_sizes);
-        let oper_violation = OperViolationRanges::new(&mut row, oper_violation_sizes);
+        geometry.oper_violation = OperViolationRanges::new(&mut row, oper_violation_sizes);
         geometry.plant_cap_hydro_indices =
             identify_plant_cap_hydros(ctx, stage.id, stage_idx, n_blks);
         let n_plant_cap_rows = geometry.plant_cap_hydro_indices.len() * n_blks;
@@ -1558,7 +1501,7 @@ impl<'a> StageLayout<'a> {
         geometry.filling_target = row.alloc(filling_target_hydro_indices.len());
         geometry.filled_min_storage_floor = row.alloc(filled_min_storage_floor_hydro_indices.len());
 
-        let anticipated = AnticipatedLayout::new(&mut row, ctx, stage_idx);
+        let anticipated = AnticipatedLayout::new(&mut row, &mut geometry, ctx, stage_idx);
 
         geometry.pumping_flow = col.alloc(ctx.pumping_stations.len() * n_blks);
 
@@ -1570,6 +1513,7 @@ impl<'a> StageLayout<'a> {
 
         let (generic, generic_rows) =
             allocate_generic_constraints(&mut col, &mut row, ctx, stage, stage_idx, n_blks);
+        geometry.generic_constraint = generic_rows;
         geometry.per_solve_rows = generic.per_solve_rows;
 
         // σ_fill, σ^{v-}, then `fpha_slack` close the column chain; `fpha_slack` last
@@ -1585,7 +1529,7 @@ impl<'a> StageLayout<'a> {
         let num_cols = col.pos();
         let num_rows = row.pos();
 
-        Self {
+        let mut layout = Self {
             state: state_layout,
             equipment: EquipmentColumns {
                 max_deficit_segments: ctx.study_dims.max_deficit_segments,
@@ -1593,12 +1537,10 @@ impl<'a> StageLayout<'a> {
             },
             geometry,
             anticipated,
-            oper_violation,
-            rows: ConstraintRows::new(
-                (transit_bucket_row_pos, transit_bucket_definition),
-                generic_rows,
+            rows: ConstraintRows {
+                transit_bucket_row_pos,
                 num_rows,
-            ),
+            },
             num_cols,
             clock,
             fpha_local_index,
@@ -1607,22 +1549,15 @@ impl<'a> StageLayout<'a> {
             effective_withdrawal_m3s,
             deterministic_loads: deterministic_loads(ctx, stage, stage_idx, n_blks),
             generic_constraint_rows: generic.generic_constraint_rows,
-        }
-    }
-
-    /// Resolve a block-major LP row or column address: `start + entity * n_blks + blk`
-    /// (entity is the OUTER stride factor, block the INNER offset). The transposed
-    /// `blk * n_entities + entity` is the wrong-but-compiling alternative — same
-    /// length, but it interleaves columns across entities and silently misbuilds the
-    /// LP. Delegates to [`BlockGrid::flat`](crate::indexer::BlockGrid::flat), the
-    /// single owner of the stride arithmetic.
-    #[inline]
-    pub(crate) fn block_flat(&self, start: usize, entity: usize, blk: BlockIdx) -> usize {
-        self.block_grid().flat(start, entity, blk)
+        };
+        layout.geometry.sparse_row_entities =
+            layout.sparse_row_entities(&ctx.study_dims.anticipated_plants);
+        layout
     }
 
     /// The [`BlockGrid`] address primitive for this stage's LP, carrying this
     /// stage's own `n_blks` and `max_deficit_segments`.
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub(crate) fn block_grid(&self) -> BlockGrid {
@@ -1700,22 +1635,22 @@ impl StageLayout<'_> {
 
     #[inline]
     pub(crate) fn min_outflow_row(&self, h: HydroSys, blk: BlockIdx) -> usize {
-        self.block_flat(self.oper_violation.min_outflow.start, h.get(), blk)
+        self.geometry.min_outflow_row(h, blk)
     }
 
     #[inline]
     pub(crate) fn max_outflow_row(&self, h: HydroSys, blk: BlockIdx) -> usize {
-        self.block_flat(self.oper_violation.max_outflow.start, h.get(), blk)
+        self.geometry.max_outflow_row(h, blk)
     }
 
     #[inline]
     pub(crate) fn min_turbine_row(&self, c: HydroCell, blk: BlockIdx) -> usize {
-        self.block_flat(self.oper_violation.min_turbine.start, c.get(), blk)
+        self.geometry.min_turbine_row(c, blk)
     }
 
     #[inline]
     pub(crate) fn min_generation_row(&self, c: HydroCell, blk: BlockIdx) -> usize {
-        self.block_flat(self.oper_violation.min_generation.start, c.get(), blk)
+        self.geometry.min_generation_row(c, blk)
     }
 
     #[inline]
@@ -1733,11 +1668,10 @@ impl StageLayout<'_> {
         local: PlantFloorLocal,
         blk: BlockIdx,
     ) -> usize {
-        let family = match kind {
-            MinFloor::Turbined => &self.oper_violation.plant_min_turbine,
-            MinFloor::Generation => &self.oper_violation.plant_min_generation,
-        };
-        self.block_flat(family.start, local.get(), blk)
+        match kind {
+            MinFloor::Turbined => self.geometry.plant_min_turbine_row(local, blk),
+            MinFloor::Generation => self.geometry.plant_min_generation_row(local, blk),
+        }
     }
 
     #[inline]
@@ -1763,19 +1697,18 @@ impl StageLayout<'_> {
 
     #[inline]
     pub(super) fn plant_max_row(&self, kind: MaxCap, local: PlantCapLocal, blk: BlockIdx) -> usize {
-        let family = match kind {
-            MaxCap::Turbined => &self.geometry.plant_max_turbine,
-            MaxCap::Generation => &self.geometry.plant_max_generation,
-        };
-        self.block_flat(family.start, local.get(), blk)
+        match kind {
+            MaxCap::Turbined => self.geometry.plant_max_turbine_row(local, blk),
+            MaxCap::Generation => self.geometry.plant_max_generation_row(local, blk),
+        }
     }
 
     /// Anticipated-local `local`'s commitment-maturity row, or `None` when no
     /// delivery matures this stage (including a `K = 0` self-delivery).
     #[inline]
     pub(crate) fn anticipated_fishing_row(&self, local: AnticipatedLocal) -> Option<usize> {
-        position_table_row(
-            self.anticipated.fishing_rows.start,
+        self.geometry.sparse_row(
+            RowFamily::AnticipatedFishing,
             &self.anticipated.anticipated_fishing_row_pos,
             local.get(),
         )
@@ -1785,8 +1718,8 @@ impl StageLayout<'_> {
     /// plant has no genuine, active decision this stage.
     #[inline]
     pub(crate) fn anticipated_state_out_def_row(&self, local: AnticipatedLocal) -> Option<usize> {
-        position_table_row(
-            self.anticipated.state_out_def_rows.start,
+        self.geometry.sparse_row(
+            RowFamily::AnticipatedStateOutDef,
             &self.anticipated.anticipated_decision_row_pos,
             local.get(),
         )
@@ -1801,8 +1734,8 @@ impl StageLayout<'_> {
         plant: &Range<usize>,
         slot: usize,
     ) -> Option<usize> {
-        position_table_row(
-            self.rows.transit_bucket_definition.start,
+        self.geometry.sparse_row(
+            RowFamily::TransitBucketDefinition,
             &self.rows.transit_bucket_row_pos[plant.clone()],
             slot,
         )
@@ -1871,6 +1804,31 @@ pub enum RowFamily {
     GenericConstraint,
 }
 
+impl RowFamily {
+    /// Every family, in the order the builder allocates them.
+    pub const ALL: [RowFamily; 19] = [
+        RowFamily::WaterBalance,
+        RowFamily::TransitBucketDefinition,
+        RowFamily::LoadBalance,
+        RowFamily::Fpha,
+        RowFamily::Evaporation,
+        RowFamily::MinOutflow,
+        RowFamily::MaxOutflow,
+        RowFamily::MinTurbine,
+        RowFamily::MinGeneration,
+        RowFamily::PlantMinTurbine,
+        RowFamily::PlantMinGeneration,
+        RowFamily::PlantMaxTurbine,
+        RowFamily::PlantMaxGeneration,
+        RowFamily::FillingTarget,
+        RowFamily::FilledMinStorageFloor,
+        RowFamily::AnticipatedFishing,
+        RowFamily::AnticipatedStateOutDef,
+        RowFamily::AnticipatedSlotDefinition,
+        RowFamily::GenericConstraint,
+    ];
+}
+
 impl StageLayout<'_> {
     /// Base column of the `(evap hydro local_idx, slot)` triple, slot-major
     /// (`(local_idx * n_evap_slots + slot) * EVAP_COLS_PER_HYDRO`). Single owner of
@@ -1931,28 +1889,19 @@ impl StageLayout<'_> {
 
     // ── Role-(b) accessors (read StageLayout's own fields) ───────────────────────
 
-    /// Start of evaporation constraint rows, one per `(evap hydro, slot)`; see
-    /// [`Self::evap_row`]. The evaporation row block follows the FPHA rows even
-    /// when empty — reads `self.geometry.fpha.end`.
-    #[inline]
-    #[must_use]
-    pub(crate) fn row_evap_start(&self) -> usize {
-        self.geometry.fpha.end
-    }
-
     /// Evaporation-equality row for `(evap hydro local, slot)`, slot-major over
-    /// [`Self::row_evap_start`] — the row-side sibling of [`Self::evap_flow_col`].
+    /// [`StageGeometry::evaporation`] — the row-side sibling of [`Self::evap_flow_col`].
     #[inline]
     #[must_use]
     pub(crate) fn evap_row(&self, local: EvapLocal, slot: BlockIdx) -> usize {
-        self.row_evap_start() + evap_slot_flat(local.get(), slot.get(), self.n_evap_slots)
+        self.geometry.evaporation_row(local, slot)
     }
 
     /// Filling-target-local `local`'s soft `σ_fill` row, over [`StageGeometry::filling_target`].
     #[inline]
     #[must_use]
     pub(crate) fn filling_target_row(&self, local: FillingTargetLocal) -> usize {
-        entity_flat(&self.geometry.filling_target, local.get())
+        self.geometry.filling_target_row(local)
     }
 
     /// Floor-local `local`'s soft `σ^{v-}` operating-floor row, over
@@ -1960,103 +1909,20 @@ impl StageLayout<'_> {
     #[inline]
     #[must_use]
     pub(crate) fn filled_min_storage_floor_row(&self, local: FloorLocal) -> usize {
-        entity_flat(&self.geometry.filled_min_storage_floor, local.get())
+        self.geometry.filled_min_storage_floor_row(local)
     }
 
     /// Generic constraint row `entry_idx`'s row, over
-    /// `row_generic_start..row_generic_start + n_generic_rows`.
+    /// [`StageGeometry::generic_constraint`].
     #[inline]
     #[must_use]
     pub(crate) fn generic_row(&self, entry_idx: usize) -> usize {
-        entity_flat(
-            &(self.rows.row_generic_start..self.rows.row_generic_start + self.rows.n_generic_rows),
-            entry_idx,
-        )
-    }
-
-    /// Every structural row family with its range, in allocation order; empty
-    /// families stay in the list.
-    #[must_use]
-    pub(crate) fn row_families(&self) -> Vec<(RowFamily, Range<usize>)> {
-        let evap_start = self.row_evap_start();
-        let generic_start = self.rows.row_generic_start;
-        vec![
-            (RowFamily::WaterBalance, self.geometry.water_balance.range()),
-            (
-                RowFamily::TransitBucketDefinition,
-                self.rows.transit_bucket_definition.clone(),
-            ),
-            (RowFamily::LoadBalance, self.geometry.load_balance.range()),
-            (RowFamily::Fpha, self.geometry.fpha.clone()),
-            (
-                RowFamily::Evaporation,
-                evap_start..evap_start + self.geometry.evap_indices.len(),
-            ),
-            (
-                RowFamily::MinOutflow,
-                self.oper_violation.min_outflow.clone(),
-            ),
-            (
-                RowFamily::MaxOutflow,
-                self.oper_violation.max_outflow.clone(),
-            ),
-            (
-                RowFamily::MinTurbine,
-                self.oper_violation.min_turbine.clone(),
-            ),
-            (
-                RowFamily::MinGeneration,
-                self.oper_violation.min_generation.clone(),
-            ),
-            (
-                RowFamily::PlantMinTurbine,
-                self.oper_violation.plant_min_turbine.clone(),
-            ),
-            (
-                RowFamily::PlantMinGeneration,
-                self.oper_violation.plant_min_generation.clone(),
-            ),
-            (
-                RowFamily::PlantMaxTurbine,
-                self.geometry.plant_max_turbine.clone(),
-            ),
-            (
-                RowFamily::PlantMaxGeneration,
-                self.geometry.plant_max_generation.clone(),
-            ),
-            (
-                RowFamily::FillingTarget,
-                self.geometry.filling_target.clone(),
-            ),
-            (
-                RowFamily::FilledMinStorageFloor,
-                self.geometry.filled_min_storage_floor.clone(),
-            ),
-            (
-                RowFamily::AnticipatedFishing,
-                self.anticipated.fishing_rows.clone(),
-            ),
-            (
-                RowFamily::AnticipatedStateOutDef,
-                self.anticipated.state_out_def_rows.clone(),
-            ),
-            (
-                RowFamily::AnticipatedSlotDefinition,
-                self.anticipated.slot_definition_rows.clone(),
-            ),
-            (
-                RowFamily::GenericConstraint,
-                generic_start..generic_start + self.rows.n_generic_rows,
-            ),
-        ]
+        self.geometry.generic_constraint_row(entry_idx)
     }
 
     /// The entity of every row of the sparse row families, read from the
     /// position tables that allocated those rows.
-    pub(crate) fn sparse_row_entities(
-        &self,
-        anticipated_plants: &AnticipatedPlants,
-    ) -> SparseRowEntities {
+    fn sparse_row_entities(&self, anticipated_plants: &AnticipatedPlants) -> SparseRowEntities {
         let thermal_of = |plant: usize| anticipated_plants.thermal_of(AnticipatedLocal::new(plant));
         let per_plant = |row_pos: &[Option<usize>]| {
             entities_in_row_order(
@@ -2213,6 +2079,20 @@ pub struct StageGeometry {
     /// chronological stage). Address a row through
     /// [`StageGeometry::water_balance_row`], never `.range()` arithmetic.
     pub water_balance: BlockRowFamily,
+    /// Travel-time bucket definition rows: `b_d^out − b_{d+1}^in − deposit_d = 0`,
+    /// one row per (plant, lag) bucket REACHABLE at this stage
+    /// (`state.transit_bucket_column_order[slot]`'s lag within this stage's
+    /// `per_stage_mask` cap for that plant — see `ConstraintRows::transit_bucket_row_pos`);
+    /// unlike `commit_in`'s active-plant sparseness, a lag beyond the cap gets
+    /// no row at this stage — absent a boundary FCF the cap only shrinks toward
+    /// the horizon end (Terminal credit deferred); with one present the
+    /// terminal cap un-caps instead (Delivery-family right-boundary pricing).
+    /// Placed immediately after the water-balance rows, so the load-balance rows
+    /// and every row cursor after it shift by this stage's reachable count
+    /// (`<= state.n_buckets`). Empty `start..start` when `state.n_buckets == 0`
+    /// (the B==0 byte-identity anchor: the load-balance rows collapse back onto
+    /// the water-balance end).
+    pub transit_bucket_definition: Range<usize>,
     /// Load-balance row family (one row per bus per block; `n_buses · n_blks`),
     /// strided by [`Self::n_blks`]. Address a row through
     /// [`StageGeometry::load_balance_row`].
@@ -2221,6 +2101,12 @@ pub struct StageGeometry {
     /// varies per stage: `for_each_fpha_plane` sums plane counts that differ per
     /// hydro (`fpha_hydro_indices.len() * n_blks` is NOT the row count).
     pub fpha: Range<usize>,
+    /// Evaporation equality rows, one per `(evap hydro, slot)`, immediately
+    /// following [`Self::fpha`] even when empty; this range is the only owner of
+    /// that placement.
+    pub evaporation: Range<usize>,
+    /// Operational-violation constraint rows (see [`OperViolationRanges`]).
+    pub oper_violation: OperViolationRanges,
     /// Per-stage `σ_fill`-target row range (one row per Filling-phase hydro); empty
     /// `start..start` (not `0..0`) at every non-Filling stage.
     pub filling_target: Range<usize>,
@@ -2244,6 +2130,34 @@ pub struct StageGeometry {
     pub plant_max_turbine: Range<usize>,
     /// Hard plant max-generation row range (one row per plant-cap hydro per block).
     pub plant_max_generation: Range<usize>,
+    /// The commitment-MATURITY rows: one per anticipated plant whose
+    /// delivery matures THIS stage (`PointResolution::is_anticipated_at`,
+    /// `false` at a `K = 0` self-delivery). Every such plant gets exactly one
+    /// row here regardless of commissioning activeness — maturity always
+    /// fishes, via [`super::entries::fill_anticipated_fishing_entries`].
+    /// After the filled-minimum-storage-floor rows.
+    pub anticipated_fishing: Range<usize>,
+    /// The `anticipated_state_out_def` equality row block: one row per plant
+    /// with a genuine, ACTIVE decision this stage
+    /// (`PointResolution::genuine_decisions_at(stage_idx).next()`, AND the
+    /// delivery stage's commissioning window), pinning that decision's ring
+    /// slot (`ring_index(delivery_stage) mod k_max`) to its decision column.
+    /// Immediately after [`Self::anticipated_fishing`].
+    pub anticipated_state_out_def: Range<usize>,
+    /// The future-window commitment-carry equality rows (same-slot hold,
+    /// `slot^out − slot^in = 0`, routed by
+    /// `fill_anticipated_slot_definition_entries` via
+    /// [`super::delivery_ring::DeliveryRing::emit_carry_rows`]): every
+    /// STRICTLY FUTURE, not-yet-due in-study slot, modular-addressed
+    /// (`ring_index(delivery_target) mod k_max`). The commitment maturing THIS
+    /// stage is never here — it always fishes through the maturity row above;
+    /// carry-to-terminal belongs to the post-study-targeted slot alone, so this
+    /// family and [`Self::anticipated_fishing`] never double-book the same
+    /// delivery. Immediately after [`Self::anticipated_state_out_def`].
+    pub anticipated_slot_definition: Range<usize>,
+    /// Generic-constraint rows, after every other structural family and before
+    /// the cut rows.
+    pub generic_constraint: Range<usize>,
     /// Generic-constraint rows whose bounds each solve writes, in ascending
     /// `row` order.
     pub per_solve_rows: Vec<PerSolveRow>,
@@ -2285,9 +2199,6 @@ pub struct StageGeometry {
     /// System hydro indices owning a pair of plant cap rows at this stage, in slot
     /// order; SPARSE like `filling_target_hydro_indices`.
     pub plant_cap_hydro_indices: Vec<HydroSys>,
-    /// Every structural row family with its row range, as
-    /// [`StageLayout::row_families`] lists them; the cut rows follow the last.
-    pub row_families: Vec<(RowFamily, Range<usize>)>,
     /// The entity of each row of the sparse row families.
     pub sparse_row_entities: SparseRowEntities,
 }
@@ -2514,13 +2425,51 @@ impl StageGeometry {
     }
 
     pub(crate) fn row_family(&self, family: RowFamily) -> Range<usize> {
-        let rows = self
-            .row_families
-            .iter()
-            .find(|(listed, _)| *listed == family)
-            .map(|(_, rows)| rows.clone());
-        debug_assert!(rows.is_some(), "row family {family:?} is not listed");
-        rows.unwrap_or(0..0)
+        match family {
+            RowFamily::WaterBalance => self.water_balance.range(),
+            RowFamily::TransitBucketDefinition => self.transit_bucket_definition.clone(),
+            RowFamily::LoadBalance => self.load_balance.range(),
+            RowFamily::Fpha => self.fpha.clone(),
+            RowFamily::Evaporation => self.evaporation.clone(),
+            RowFamily::MinOutflow => self.oper_violation.min_outflow.clone(),
+            RowFamily::MaxOutflow => self.oper_violation.max_outflow.clone(),
+            RowFamily::MinTurbine => self.oper_violation.min_turbine.clone(),
+            RowFamily::MinGeneration => self.oper_violation.min_generation.clone(),
+            RowFamily::PlantMinTurbine => self.oper_violation.plant_min_turbine.clone(),
+            RowFamily::PlantMinGeneration => self.oper_violation.plant_min_generation.clone(),
+            RowFamily::PlantMaxTurbine => self.plant_max_turbine.clone(),
+            RowFamily::PlantMaxGeneration => self.plant_max_generation.clone(),
+            RowFamily::FillingTarget => self.filling_target.clone(),
+            RowFamily::FilledMinStorageFloor => self.filled_min_storage_floor.clone(),
+            RowFamily::AnticipatedFishing => self.anticipated_fishing.clone(),
+            RowFamily::AnticipatedStateOutDef => self.anticipated_state_out_def.clone(),
+            RowFamily::AnticipatedSlotDefinition => self.anticipated_slot_definition.clone(),
+            RowFamily::GenericConstraint => self.generic_constraint.clone(),
+        }
+    }
+
+    /// Every structural row family with its row range, in allocation order;
+    /// empty families stay in the list, and the cut rows follow the last.
+    #[must_use]
+    pub fn row_families(&self) -> Vec<(RowFamily, Range<usize>)> {
+        RowFamily::ALL
+            .into_iter()
+            .map(|family| (family, self.row_family(family)))
+            .collect()
+    }
+
+    /// Entity `i`'s row within sparse row family `family`, or `None` when `i`
+    /// is absent or the family masks it out; `row_pos` is the position table
+    /// that allocated the family's rows.
+    #[inline]
+    #[must_use]
+    pub(crate) fn sparse_row(
+        &self,
+        family: RowFamily,
+        row_pos: &[Option<usize>],
+        i: usize,
+    ) -> Option<usize> {
+        position_table_row(self.row_family(family).start, row_pos, i)
     }
 
     #[must_use]
@@ -2900,7 +2849,7 @@ mod per_solve_row_tests {
             (rows[2].bound_lower, rows[2].bound_upper),
             (Some(1.0), Some(2.0))
         );
-        let start = layout.rows.row_generic_start;
+        let start = layout.geometry.generic_constraint.start;
         let listed = |block_idx: usize| PerSolveRow {
             row: start + block_idx,
             entry: block_idx,

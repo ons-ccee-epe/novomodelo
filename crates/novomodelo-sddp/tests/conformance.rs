@@ -27,7 +27,7 @@
 use novomodelo_comm::{CommData, CommError, Communicator, ReduceOp};
 use novomodelo_core::BlockMode;
 use novomodelo_sddp::indexer::{BlockRowFamily, HydroSys};
-use novomodelo_sddp::lp::builder::{SparseRowEntities, StageGeometry};
+use novomodelo_sddp::lp::builder::{OperViolationRanges, SparseRowEntities, StageGeometry};
 use novomodelo_sddp::{FutureCostFunction, SyncResult};
 use novomodelo_solver::{
     Basis, RowBatch, SolverError, SolverInterface, SolverStatistics, StageTemplate,
@@ -950,12 +950,12 @@ mod lb_conformance {
 // ---------------------------------------------------------------------------
 
 /// Mirrors the gated `test_support::geometry` body through the public
-/// [`StageGeometry`](StageGeometry) literal, so this
+/// [`StageGeometry`] literal, so this
 /// external test crate (which does not see the parent crate's `#[cfg(test)]`
 /// surface) resolves byte-identical column ranges on the default feature set. The
-/// operational-violation constraint *row* ranges are NOT reproduced here — they
-/// are owned internally by `StageLayout` and pinned by a crate-internal test;
-/// this helper covers only the column families `StageGeometry` exposes.
+/// operational-violation constraint *row* ranges (`StageGeometry::oper_violation`)
+/// are NOT reproduced here — they are pinned by a crate-internal test; this
+/// helper covers only the column families and the water and load balance rows.
 #[allow(clippy::too_many_arguments)]
 fn build_geometry(
     hydro_count: usize,
@@ -967,7 +967,6 @@ fn build_geometry(
     has_inflow_penalty: bool,
     max_deficit_segments: usize,
     fpha_hydro_indices: Vec<HydroSys>,
-    _fpha_planes: &[usize],
 ) -> StageGeometry {
     // theta = N*(3+L); control region starts at theta + 1 (no anticipated thermals).
     let theta = hydro_count * (3 + max_par_order);
@@ -1018,8 +1017,8 @@ fn build_geometry(
         let gb = tb.end..tb.end + n_op;
         (ob, oa, tb, gb)
     };
-    // Rows: z_inflow → water_balance → load_balance; evap/op-violation rows stay
-    // internal (`StageGeometry` does not expose them).
+    // Rows: z_inflow → water_balance → load_balance; the evaporation,
+    // operational-violation, anticipated, transit and generic row families are empty.
     let water_balance_start = hydro_count;
     let load_balance_start = water_balance_start + hydro_count;
     let load_balance_end = load_balance_start + n_buses * n_blks;
@@ -1081,7 +1080,13 @@ fn build_geometry(
         filled_min_storage_floor_hydro_indices: Vec::new(),
         plant_floor_hydro_indices: Vec::new(),
         plant_cap_hydro_indices: Vec::new(),
-        row_families: Vec::new(),
+        transit_bucket_definition: 0..0,
+        evaporation: load_balance_end..load_balance_end,
+        oper_violation: OperViolationRanges::default(),
+        anticipated_fishing: 0..0,
+        anticipated_state_out_def: 0..0,
+        anticipated_slot_definition: 0..0,
+        generic_constraint: 0..0,
         sparse_row_entities: SparseRowEntities::default(),
     }
 }
@@ -1091,14 +1096,13 @@ fn build_geometry(
 ///
 /// This catches bugs where the layout arithmetic silently produces empty (0..0)
 /// ranges for a column family that should be present. The operational-violation
-/// constraint *row* ranges (`min_outflow_rows` etc.) are owned internally by
-/// `StageLayout` and are pinned by the crate-internal
-/// `stage_layout_operational_violation_rows_are_contiguous_blocks` test; this
-/// public-API test covers the column families `StageGeometry` exposes.
+/// constraint *row* ranges (`StageGeometry::oper_violation`) are pinned by the
+/// crate-internal `stage_layout_operational_violation_rows_are_contiguous_blocks`
+/// test; this public-API test covers the column families `StageGeometry` exposes.
 #[test]
 fn indexer_constraint_inventory() {
-    // N=3, L=1, T=2, Ln=1, B=2, K=2, penalty on, S=2; FPHA hydro 0 with 3 planes.
-    let geometry = build_geometry(3, 1, 2, 1, 2, 2, true, 2, vec![HydroSys::new(0)], &[3]);
+    // N=3, L=1, T=2, Ln=1, B=2, K=2, penalty on, S=2; FPHA hydro 0.
+    let geometry = build_geometry(3, 1, 2, 1, 2, 2, true, 2, vec![HydroSys::new(0)]);
 
     assert!(
         !geometry.outflow_below_slack.is_empty(),
@@ -1168,8 +1172,8 @@ fn indexer_constraint_inventory() {
 fn constraint_extraction_regression_guard() {
     use std::ops::Range;
 
-    // N=2, L=1, T=1, Ln=1, B=1, K=1, penalty on, S=1; FPHA hydro 0 with 2 planes.
-    let geometry = build_geometry(2, 1, 1, 1, 1, 1, true, 1, vec![HydroSys::new(0)], &[2]);
+    // N=2, L=1, T=1, Ln=1, B=1, K=1, penalty on, S=1; FPHA hydro 0.
+    let geometry = build_geometry(2, 1, 1, 1, 1, 1, true, 1, vec![HydroSys::new(0)]);
 
     // The families that feed the hydro violation cost decomposition in
     // compute_hydro_violation_costs().

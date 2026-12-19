@@ -17,7 +17,6 @@ use crate::{
     indexer::{ChainRuleSlots, CutStateProjection},
     setup::node_graph::{NodePos, StageIdx},
     simulation::{
-        cut_duals::cut_duals,
         extraction::{SimLookups, SimStageIds, StudyExtractionInputs, extract_sim_stage_result},
         types::SimulationStageResult,
     },
@@ -336,11 +335,13 @@ fn record_stage<S: SolverInterface>(
     } = recording;
     // Read before the extraction borrows the scratch: the cut rows' duals sit past
     // the structural rows the extraction reads.
-    let mut cut_rows = Vec::new();
+    let mut cut_row_duals = std::mem::take(&mut ws.scratch.cut_row_duals);
+    cut_row_duals.clear();
     if extraction.duals_export.exports(DualFamily::Cuts) {
-        opening_solver.fill_cut_row_duals(ws, ctx.template(t).num_rows, &mut cut_rows);
+        opening_solver.fill_cut_row_duals(ws, ctx.template(t).num_rows, &mut cut_row_duals);
     }
-    let (extraction_cost, mut result) = extract_sim_stage_result(
+    ws.scratch.cut_row_duals = cut_row_duals;
+    let (extraction_cost, result) = extract_sim_stage_result(
         &mut ws.scratch,
         view_objective,
         include_terminal_theta,
@@ -358,7 +359,6 @@ fn record_stage<S: SolverInterface>(
         "the kernel and the extraction price the stage differently: the template's theta \
          objective must equal the stage's discount factor"
     );
-    result.duals.extend(cut_duals(ids.stage_id_u32, &cut_rows));
     *out = Some(result);
 }
 

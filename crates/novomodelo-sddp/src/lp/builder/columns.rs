@@ -1,5 +1,5 @@
 use novomodelo_core::commissioning::{Phase, commissioning_active, hard_storage_floor};
-use novomodelo_core::{BlockMode, ContractType, Stage};
+use novomodelo_core::{BlockMode, ContractType, Line, LineBlockBounds, ResolvedBounds, Stage};
 
 use crate::hydro_models::{EvaporationCoefficientSign, EvaporationModel};
 use crate::indexer::{
@@ -482,16 +482,30 @@ pub(super) fn fill_anticipated_columns(
     });
     debug_assert_eq!(
         active_count,
-        layout.anticipated.state_out_def_rows.len(),
+        layout.geometry.anticipated_state_out_def.len(),
         "active state_out column count must match def-row count at stage {stage_idx}"
     );
 }
 
+/// The flow caps of line `line_idx` at block `blk` of study stage `stage_idx`, or `None`
+/// outside its commissioning window (`commissioning_active == false`, keyed on `stage_id`).
+pub(crate) fn line_capacity(
+    bounds: &ResolvedBounds,
+    line: &Line,
+    line_idx: usize,
+    stage_idx: usize,
+    stage_id: i32,
+    blk: usize,
+) -> Option<LineBlockBounds> {
+    commissioning_active(line.entry_stage_id, line.exit_stage_id, stage_id)
+        .then(|| bounds.line_bounds_at_block(line_idx, stage_idx, blk))
+}
+
 /// Line columns per line per block (forward and reverse).
 ///
-/// A commissioning-dormant line (`commissioning_active == false`, keyed on `stage.id`)
-/// forces `col_upper` to `0` both directions; `col_lower` is already `0` (no
-/// transmission floor), so only the cap drops.
+/// A line outside its commissioning window has no [`line_capacity`], which forces
+/// `col_upper` to `0` both directions; `col_lower` is already `0` (no transmission
+/// floor), so only the cap drops.
 fn fill_line_columns(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,
@@ -500,26 +514,17 @@ fn fill_line_columns(
     bufs: &mut ColumnBufs<'_>,
 ) {
     for (l_idx, line) in ctx.lines.iter().enumerate() {
-        let active = commissioning_active(line.entry_stage_id, line.exit_stage_id, stage.id);
         let lp = ctx.resolved.penalties.line_penalties(l_idx, stage_idx);
         for blk in 0..layout.clock.n_blks() {
-            let lb = ctx
-                .resolved
-                .bounds
-                .line_bounds_at_block(l_idx, stage_idx, blk);
+            let cap = line_capacity(ctx.resolved.bounds, line, l_idx, stage_idx, stage.id, blk);
             let col_fwd = layout
                 .geometry
                 .line_fwd_col(LineSys::new(l_idx), BlockIdx::new(blk));
             let col_rev = layout
                 .geometry
                 .line_rev_col(LineSys::new(l_idx), BlockIdx::new(blk));
-            if active {
-                bufs.col_upper[col_fwd] = lb.direct_mw;
-                bufs.col_upper[col_rev] = lb.reverse_mw;
-            } else {
-                bufs.col_upper[col_fwd] = 0.0;
-                bufs.col_upper[col_rev] = 0.0;
-            }
+            bufs.col_upper[col_fwd] = cap.map_or(0.0, |c| c.direct_mw);
+            bufs.col_upper[col_rev] = cap.map_or(0.0, |c| c.reverse_mw);
             let block_hours = stage.blocks[blk].duration_hours;
             bufs.objective[col_fwd] = lp.exchange_cost * block_hours;
             bufs.objective[col_rev] = lp.exchange_cost * block_hours;
@@ -4985,7 +4990,7 @@ mod line_contract_pumping_block_bound_tests {
     use super::super::test_support::{BLOCK_HOURS, N_BLKS, three_block_stage};
     use super::{
         ColumnBufs, StageLayout, TemplateBuildCtx, fill_contract_columns, fill_line_columns,
-        fill_pumping_columns,
+        fill_pumping_columns, line_capacity,
     };
 
     const N_STAGES: usize = 1;
@@ -5579,6 +5584,58 @@ mod line_contract_pumping_block_bound_tests {
             );
         }
     }
+
+    /// Every line column's upper bound is the capacity the shared function returns, read as 0
+    /// outside the commissioning window; a declared-zero line and a per-block override included.
+    #[test]
+    fn line_capacity_equals_the_unscaled_column_upper_bound() {
+        let lines = vec![line(1, None), line(2, Some(5)), line(3, None)];
+        let mut fixtures = LcpFixtures::new(lines, vec![], vec![]);
+        fixtures.set_line_bounds(0, 100.0, 80.0);
+        fixtures.set_line_bounds(1, 50.0, 40.0);
+        fixtures.set_line_bounds(2, 0.0, 0.0);
+        fixtures.install_block_overlay();
+        fixtures.set_line_block_override(
+            0,
+            1,
+            LineBlockOverride {
+                direct_mw: Some(60.0),
+                ..Default::default()
+            },
+        );
+
+        let result = run_fill(&mut fixtures, STAGE_IDX);
+        let off = &result.offsets;
+        let ctx = fixtures.make_ctx();
+        let expected = [
+            [(100.0, 80.0), (60.0, 80.0), (100.0, 80.0)],
+            [(0.0, 0.0); 3],
+            [(0.0, 0.0); 3],
+        ];
+        for (l, line) in ctx.lines.iter().enumerate() {
+            for (blk, &want) in expected[l].iter().enumerate() {
+                let cap = line_capacity(
+                    ctx.resolved.bounds,
+                    line,
+                    l,
+                    STAGE_IDX,
+                    STAGE_IDX as i32,
+                    blk,
+                );
+                let (direct, reverse) = cap.map_or((0.0, 0.0), |c| (c.direct_mw, c.reverse_mw));
+                assert_eq!(cap.is_none(), l == 1, "line {l} blk {blk}: window");
+                assert_eq!((direct, reverse), want, "line {l} blk {blk}");
+                assert_eq!(
+                    result.col_upper[off.at(off.line_fwd_start, l, blk)].to_bits(),
+                    direct.to_bits()
+                );
+                assert_eq!(
+                    result.col_upper[off.at(off.line_rev_start, l, blk)].to_bits(),
+                    reverse.to_bits()
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5951,10 +6008,10 @@ mod hydro_block_bound_tests {
             outflow_above: layout.geometry.outflow_above_slack.start,
             turbine_below: layout.geometry.turbine_below_slack.start,
             generation_below: layout.geometry.generation_below_slack.start,
-            min_outflow_row: layout.oper_violation.min_outflow.start,
-            max_outflow_row: layout.oper_violation.max_outflow.start,
-            min_turbine_row: layout.oper_violation.min_turbine.start,
-            min_generation_row: layout.oper_violation.min_generation.start,
+            min_outflow_row: layout.geometry.oper_violation.min_outflow.start,
+            max_outflow_row: layout.geometry.oper_violation.max_outflow.start,
+            min_turbine_row: layout.geometry.oper_violation.min_turbine.start,
+            min_generation_row: layout.geometry.oper_violation.min_generation.start,
             n_blks: layout.clock.n_blks(),
         };
 
@@ -8003,20 +8060,26 @@ mod cell_column_bound_tests {
         fill_fpha_slack_columns(&ctx, &stage, STAGE_IDX, &layout, &mut bufs);
 
         let mut cells = BTreeMap::new();
-        for_each_fpha_plane(&ctx, STAGE_IDX, &layout, |visit, _plane| {
-            let col = layout.geometry.fpha_slack_col(visit.cell_local, visit.blk);
-            let plane_cell = PlaneCell {
-                row: (row_lower[visit.row], row_upper[visit.row]),
-                slack: (col_lower[col], col_upper[col]),
-                slack_cost: objective[col],
-            };
-            assert!(
-                cells
-                    .insert((visit.cell.get(), visit.blk.get()), plane_cell)
-                    .is_none(),
-                "one plane per (cell, block)"
-            );
-        });
+        for_each_fpha_plane(
+            &layout.geometry,
+            ctx.hydro_cell_index,
+            ctx.production_models,
+            STAGE_IDX,
+            |visit, _plane| {
+                let col = layout.geometry.fpha_slack_col(visit.cell_local, visit.blk);
+                let plane_cell = PlaneCell {
+                    row: (row_lower[visit.row], row_upper[visit.row]),
+                    slack: (col_lower[col], col_upper[col]),
+                    slack_cost: objective[col],
+                };
+                assert!(
+                    cells
+                        .insert((visit.cell.get(), visit.blk.get()), plane_cell)
+                        .is_none(),
+                    "one plane per (cell, block)"
+                );
+            },
+        );
         cells
     }
 

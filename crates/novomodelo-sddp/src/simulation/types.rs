@@ -21,6 +21,7 @@
 //! complete list.
 
 use chrono::NaiveDate;
+use novomodelo_core::LineBlockBounds;
 
 use novomodelo_io::output::simulation_writer::{
     DualRowFamily, DualUnit, HydroCellDuals, HydroRowDuals,
@@ -293,6 +294,8 @@ pub struct SimulationExchangeResult {
     pub exchange_cost: f64,
     /// Operative state code for this line at this block.
     pub operative_state_code: i8,
+    /// Flow caps of the line at this block; `None` outside its commissioning window.
+    pub capacity: Option<LineBlockBounds>,
     /// Reduced cost of the direct-flow column, per `MWh`; `None` when the
     /// `exchange_benefit` family is not exported.
     pub direct_flow_bounds_dual: Option<f64>,
@@ -990,6 +993,7 @@ mod tests {
             reverse_flow_mw: 0.0,
             exchange_cost: 10.0,
             operative_state_code: 1,
+            capacity: None,
             direct_flow_bounds_dual: None,
             reverse_flow_bounds_dual: None,
         };

@@ -5,6 +5,7 @@ use novomodelo_io::config::{DualFamily, DualsExportConfig};
 
 use crate::lp::indexer::{BlockIdx, ThermalSys};
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
+use crate::simulation::prices::conversion::per_hour;
 use crate::simulation::types::SimulationThermalResult;
 
 /// Write the reduced cost of each generation column into `thermals`, laid out as
@@ -18,10 +19,7 @@ pub(crate) fn fill_thermal_generation_bounds_duals(
     duals: &DualsExportConfig,
 ) {
     let n_blks = spec.geometry.n_blks;
-    if !duals.exports(DualFamily::ThermalGenerationBounds)
-        || n_blks == 0
-        || view.reduced_costs.is_empty()
-    {
+    if !duals.exports(DualFamily::ThermalGenerationBounds) || n_blks == 0 {
         return;
     }
     debug_assert_eq!(
@@ -39,29 +37,5 @@ pub(crate) fn fill_thermal_generation_bounds_duals(
                 spec.block_hours[b],
             ));
         }
-    }
-}
-
-/// A rate column's reduced cost in currency per unit-hour, the `spot_price` rule.
-pub(crate) fn per_hour(reduced_cost: f64, cost_scale_factor: f64, hours: f64) -> f64 {
-    if hours > 0.0 {
-        reduced_cost * cost_scale_factor / hours
-    } else {
-        0.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::per_hour;
-
-    #[test]
-    fn a_generation_reduced_cost_is_rescaled_by_the_cost_scale_and_divided_by_the_block_hours() {
-        assert_eq!(per_hour(-6.0, 10.0, 3.0), -20.0);
-    }
-
-    #[test]
-    fn a_block_without_hours_reads_zero() {
-        assert_eq!(per_hour(6.0, 10.0, 0.0), 0.0);
     }
 }

@@ -30,13 +30,13 @@
 #![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
 
 use chrono::NaiveDate;
-use novomodelo_core::ContractType;
 use novomodelo_core::commissioning::hard_storage_floor;
 use novomodelo_core::temporal::NoiseMethod;
 use novomodelo_core::temporal::SeasonCycleType::Monthly;
 use novomodelo_core::temporal::SeasonMap;
 use novomodelo_core::temporal::StageLagTransition;
 use novomodelo_core::temporal::StageStateConfig;
+use novomodelo_core::{ContractType, LineBlockBounds};
 use novomodelo_io::Config;
 use novomodelo_io::config::{
     BackwardScheduler, DualsExportConfig, FirstIterationTrialStorage, InflowResidualDistribution,
@@ -133,7 +133,7 @@ use crate::{
     lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime, PointResolution},
     lp::builder::{
         LpBuildInputs, StageGeometry, StateBox, build_stage_templates, contract_family_slot,
-        warn_on_inert_plant_floor_overrides,
+        line_capacity, warn_on_inert_plant_floor_overrides,
     },
     lp::indexer::{
         AnticipatedLocal, AnticipatedPlants, CutStateProjection, HydroCellIndex, HydroSys,
@@ -2218,6 +2218,10 @@ fn resolve_stage_data(
             system,
             &stage_templates.geometry_per_stage,
         ),
+        line_capacities_per_stage: build_line_capacities_per_stage(
+            system,
+            &stage_templates.geometry_per_stage,
+        ),
         contract_slots: build_contract_slots(system),
         stage_templates,
         time_value,
@@ -3091,6 +3095,35 @@ fn build_contract_prices_per_stage(
                 .flat_map(|c| {
                     (0..n_blks)
                         .map(move |blk| bounds.contract_bounds_at_block(c, t, blk).price_per_mwh)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Build the per-stage line capacities from [`line_capacity`].
+///
+/// Outer index is the study-stage index `t`; each inner slice is flat with the per-stage
+/// stride `geometry_per_stage[t].n_blks` — index `l * n_blks + blk`, `l` in
+/// `system.lines()` order (the order `EntityCounts::line_ids` is built in). A line outside
+/// its commissioning window is `None`.
+fn build_line_capacities_per_stage(
+    system: &System,
+    geometry_per_stage: &[StageGeometry],
+) -> Vec<Vec<Option<LineBlockBounds>>> {
+    let bounds = system.bounds();
+    study_stages_slice(system)
+        .iter()
+        .zip(geometry_per_stage)
+        .enumerate()
+        .map(|(t, (stage, geometry))| {
+            system
+                .lines()
+                .iter()
+                .enumerate()
+                .flat_map(|(l, line)| {
+                    (0..geometry.n_blks)
+                        .map(move |blk| line_capacity(bounds, line, l, t, stage.id, blk))
                 })
                 .collect()
         })

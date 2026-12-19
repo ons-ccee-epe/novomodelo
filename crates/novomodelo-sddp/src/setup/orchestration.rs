@@ -16,6 +16,7 @@ use crate::{
     EnergyConversionSet,
     config::{CutManagementConfig, EventConfig, LoopConfig, TrainingConfig},
     error::SddpError,
+    hydro_models::ProductionModelSet,
     simulation::{
         SimulationOutputSpec, SimulationTailrace, StudyExtractionInputs, TransitSeedInputs,
         error::SimulationError, extraction::TransitSeedArc, pipeline::SimulationRunResult,
@@ -184,6 +185,7 @@ impl StudySetup {
                 &self.hydro_min_storage_hm3,
                 &self.extended_stage_dates,
                 &self.duals_export,
+                &self.hydro_models.production,
             );
             let transit_seed = transit_seed_inputs_of(
                 &self.study_stage_dates,
@@ -288,6 +290,7 @@ impl StudySetup {
             &self.hydro_min_storage_hm3,
             &self.extended_stage_dates,
             &self.duals_export,
+            &self.hydro_models.production,
         )
     }
 
@@ -379,6 +382,7 @@ fn stage_extraction_of<'a>(
     hydro_min_storage_hm3: &'a [f64],
     extended_stage_dates: &'a ExtendedStageDates,
     duals_export: &'a DualsExportConfig,
+    production_models: &'a ProductionModelSet,
 ) -> StudyExtractionInputs<'a> {
     StudyExtractionInputs {
         block_hours_per_stage: &inputs.stage_data.stage_templates.block_hours_per_stage,
@@ -390,6 +394,7 @@ fn stage_extraction_of<'a>(
         hydro_cell_index: &inputs.stage_data.hydro_cell_index,
         pumping_consumption_mw_per_m3s: &inputs.stage_data.pumping_consumption_mw_per_m3s,
         contract_prices_per_stage: &inputs.stage_data.contract_prices_per_stage,
+        line_capacities_per_stage: &inputs.stage_data.line_capacities_per_stage,
         contract_slots: &inputs.stage_data.contract_slots,
         diversion_upstream: &inputs.stage_data.stage_templates.diversion_upstream,
         tailrace,
@@ -401,6 +406,7 @@ fn stage_extraction_of<'a>(
         hydro_min_storage_hm3,
         extended_stage_dates,
         duals_export,
+        production_models,
     }
 }
 

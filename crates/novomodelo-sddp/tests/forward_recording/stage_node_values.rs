@@ -161,7 +161,7 @@ fn forward_and_simulation_values_agree_on_costs() {
     }
 }
 
-/// Every number at a dual of `stage`: the `other_duals` rows and the `*_dual` columns of
+/// Every number at a dual of `stage`: the `duals` rows and the `*_dual` columns of
 /// the entity tables, keyed by where it sits.
 fn dual_values(stage: &Value) -> Vec<(String, Option<f64>)> {
     let mut out = Vec::new();
@@ -183,9 +183,9 @@ fn dual_values(stage: &Value) -> Vec<(String, Option<f64>)> {
     out
 }
 
-/// R7: on the same trajectory, the forward pass and the simulation write the
-/// same duals: the same `duals` rows and dual columns, null where the other is
-/// null, and values equal within the tolerance the stage costs agree to.
+/// On the same trajectory, the forward pass and the simulation write the same
+/// duals: the same `duals` rows and dual columns, null where the other is null,
+/// and values equal within `DUAL_RELATIVE_TOLERANCE`.
 #[test]
 fn forward_and_simulation_write_the_same_duals() {
     let forward = walk_exporting(

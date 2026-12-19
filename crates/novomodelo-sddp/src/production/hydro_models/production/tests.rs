@@ -2814,6 +2814,22 @@ fn resolve_single_precomputed_hydro(
 }
 
 #[test]
+fn precomputed_planes_keep_their_declared_ids() {
+    let rows = [10, 20, 40]
+        .map(|plane_id| valid_row(0, None, plane_id))
+        .to_vec();
+
+    let (set, ..) =
+        resolve_single_precomputed_hydro(make_hydro(0, HydroGenerationModel::Fpha), rows)
+            .expect("a precomputed plant resolves");
+
+    let ids: Vec<i32> = (0..3)
+        .map(|position| set.plane_id(0, 0, position))
+        .collect();
+    assert_eq!(ids, [10, 20, 40]);
+}
+
+#[test]
 fn precomputed_fpha_without_planes_is_exempt_only_for_zero_capacity() {
     let with_capacity = make_hydro(0, HydroGenerationModel::Fpha);
     assert!(with_capacity.has_turbine_capacity());

@@ -6,6 +6,7 @@ use novomodelo_io::config::{DualFamily, DualsExportConfig};
 use crate::lp::builder::{evaporation_slot, evaporation_slot_count};
 use crate::lp::indexer::{BlockIdx, Boundary, HydroSys};
 use crate::simulation::extraction::{HydroReverseLookup, SolutionView, StageExtractionSpec};
+use crate::simulation::prices::conversion::per_hour;
 use crate::simulation::types::SimulationHydroResult;
 
 /// The hydro row families `exports.duals` turns on.
@@ -39,19 +40,6 @@ impl HydroDualFamilies {
             storage_bounds: duals.exports(DualFamily::StorageBounds),
         }
     }
-
-    fn any(self) -> bool {
-        self.evaporation
-            || self.min_outflow
-            || self.max_outflow
-            || self.plant_min_turbine
-            || self.plant_min_generation
-            || self.plant_max_turbine
-            || self.plant_max_generation
-            || self.filling_target
-            || self.filled_min_storage_floor
-            || self.storage_bounds
-    }
 }
 
 /// A row dual in currency per unit of the row: `dual · cost_scale_factor`,
@@ -68,11 +56,7 @@ impl RowDualReader<'_> {
     }
 
     fn rate(&self, row: usize, hours: f64) -> f64 {
-        if hours > 0.0 {
-            self.dual[row] * self.cost_scale_factor / hours
-        } else {
-            0.0
-        }
+        per_hour(self.dual[row], self.cost_scale_factor, hours)
     }
 }
 
@@ -90,7 +74,7 @@ pub(crate) fn fill_hydro_row_duals(
     let families = HydroDualFamilies::new(duals);
     let geometry = spec.geometry;
     let n_blks = geometry.n_blks;
-    if !families.any() || n_blks == 0 {
+    if n_blks == 0 {
         return;
     }
     debug_assert_eq!(hydros.len(), lookup.evap.len() * n_blks);
@@ -154,7 +138,7 @@ pub(crate) fn fill_hydro_row_duals(
                 d.filled_min_storage_floor = lookup.filled_min_storage_floor[h]
                     .map(|local| reader.volume(geometry.filled_min_storage_floor_row(local)));
             }
-            if families.storage_bounds && !view.reduced_costs.is_empty() {
+            if families.storage_bounds {
                 let end = match geometry.block_mode {
                     BlockMode::Chronological => Boundary::from_index(b + 1, n_blks),
                     BlockMode::Parallel => Boundary::Outgoing,
@@ -178,14 +162,5 @@ mod tests {
         };
         assert_eq!(reader.rate(0, 3.0), 20.0);
         assert_eq!(reader.volume(1), -40.0);
-    }
-
-    #[test]
-    fn a_rate_row_without_hours_reads_zero() {
-        let reader = RowDualReader {
-            dual: &[6.0],
-            cost_scale_factor: 10.0,
-        };
-        assert_eq!(reader.rate(0, 0.0), 0.0);
     }
 }

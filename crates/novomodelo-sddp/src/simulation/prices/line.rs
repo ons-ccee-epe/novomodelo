@@ -4,7 +4,7 @@ use novomodelo_io::config::{DualFamily, DualsExportConfig};
 
 use crate::lp::indexer::{BlockIdx, LineSys};
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
-use crate::simulation::thermal_duals::per_hour;
+use crate::simulation::prices::conversion::per_hour;
 use crate::simulation::types::SimulationExchangeResult;
 
 /// Write the reduced costs of each line's direct- and reverse-flow columns into
@@ -18,7 +18,7 @@ pub(crate) fn fill_exchange_benefit_duals(
     duals: &DualsExportConfig,
 ) {
     let n_blks = spec.geometry.n_blks;
-    if !duals.exports(DualFamily::ExchangeBenefit) || n_blks == 0 || view.reduced_costs.is_empty() {
+    if !duals.exports(DualFamily::ExchangeBenefit) || n_blks == 0 {
         return;
     }
     debug_assert_eq!(exchanges.len(), spec.entity_counts.line_ids.len() * n_blks);

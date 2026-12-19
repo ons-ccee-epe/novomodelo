@@ -16,6 +16,7 @@ use novomodelo_core::BlockMode;
 use novomodelo_core::ContractType;
 use novomodelo_core::EntityId;
 use novomodelo_core::HydroPastDefluence;
+use novomodelo_core::LineBlockBounds;
 use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_io::config::DualsExportConfig;
 use novomodelo_io::output::simulation_writer::{HydroCellDuals, HydroRowDuals};
@@ -23,6 +24,7 @@ use novomodelo_io::output::simulation_writer::{HydroCellDuals, HydroRowDuals};
 use crate::context::{StageContext, TrainingContext};
 use crate::energy_conversion::{ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S, EnergyConversionSet};
 use crate::horizon_mode::HorizonMode;
+use crate::hydro_models::ProductionModelSet;
 use crate::lp::builder::{
     GenericConstraintRowEntry, PerSolveRow, StageGeometry, evaporation_slot, evaporation_slot_count,
 };
@@ -34,15 +36,9 @@ use crate::lp::indexer::{
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::setup::{ExtendedStageDates, NodeGraph, NodeId, NodePos, StageIdx, StageInterval};
-use crate::simulation::anticipated_duals::anticipated_dispatch_duals;
-use crate::simulation::cell_duals::fill_hydro_cell_duals;
-use crate::simulation::fpha_duals::fpha_plane_duals;
-use crate::simulation::generic_duals::generic_constraint_duals;
-use crate::simulation::hydro_duals::fill_hydro_row_duals;
-use crate::simulation::line_duals::fill_exchange_benefit_duals;
+use crate::simulation::prices::conversion::per_hour;
+use crate::simulation::prices::fill_stage_prices;
 use crate::simulation::tailrace::{SimulationTailrace, fill_tailrace_quantities};
-use crate::simulation::thermal_duals::fill_thermal_generation_bounds_duals;
-use crate::simulation::travel_time_duals::travel_time_duals;
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationAnticipatedLaneResult, SimulationBusResult,
     SimulationContractResult, SimulationCostResult, SimulationExchangeResult,
@@ -702,6 +698,10 @@ pub struct StageExtractionSpec<'a> {
     /// must equal `entity_counts.contract_ids.len() * n_blks` (debug-asserted by the
     /// contract extractor).
     pub contract_prices: &'a [f64],
+
+    /// Line capacities of the stage, flat `l * n_blks + blk`; `None` outside the line's window.
+    pub line_capacities: &'a [Option<LineBlockBounds>],
+
     /// Per-contract `(ContractType, per-family slot)`, ID-sorted parallel to
     /// `entity_counts.contract_ids`, from [`contract_family_slot`](crate::lp::builder::contract_family_slot).
     pub contract_slots: &'a [(ContractType, usize)],
@@ -1230,6 +1230,7 @@ fn extract_exchanges(
                         + rev * view.objective_coeffs[rev_col] / spec.col_scale_factor(rev_col))
                         * spec.cost_scale_factor,
                     operative_state_code: 2,
+                    capacity: spec.line_capacities[l * n_blks + b],
                     direct_flow_bounds_dual: None,
                     reverse_flow_bounds_dual: None,
                 }
@@ -1268,11 +1269,7 @@ fn extract_buses(
                     load_mw: view.row_lower[load_row],
                     deficit_mw,
                     excess_mw: view.primal[excess_col],
-                    spot_price: if hrs > 0.0 {
-                        raw_dual * spec.cost_scale_factor / hrs
-                    } else {
-                        0.0
-                    },
+                    spot_price: per_hour(raw_dual, spec.cost_scale_factor, hrs),
                 }
             })
         },
@@ -1644,10 +1641,7 @@ fn row_slack(
     let row_hours = if entry.is_stage_level {
         spec.block_hours.iter().sum()
     } else {
-        spec.block_hours
-            .get(entry.block_idx)
-            .copied()
-            .unwrap_or(0.0)
+        spec.block_hours[entry.block_idx]
     };
     let unit_cost = slack.unit_cost(row_hours);
     if let Some(minus_col) = entry.slack_minus_col {
@@ -2047,6 +2041,11 @@ pub struct StudyExtractionInputs<'a> {
     /// — never the `col_scale`-scaled LP objective.
     pub contract_prices_per_stage: &'a [Vec<f64>],
 
+    /// Per-stage line capacities: one inner slice per study stage, flat with the per-stage
+    /// stride `n_blks` — index `l * n_blks + blk`, `l` parallel to `entity_counts.line_ids`.
+    /// `None` outside the line's commissioning window.
+    pub line_capacities_per_stage: &'a [Vec<Option<LineBlockBounds>>],
+
     /// Per-contract `(ContractType, per-family slot)`, ID-sorted parallel to
     /// `entity_counts.contract_ids`. Stage-invariant.
     pub contract_slots: &'a [(ContractType, usize)],
@@ -2074,6 +2073,9 @@ pub struct StudyExtractionInputs<'a> {
 
     /// The simulation dual families to export.
     pub duals_export: &'a DualsExportConfig,
+
+    /// Resolved production models of the setup; names the planes of the `fpha` duals.
+    pub production_models: &'a ProductionModelSet,
 }
 
 /// Inputs to the per-scenario rolling-seed emitter, borrowed from
@@ -2257,6 +2259,7 @@ pub(crate) fn extract_sim_stage_result(
         unscaled_primal,
         unscaled_dual,
         unscaled_reduced_cost,
+        cut_row_duals,
         realized_inflow_buf,
         incoming_lags_buf,
         generic,
@@ -2349,6 +2352,7 @@ pub(crate) fn extract_sim_stage_result(
         ncs_col_upper,
         pumping_consumption_mw_per_m3s: extraction.pumping_consumption_mw_per_m3s,
         contract_prices: &extraction.contract_prices_per_stage[t.0],
+        line_capacities: &extraction.line_capacities_per_stage[t.0],
         contract_slots: extraction.contract_slots,
         diversion_upstream: extraction.diversion_upstream,
         hydro_productivities: &extraction.hydro_productivities_per_stage[t.0],
@@ -2371,26 +2375,15 @@ pub(crate) fn extract_sim_stage_result(
         hydro_lookup,
         &lookups.anticipated_plants,
     );
-    fill_hydro_row_duals(
-        &mut result.hydros,
+    fill_stage_prices(
+        &mut result,
         &view,
         &spec,
+        extraction,
         hydro_lookup,
-        extraction.duals_export,
+        ids.stage_id_u32,
+        cut_row_duals,
     );
-    fill_thermal_generation_bounds_duals(
-        &mut result.thermals,
-        &view,
-        &spec,
-        extraction.duals_export,
-    );
-    fill_hydro_cell_duals(
-        &mut result.hydro_bus_generation,
-        &view,
-        &spec,
-        extraction.duals_export,
-    );
-    fill_exchange_benefit_duals(&mut result.exchanges, &view, &spec, extraction.duals_export);
     fill_tailrace_quantities(
         &mut result.hydros,
         stage_n_blks,
@@ -2416,26 +2409,6 @@ pub(crate) fn extract_sim_stage_result(
         generic,
         ids.stage_id_u32,
     );
-    result.duals =
-        generic_constraint_duals(&view, &spec, ids.stage_id_u32, extraction.duals_export);
-    result.duals.extend(travel_time_duals(
-        &view,
-        &spec,
-        ids.stage_id_u32,
-        extraction.duals_export,
-    ));
-    result.duals.extend(fpha_plane_duals(
-        &view,
-        &spec,
-        ids.stage_id_u32,
-        extraction.duals_export,
-    ));
-    result.duals.extend(anticipated_dispatch_duals(
-        &view,
-        &spec,
-        ids.stage_id_u32,
-        extraction.duals_export,
-    ));
     (immediate_cost, result)
 }
 

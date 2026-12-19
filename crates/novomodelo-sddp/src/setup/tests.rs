@@ -3,8 +3,8 @@ use super::{
     BoundaryStateRequirements, NodeId, NodePos, PhaseLibraries, PhaseLibraryRefs,
     ScenarioLibraries, SimulationCountRequest, StageInterval, StudyParams, StudySetup,
     assert_external_library_widths, bucket_arrival, build_contract_prices_per_stage,
-    build_extended_arrival_dates, build_extended_delivery_dates, stage_interval, study_horizon_end,
-    validate_par_shape,
+    build_extended_arrival_dates, build_extended_delivery_dates, build_line_capacities_per_stage,
+    stage_interval, study_horizon_end, validate_par_shape,
 };
 use crate::SddpError;
 use crate::block_clock::M3S_TO_HM3;
@@ -17,7 +17,7 @@ use crate::lp::indexer::{
 use crate::simulation::SimulationScenarioResult;
 use crate::test_support;
 use crate::test_support::builders::{
-    self, BusSpec, ContractSpec, HydroSpec, NcsSpec, StageSpec, ThermalSpec,
+    self, BusSpec, ContractSpec, HydroSpec, LineSpec, NcsSpec, StageSpec, ThermalSpec,
 };
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 use novomodelo_io::constraints::ScenarioLayer;
@@ -8917,6 +8917,85 @@ fn test_contract_price_table_carries_per_block_override() {
         vec![80.0, 120.0, 80.0, 80.0, 80.0, 80.0],
         "contract 0 carries the block-1 override ([80, 120, 80]); contract 1's three cells are unaffected"
     );
+}
+
+/// A line before its entry stage has no capacity; a line in its window with declared capacity 0
+/// has `Some(0, 0)`, so a dormant line and a zero-capacity line stay distinct.
+#[test]
+fn line_capacity_is_absent_outside_the_window_and_zero_when_declared_zero() {
+    let blocks_per_stage = [2, 2];
+    let date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+    let bus = |id: i32| {
+        builders::make_bus(
+            EntityId(id),
+            BusSpec {
+                name: format!("B{id}"),
+                deficit_segments: vec![],
+                ..BusSpec::default()
+            },
+        )
+    };
+    let line = |id: i32, entry_stage_id, direct_capacity_mw, reverse_capacity_mw| {
+        builders::make_line(
+            EntityId(id),
+            LineSpec {
+                name: format!("L{id}"),
+                source_bus_id: EntityId(1),
+                target_bus_id: EntityId(2),
+                entry_stage_id,
+                direct_capacity_mw,
+                reverse_capacity_mw,
+                ..LineSpec::default()
+            },
+        )
+    };
+    let stage = |id: i32| {
+        let mut stage = builders::make_stage(
+            usize::try_from(id).unwrap_or(0),
+            StageSpec {
+                end_date: date,
+                blocks: (0..2)
+                    .map(|b| Block {
+                        index: b,
+                        name: format!("blk{b}"),
+                        duration_hours: 100.0,
+                    })
+                    .collect(),
+                state_config: StageStateConfig {
+                    storage: false,
+                    inflow_lags: false,
+                },
+                ..StageSpec::default()
+            },
+        );
+        stage.id = id;
+        stage
+    };
+    let system = test_support::build_with_resolved_tables(
+        || {
+            SystemBuilder::new()
+                .buses(vec![bus(1), bus(2)])
+                .lines(vec![line(1, Some(1), 70.0, 30.0), line(2, None, 0.0, 0.0)])
+                .stages(vec![stage(-1), stage(0), stage(1)])
+        },
+        |_, _, _| {},
+    );
+
+    let capacities = build_line_capacities_per_stage(
+        &system,
+        &test_support::equipment_free_geometry(&blocks_per_stage),
+    );
+
+    let zero = Some(LineBlockBounds {
+        direct_mw: 0.0,
+        reverse_mw: 0.0,
+    });
+    let entered = Some(LineBlockBounds {
+        direct_mw: 70.0,
+        reverse_mw: 30.0,
+    });
+    assert_eq!(capacities[0], vec![None, None, zero, zero]);
+    assert_eq!(capacities[1], vec![entered, entered, zero, zero]);
 }
 
 // ── External-library width assertion ─────────────────────────────────────────

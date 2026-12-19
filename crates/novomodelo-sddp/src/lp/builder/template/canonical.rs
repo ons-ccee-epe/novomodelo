@@ -8,7 +8,7 @@ use novomodelo_core::{BlockMode, EntityId, PenaltyBasis, PostStudyThermalBound, 
 use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
-use crate::lp::builder::layout::PerSolveRow;
+use crate::lp::builder::layout::{OperViolationRanges, PerSolveRow};
 use crate::lp::builder::{GenericConstraintRowEntry, SparseRowEntities, StageGeometry, StateBox};
 use crate::lp::indexer::{
     BlockRowFamily, EvaporationIndices, HydroSys, StateSpace, StorageBoundaryGrid,
@@ -278,8 +278,11 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         contract_import,
         contract_export,
         water_balance,
+        transit_bucket_definition,
         load_balance,
         fpha,
+        evaporation,
+        oper_violation,
         filling_target,
         filling_target_col,
         filled_min_storage_floor,
@@ -287,6 +290,10 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         fpha_slack,
         plant_max_turbine,
         plant_max_generation,
+        anticipated_fishing,
+        anticipated_state_out_def,
+        anticipated_slot_definition,
+        generic_constraint,
         per_solve_rows,
         n_blks,
         storage_internal_start,
@@ -298,9 +305,16 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         filled_min_storage_floor_hydro_indices,
         plant_floor_hydro_indices,
         plant_cap_hydro_indices,
-        row_families,
         sparse_row_entities,
     } = geometry;
+    let OperViolationRanges {
+        min_outflow,
+        max_outflow,
+        min_turbine,
+        min_generation,
+        plant_min_turbine,
+        plant_min_generation,
+    } = oper_violation;
 
     put_usize(buf, state.theta);
     put_range(buf, turbine);
@@ -331,8 +345,20 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     put_range(buf, contract_import);
     put_range(buf, contract_export);
     put_block_row_family(buf, *water_balance);
+    put_range(buf, transit_bucket_definition);
     put_block_row_family(buf, *load_balance);
     put_range(buf, fpha);
+    put_range(buf, evaporation);
+    for range in [
+        min_outflow,
+        max_outflow,
+        min_turbine,
+        min_generation,
+        plant_min_turbine,
+        plant_min_generation,
+    ] {
+        put_range(buf, range);
+    }
     put_range(buf, filling_target);
     put_range(buf, filling_target_col);
     put_range(buf, filled_min_storage_floor);
@@ -340,6 +366,10 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     put_range(buf, fpha_slack);
     put_range(buf, plant_max_turbine);
     put_range(buf, plant_max_generation);
+    put_range(buf, anticipated_fishing);
+    put_range(buf, anticipated_state_out_def);
+    put_range(buf, anticipated_slot_definition);
+    put_range(buf, generic_constraint);
     put_usize(buf, per_solve_rows.len());
     for row in per_solve_rows {
         put_per_solve_row(buf, row);
@@ -366,11 +396,6 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     put_hydro_sys_slice(buf, plant_floor_hydro_indices);
     put_hydro_sys_slice(buf, plant_cap_hydro_indices);
 
-    put_usize(buf, row_families.len());
-    for (family, range) in row_families {
-        buf.push(*family as u8);
-        put_range(buf, range);
-    }
     put_sparse_row_entities(buf, sparse_row_entities);
 }
 

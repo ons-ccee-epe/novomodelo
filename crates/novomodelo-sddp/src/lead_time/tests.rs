@@ -1091,7 +1091,7 @@ fn ring_size_widens_resolution_depth_to_the_deepest_lead_stage() {
 }
 
 /// The carried in-flight set at decision stage `t` as the ring actually sweeps
-/// it (`build_anticipated_slot_row_pos`): the window `m in {t+1, ..., t+k_max}`
+/// it (`build_anticipated_slot_rows`): the window `m in {t+1, ..., t+k_max}`
 /// capped at `n_delivery`, restricted to deliveries that are READY
 /// (`PointResolution::is_ready_at` — a fresh deposit this stage or an
 /// already-decided interior carry).

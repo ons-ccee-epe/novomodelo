@@ -220,16 +220,10 @@ pub(super) fn build_single_stage_template(
         row_scale: Vec::new(),
     };
 
-    let row_families = layout.row_families();
-    let sparse_row_entities = layout.sparse_row_entities(&ctx.study_dims.anticipated_plants);
-    let mut equipment_geometry = layout.geometry;
-    equipment_geometry.row_families = row_families;
-    equipment_geometry.sparse_row_entities = sparse_row_entities;
-
     Ok(StageBuildOutput {
         template,
         gc_entries: layout.generic_constraint_rows,
-        equipment_geometry,
+        equipment_geometry: layout.geometry,
         inflow_coupling,
         deterministic_loads: layout.deterministic_loads,
     })
