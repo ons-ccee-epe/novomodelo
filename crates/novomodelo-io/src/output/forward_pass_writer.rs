@@ -1060,7 +1060,7 @@ mod tests {
             .map(|row| row.path.to_owned())
             .collect();
 
-        assert_eq!(dataset_subpaths().count(), 18);
+        assert_eq!(dataset_subpaths().count(), 20);
         assert_eq!(helper, registry);
     }
 }

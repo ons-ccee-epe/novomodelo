@@ -21,17 +21,21 @@
 //!   violations/generic/scenario_id=0000/data.parquet
 //!   generic_activation/scenario_id=0000/data.parquet
 //!   anticipated_lanes/scenario_id=0000/data.parquet
-//!   other_duals/scenario_id=0000/data.parquet
+//!   anticipated_in_transit/scenario_id=0000/data.parquet
+//!   fpha_active_planes/scenario_id=0000/data.parquet
+//!   cut_weights/scenario_id=0000/data.parquet
 //! ```
 //!
 //! The `in_transit/` and `transit_seed/` partitions are present only when the
 //! system declares a travel-time arc; a non-travel-time study writes neither
 //! directory nor file. The `anticipated_lanes/` partition is present only when
 //! the system declares post-study stages; without them, no such directory or
-//! file is written. The `generic_activation/` partition appears only for a
+//! file is written. The `anticipated_in_transit/` directory is created for the same
+//! systems, and also by the first scenario that carries such a commitment. The
+//! `generic_activation/` partition appears only for a
 //! scenario that carries activation records, and its directory is created by
-//! the first partition written; so does the `other_duals/` partition, for a scenario
-//! that carries dual records.
+//! the first partition written; so do the `fpha_active_planes/` and
+//! `cut_weights/` partitions, for a scenario that carries their records.
 //! [`SIMULATION_FAMILIES`] is the single table of every family and the
 //! condition that declares it.
 //!
@@ -52,7 +56,6 @@ use std::sync::Arc;
 
 use arrow::array::{
     BooleanBuilder, Date32Builder, Float64Builder, Int8Builder, Int32Builder, RecordBatch,
-    StringBuilder,
 };
 
 use chrono::NaiveDate;
@@ -61,17 +64,16 @@ use super::date32_days;
 use novomodelo_core::{Hydro, System};
 
 use crate::MetadataSimulationSolveStats;
-use crate::config::DualFamily;
 use crate::output::SimulationOutput;
 use crate::output::atomic::write_parquet_atomic;
 use crate::output::error::OutputError;
 use crate::output::results_writer::SIMULATION_METADATA_FILE;
 use crate::output::schemas::{
-    anticipated_lanes_schema, buses_schema, contracts_schema, costs_schema, duals_schema,
-    exchanges_schema, generic_activation_schema, generic_violations_schema,
-    hydro_bus_generation_schema, hydros_schema, in_transit_schema, inflow_lags_schema,
-    non_controllables_schema, paths_schema, pumping_stations_schema, scenario_summary_schema,
-    thermals_schema, transit_seed_schema,
+    anticipated_in_transit_schema, anticipated_lanes_schema, buses_schema, contracts_schema,
+    costs_schema, exchanges_schema, fpha_active_planes_schema, generic_activation_schema,
+    generic_violations_schema, hydro_bus_generation_schema, hydros_schema, in_transit_schema,
+    inflow_lags_schema, non_controllables_schema, paths_schema, pumping_stations_schema,
+    row_weights_schema, scenario_summary_schema, thermals_schema, transit_seed_schema,
 };
 use crate::output::solver_stats_writer::{
     SIMULATION_SOLVER_DIR, SOLVER_ITERATIONS_FILE, SOLVER_RETRY_HISTOGRAM_FILE,
@@ -238,37 +240,46 @@ pub struct HydroWriteRecord {
     pub tailrace_level_m: Option<f64>,
     /// Net head in m.
     pub net_head_m: Option<f64>,
-    /// Duals of the plant's own rows.
-    pub duals: HydroRowDuals,
+    /// Prices of the plant's limits.
+    pub limit_prices: HydroLimitPrices,
 }
 
-/// Duals of a hydro plant's own rows in one block, unscaled: a rate row's dual
-/// divided by the hours of its block (of the stage for a stage-level row), a
-/// volume row's undivided. `None` where the plant has no such row at the stage
-/// or its family is not exported.
+/// Prices of a hydro plant's limits in one block: the cost change per additional
+/// unit of each limit. Every price but evaporation's is never negative and is 0
+/// where the limit does not bind. `None` where the limit does not exist at the
+/// stage or its family is not exported.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct HydroRowDuals {
-    /// Evaporation row, per (m³/s)·h.
-    pub evaporation: Option<f64>,
-    /// Minimum-outflow row, per (m³/s)·h.
-    pub min_outflow: Option<f64>,
-    /// Maximum-outflow row, per (m³/s)·h.
-    pub max_outflow: Option<f64>,
-    /// Plant minimum turbined-flow row, per (m³/s)·h.
-    pub plant_min_turbine: Option<f64>,
-    /// Plant minimum generation row, per `MWh`.
-    pub plant_min_generation: Option<f64>,
-    /// Plant maximum turbined-flow row, per (m³/s)·h.
-    pub plant_max_turbine: Option<f64>,
-    /// Plant maximum generation row, per `MWh`.
-    pub plant_max_generation: Option<f64>,
-    /// Filling-target row, per hm³.
-    pub filling_target: Option<f64>,
-    /// Minimum-storage floor row of a filled reservoir, per hm³.
-    pub filled_min_storage_floor: Option<f64>,
-    /// Reduced cost of the storage column at the block's end, per hm³: the price
-    /// of the active storage bound.
-    pub storage_bounds: Option<f64>,
+pub struct HydroLimitPrices {
+    /// Minimum outflow, per hm³.
+    pub min_outflow_marginal_cost_per_hm3: Option<f64>,
+    /// Maximum outflow, per hm³.
+    pub max_outflow_benefit_per_hm3: Option<f64>,
+    /// Turbined-flow and generation limits: those of the only cell of a
+    /// single-bus plant, those of the plant's own rows otherwise.
+    pub production: HydroProductionPrices,
+    /// Minimum storage, per hm³.
+    pub min_storage_marginal_cost_per_hm3: Option<f64>,
+    /// Maximum storage, per hm³.
+    pub max_storage_benefit_per_hm3: Option<f64>,
+    /// Filling target, per hm³.
+    pub filling_target_marginal_cost_per_hm3: Option<f64>,
+    /// Evaporated volume, per hm³; negative where evaporating more lowers the cost.
+    pub evaporation_marginal_cost_per_hm3: Option<f64>,
+}
+
+/// Prices of the turbined-flow and generation limits of a hydro plant or of one
+/// of its cells in one block, under the conventions of [`HydroLimitPrices`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HydroProductionPrices {
+    /// Minimum turbined flow, per hm³.
+    pub min_turbined_marginal_cost_per_hm3: Option<f64>,
+    /// Maximum turbined flow, per hm³.
+    pub max_turbined_benefit_per_hm3: Option<f64>,
+    /// Minimum generation, per `MWh`.
+    pub min_generation_marginal_cost_per_mwh: Option<f64>,
+    /// Maximum generation, per `MWh`; `None` for a cell with constant
+    /// productivity, whose generation maximum is part of its turbined-flow maximum.
+    pub max_generation_benefit_per_mwh: Option<f64>,
 }
 
 /// Thermal unit result for one (stage, block, thermal) tuple.
@@ -294,10 +305,19 @@ pub struct ThermalWriteRecord {
     pub anticipated_decision_mw: Option<f64>,
     /// Operative state code.
     pub operative_state_code: i8,
-    /// Reduced cost of the generation column, per `MWh`: unscaled and divided
-    /// by the block hours. `None` when the `thermal_generation_bounds` family
-    /// is not exported.
-    pub generation_bounds_dual: Option<f64>,
+    /// Marginal cost of the minimum generation, per `MWh`. `None` outside the
+    /// plant's commissioning window or when `thermal_generation` is not exported.
+    pub min_generation_marginal_cost_per_mwh: Option<f64>,
+    /// Marginal benefit of the maximum generation, `None` as the minimum's.
+    pub max_generation_benefit_per_mwh: Option<f64>,
+    /// Signed benefit of the commitment decided at this stage for a study stage,
+    /// per `MWh` of delivery; a stage value. `None` without a decision row.
+    pub anticipated_decision_benefit_per_mwh: Option<f64>,
+    /// Signed benefit of the commitment maturing at this stage, per `MWh`; a
+    /// stage value. `None` without a maturity row. It includes the part of the
+    /// generation limit prices that all blocks share, so it is not to be added
+    /// to them.
+    pub anticipated_committed_benefit_per_mwh: Option<f64>,
 }
 
 /// Exchange (transmission line) result for one (stage, block, line) tuple.
@@ -323,13 +343,11 @@ pub struct ExchangeWriteRecord {
     pub direct_capacity_mw: f64,
     /// Reverse flow cap in MW, 0 outside the line's commissioning window.
     pub reverse_capacity_mw: f64,
-    /// Reduced cost of the direct-flow column, per `MWh`: unscaled and divided
-    /// by the block hours. `None` when the `exchange_benefit` family is not
-    /// exported.
-    pub direct_flow_bounds_dual: Option<f64>,
-    /// Reduced cost of the reverse-flow column, per `MWh`, as
-    /// `direct_flow_bounds_dual`.
-    pub reverse_flow_bounds_dual: Option<f64>,
+    /// Marginal benefit of the direct capacity, per `MWh`; `None` outside the
+    /// line's commissioning window.
+    pub direct_exchange_benefit_per_mwh: Option<f64>,
+    /// Marginal benefit of the reverse capacity, `None` as the direct one's.
+    pub reverse_exchange_benefit_per_mwh: Option<f64>,
 }
 
 /// Bus result for one (stage, block, bus) tuple.
@@ -459,6 +477,9 @@ pub struct TransitBucketWriteRecord {
     /// Day after that stage's last (end exclusive); `None` exactly when
     /// `arrival_start_date` is.
     pub arrival_end_date: Option<NaiveDate>,
+    /// Dual of the bucket's definition row, signed like `water_value_per_hm3`;
+    /// `None` for a lag without an LP row at the stage.
+    pub in_transit_water_value_per_hm3: Option<f64>,
 }
 
 /// One windowed release record for an upstream entity — a rolling-seed
@@ -494,21 +515,8 @@ pub struct HydroBusWriteRecord {
     pub turbined_m3s: f64,
     /// Active power generation in MW.
     pub generation_mw: f64,
-    /// Duals of the cell's own rows and turbine column.
-    pub duals: HydroCellDuals,
-}
-
-/// Duals of a hydro cell's rows and turbine column in one block, unscaled and
-/// divided by the block hours. `None` when the family is not exported.
-#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct HydroCellDuals {
-    /// Minimum turbined-flow row, per (m³/s)·h.
-    pub min_turbine: Option<f64>,
-    /// Minimum generation row, per `MWh`.
-    pub min_generation: Option<f64>,
-    /// Reduced cost of the turbine column, per (m³/s)·h: the price of the
-    /// active turbined-flow bound.
-    pub turbine_bounds: Option<f64>,
+    /// Prices of the cell's limits.
+    pub limit_prices: HydroProductionPrices,
 }
 
 /// Generic constraint violation for one (stage, block, constraint) tuple.
@@ -526,107 +534,42 @@ pub struct GenericViolationWriteRecord {
     pub slack_value: f64,
     /// Cost for this violation.
     pub slack_cost: f64,
+    /// Cost increase per unit of lower bound; `None` without a lower bound or on an inactive row.
+    pub bound_lower_marginal_cost: Option<f64>,
+    /// Cost decrease per unit of upper bound; `None` without an upper bound or on an inactive row.
+    pub bound_upper_benefit: Option<f64>,
 }
 
-/// One exported LP dual that no entity table carries a column for.
+/// The price of one production-function plane that binds at a hydro cell and block.
 #[derive(Debug)]
-pub struct DualWriteRecord {
+pub struct FphaActivePlaneWriteRecord {
     /// Stage index (0-based).
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
-    /// Block index, or `None` for a row that holds for every block of the stage.
-    pub block_id: Option<u32>,
-    /// The kind of LP row.
-    pub family: DualRowFamily,
-    /// The entity the row belongs to, where the family has one.
-    pub entity_id: Option<i32>,
-    /// The entity's cell the row belongs to, where the family has one.
-    pub cell: Option<i32>,
-    /// The row's element within the entity, where the family has one.
-    pub element: Option<i32>,
-    /// The dual in the solver's sign, times the cost scale factor except on a
-    /// cuts row, whose dual is a pure number.
-    pub dual: f64,
-    /// The unit of the row; `None` on a generic-constraint row, whose unit is the
-    /// constraint's, and on a cuts row.
-    pub unit: Option<DualUnit>,
+    /// Block index.
+    pub block_id: u32,
+    /// Hydro plant entity ID.
+    pub hydro_id: i32,
+    /// Bus of the hydro cell.
+    pub bus_id: i32,
+    /// Plane id, as in `hydro_models/fpha_hyperplanes`.
+    pub plane_id: i32,
+    /// Benefit of relaxing the plane, per `MWh`.
+    pub plane_benefit_per_mwh: f64,
 }
 
-/// The `family` of a `duals` row: the `exports.duals` family that writes it,
-/// except that `anticipated_dispatch` writes three kinds of row, one name each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DualRowFamily {
-    /// A generic-constraint row.
-    GenericConstraint,
-    /// An FPHA plane row.
-    Fpha,
-    /// A row of the future-cost function.
-    Cuts,
-    /// A water travel-time bucket row.
-    TravelTime,
-    /// The maturity row of an anticipated commitment due this stage.
-    AnticipatedMaturity,
-    /// The decision row of an anticipated commitment taken this stage.
-    AnticipatedDecision,
-    /// The carry row of an anticipated commitment still in transit.
-    AnticipatedCarry,
-}
-
-impl DualRowFamily {
-    /// The `family` value written to `duals`.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::GenericConstraint => DualFamily::GenericConstraint.name(),
-            Self::Fpha => DualFamily::Fpha.name(),
-            Self::Cuts => DualFamily::Cuts.name(),
-            Self::TravelTime => DualFamily::TravelTime.name(),
-            Self::AnticipatedMaturity => "anticipated_maturity",
-            Self::AnticipatedDecision => "anticipated_decision",
-            Self::AnticipatedCarry => "anticipated_carry",
-        }
-    }
-
-    /// The `exports.duals` family that writes rows of this kind.
-    #[must_use]
-    pub const fn exported_by(self) -> DualFamily {
-        match self {
-            Self::GenericConstraint => DualFamily::GenericConstraint,
-            Self::Fpha => DualFamily::Fpha,
-            Self::Cuts => DualFamily::Cuts,
-            Self::TravelTime => DualFamily::TravelTime,
-            Self::AnticipatedMaturity | Self::AnticipatedDecision | Self::AnticipatedCarry => {
-                DualFamily::AnticipatedDispatch
-            }
-        }
-    }
-}
-
-/// The unit of an LP row whose dual is written to `duals`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DualUnit {
-    /// hm³.
-    Hm3,
-    /// MW.
-    Mw,
-    /// m³/s.
-    M3s,
-    /// `MWh`.
-    Mwh,
-}
-
-impl DualUnit {
-    /// The unit's spelling in the output dictionary.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Hm3 => "hm3",
-            Self::Mw => "MW",
-            Self::M3s => "m3/s",
-            Self::Mwh => "MWh",
-        }
-    }
+/// The weight of one piece of the future-cost function in the stage's solution.
+#[derive(Debug)]
+pub struct RowWeightWriteRecord {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Declared node id visited at this stage.
+    pub node_id: i32,
+    /// The `slot_index` of the piece's record in the policy files.
+    pub slot_index: u32,
+    /// Dual of the piece's row: a pure number, without the cost scale factor.
+    pub weight: f64,
 }
 
 /// Generic constraint activation for one (stage, block, constraint) tuple.
@@ -667,6 +610,28 @@ pub struct AnticipatedLaneWriteRecord {
     pub delivery_start_date: NaiveDate,
     /// End of the delivery stage (exclusive).
     pub delivery_end_date: NaiveDate,
+    /// Signed benefit of the deposited decision, per `MWh` of delivery; `None`
+    /// without a decision row.
+    pub anticipated_decision_benefit_per_mwh: Option<f64>,
+}
+
+/// One commitment decided in an earlier stage and not yet delivered at this one.
+#[derive(Debug)]
+pub struct AnticipatedInTransitWriteRecord {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Declared node id visited at this stage.
+    pub node_id: i32,
+    /// Thermal unit entity ID.
+    pub thermal_id: i32,
+    /// First day of the delivery stage.
+    pub delivery_start_date: NaiveDate,
+    /// End of the delivery stage (exclusive).
+    pub delivery_end_date: NaiveDate,
+    /// Committed power in MW.
+    pub committed_mw: f64,
+    /// Signed benefit of the commitment, per `MWh` of delivery.
+    pub committed_benefit_per_mwh: f64,
 }
 
 /// All simulation results for one stage within one scenario.
@@ -702,10 +667,14 @@ pub struct StageWritePayload {
     pub generic_violations: Vec<GenericViolationWriteRecord>,
     /// Generic constraint activation records for this stage.
     pub generic_activation: Vec<GenericActivationWriteRecord>,
-    /// Exported dual records for this stage.
-    pub duals: Vec<DualWriteRecord>,
+    /// Records of the production-function planes that bind at this stage.
+    pub fpha_active_planes: Vec<FphaActivePlaneWriteRecord>,
+    /// Weight records of the future-cost function's pieces at this stage.
+    pub cut_weights: Vec<RowWeightWriteRecord>,
     /// Post-horizon commitment lane records for this stage.
     pub anticipated_lanes: Vec<AnticipatedLaneWriteRecord>,
+    /// Records of the commitments in transit at this stage.
+    pub anticipated_in_transit: Vec<AnticipatedInTransitWriteRecord>,
 }
 
 /// Complete simulation result for one scenario, ready for Parquet writing.
@@ -1317,17 +1286,41 @@ fn scenario_batch_generic_activation(
     Ok(Some(batch))
 }
 
-fn scenario_batch_duals(
+fn scenario_batch_fpha_active_planes(
     _core: &SimulationBatchCore,
     result: &ScenarioWritePayload,
     scenario_id: i32,
 ) -> Result<Option<RecordBatch>, OutputError> {
-    let n: usize = result.stages.iter().map(|s| s.duals.len()).sum();
+    let n: usize = result
+        .stages
+        .iter()
+        .map(|s| s.fpha_active_planes.len())
+        .sum();
     if n == 0 {
         return Ok(None);
     }
-    let batch = build_duals_batch(
-        result.stages.iter().flat_map(|s| s.duals.iter()),
+    let batch = build_fpha_active_planes_batch(
+        result
+            .stages
+            .iter()
+            .flat_map(|s| s.fpha_active_planes.iter()),
+        scenario_id,
+        n,
+    )?;
+    Ok(Some(batch))
+}
+
+fn scenario_batch_row_weights(
+    _core: &SimulationBatchCore,
+    result: &ScenarioWritePayload,
+    scenario_id: i32,
+) -> Result<Option<RecordBatch>, OutputError> {
+    let n: usize = result.stages.iter().map(|s| s.cut_weights.len()).sum();
+    if n == 0 {
+        return Ok(None);
+    }
+    let batch = build_row_weights_batch(
+        result.stages.iter().flat_map(|s| s.cut_weights.iter()),
         scenario_id,
         n,
     )?;
@@ -1352,6 +1345,30 @@ fn scenario_batch_anticipated_lanes(
             .stages
             .iter()
             .flat_map(|s| s.anticipated_lanes.iter()),
+        scenario_id,
+        n,
+    )?;
+    Ok(Some(batch))
+}
+
+fn scenario_batch_anticipated_in_transit(
+    _core: &SimulationBatchCore,
+    result: &ScenarioWritePayload,
+    scenario_id: i32,
+) -> Result<Option<RecordBatch>, OutputError> {
+    let n: usize = result
+        .stages
+        .iter()
+        .map(|s| s.anticipated_in_transit.len())
+        .sum();
+    if n == 0 {
+        return Ok(None);
+    }
+    let batch = build_anticipated_in_transit_batch(
+        result
+            .stages
+            .iter()
+            .flat_map(|s| s.anticipated_in_transit.iter()),
         scenario_id,
         n,
     )?;
@@ -1439,9 +1456,19 @@ const SIMULATION_FAMILIES: &[SimulationFamily] = &[
         build: scenario_batch_anticipated_lanes,
     },
     SimulationFamily {
-        subpath: "other_duals",
+        subpath: "anticipated_in_transit",
+        declared: family_declares_post_study,
+        build: scenario_batch_anticipated_in_transit,
+    },
+    SimulationFamily {
+        subpath: "fpha_active_planes",
         declared: family_declared_by_its_rows,
-        build: scenario_batch_duals,
+        build: scenario_batch_fpha_active_planes,
+    },
+    SimulationFamily {
+        subpath: "cut_weights",
+        declared: family_declared_by_its_rows,
+        build: scenario_batch_row_weights,
     },
 ];
 
@@ -1803,16 +1830,16 @@ struct HydroBuilders {
     tailrace_flow_m3s: Float64Builder,
     tailrace_level_m: Float64Builder,
     net_head_m: Float64Builder,
-    evaporation_dual: Float64Builder,
-    min_outflow_dual: Float64Builder,
-    max_outflow_dual: Float64Builder,
-    plant_min_turbine_dual: Float64Builder,
-    plant_min_generation_dual: Float64Builder,
-    plant_max_turbine_dual: Float64Builder,
-    plant_max_generation_dual: Float64Builder,
-    filling_target_dual: Float64Builder,
-    filled_min_storage_floor_dual: Float64Builder,
-    storage_bounds_dual: Float64Builder,
+    min_outflow_marginal_cost_per_hm3: Float64Builder,
+    max_outflow_benefit_per_hm3: Float64Builder,
+    min_turbined_marginal_cost_per_hm3: Float64Builder,
+    max_turbined_benefit_per_hm3: Float64Builder,
+    min_generation_marginal_cost_per_mwh: Float64Builder,
+    max_generation_benefit_per_mwh: Float64Builder,
+    min_storage_marginal_cost_per_hm3: Float64Builder,
+    max_storage_benefit_per_hm3: Float64Builder,
+    filling_target_marginal_cost_per_hm3: Float64Builder,
+    evaporation_marginal_cost_per_hm3: Float64Builder,
 }
 
 impl HydroBuilders {
@@ -1863,16 +1890,16 @@ impl HydroBuilders {
             tailrace_flow_m3s: Float64Builder::with_capacity(n),
             tailrace_level_m: Float64Builder::with_capacity(n),
             net_head_m: Float64Builder::with_capacity(n),
-            evaporation_dual: Float64Builder::with_capacity(n),
-            min_outflow_dual: Float64Builder::with_capacity(n),
-            max_outflow_dual: Float64Builder::with_capacity(n),
-            plant_min_turbine_dual: Float64Builder::with_capacity(n),
-            plant_min_generation_dual: Float64Builder::with_capacity(n),
-            plant_max_turbine_dual: Float64Builder::with_capacity(n),
-            plant_max_generation_dual: Float64Builder::with_capacity(n),
-            filling_target_dual: Float64Builder::with_capacity(n),
-            filled_min_storage_floor_dual: Float64Builder::with_capacity(n),
-            storage_bounds_dual: Float64Builder::with_capacity(n),
+            min_outflow_marginal_cost_per_hm3: Float64Builder::with_capacity(n),
+            max_outflow_benefit_per_hm3: Float64Builder::with_capacity(n),
+            min_turbined_marginal_cost_per_hm3: Float64Builder::with_capacity(n),
+            max_turbined_benefit_per_hm3: Float64Builder::with_capacity(n),
+            min_generation_marginal_cost_per_mwh: Float64Builder::with_capacity(n),
+            max_generation_benefit_per_mwh: Float64Builder::with_capacity(n),
+            min_storage_marginal_cost_per_hm3: Float64Builder::with_capacity(n),
+            max_storage_benefit_per_hm3: Float64Builder::with_capacity(n),
+            filling_target_marginal_cost_per_hm3: Float64Builder::with_capacity(n),
+            evaporation_marginal_cost_per_hm3: Float64Builder::with_capacity(n),
         }
     }
 }
@@ -1953,21 +1980,29 @@ fn fill_hydro_builders<'a>(
         b.tailrace_flow_m3s.append_option(r.tailrace_flow_m3s);
         b.tailrace_level_m.append_option(r.tailrace_level_m);
         b.net_head_m.append_option(r.net_head_m);
-        b.evaporation_dual.append_option(r.duals.evaporation);
-        b.min_outflow_dual.append_option(r.duals.min_outflow);
-        b.max_outflow_dual.append_option(r.duals.max_outflow);
-        b.plant_min_turbine_dual
-            .append_option(r.duals.plant_min_turbine);
-        b.plant_min_generation_dual
-            .append_option(r.duals.plant_min_generation);
-        b.plant_max_turbine_dual
-            .append_option(r.duals.plant_max_turbine);
-        b.plant_max_generation_dual
-            .append_option(r.duals.plant_max_generation);
-        b.filling_target_dual.append_option(r.duals.filling_target);
-        b.filled_min_storage_floor_dual
-            .append_option(r.duals.filled_min_storage_floor);
-        b.storage_bounds_dual.append_option(r.duals.storage_bounds);
+        b.min_outflow_marginal_cost_per_hm3
+            .append_option(r.limit_prices.min_outflow_marginal_cost_per_hm3);
+        b.max_outflow_benefit_per_hm3
+            .append_option(r.limit_prices.max_outflow_benefit_per_hm3);
+        b.min_turbined_marginal_cost_per_hm3
+            .append_option(r.limit_prices.production.min_turbined_marginal_cost_per_hm3);
+        b.max_turbined_benefit_per_hm3
+            .append_option(r.limit_prices.production.max_turbined_benefit_per_hm3);
+        b.min_generation_marginal_cost_per_mwh.append_option(
+            r.limit_prices
+                .production
+                .min_generation_marginal_cost_per_mwh,
+        );
+        b.max_generation_benefit_per_mwh
+            .append_option(r.limit_prices.production.max_generation_benefit_per_mwh);
+        b.min_storage_marginal_cost_per_hm3
+            .append_option(r.limit_prices.min_storage_marginal_cost_per_hm3);
+        b.max_storage_benefit_per_hm3
+            .append_option(r.limit_prices.max_storage_benefit_per_hm3);
+        b.filling_target_marginal_cost_per_hm3
+            .append_option(r.limit_prices.filling_target_marginal_cost_per_hm3);
+        b.evaporation_marginal_cost_per_hm3
+            .append_option(r.limit_prices.evaporation_marginal_cost_per_hm3);
     }
 }
 
@@ -2030,16 +2065,16 @@ fn build_hydros_batch<'a>(
             Arc::new(b.tailrace_flow_m3s.finish()),
             Arc::new(b.tailrace_level_m.finish()),
             Arc::new(b.net_head_m.finish()),
-            Arc::new(b.evaporation_dual.finish()),
-            Arc::new(b.min_outflow_dual.finish()),
-            Arc::new(b.max_outflow_dual.finish()),
-            Arc::new(b.plant_min_turbine_dual.finish()),
-            Arc::new(b.plant_min_generation_dual.finish()),
-            Arc::new(b.plant_max_turbine_dual.finish()),
-            Arc::new(b.plant_max_generation_dual.finish()),
-            Arc::new(b.filling_target_dual.finish()),
-            Arc::new(b.filled_min_storage_floor_dual.finish()),
-            Arc::new(b.storage_bounds_dual.finish()),
+            Arc::new(b.min_outflow_marginal_cost_per_hm3.finish()),
+            Arc::new(b.max_outflow_benefit_per_hm3.finish()),
+            Arc::new(b.min_turbined_marginal_cost_per_hm3.finish()),
+            Arc::new(b.max_turbined_benefit_per_hm3.finish()),
+            Arc::new(b.min_generation_marginal_cost_per_mwh.finish()),
+            Arc::new(b.max_generation_benefit_per_mwh.finish()),
+            Arc::new(b.min_storage_marginal_cost_per_hm3.finish()),
+            Arc::new(b.max_storage_benefit_per_hm3.finish()),
+            Arc::new(b.filling_target_marginal_cost_per_hm3.finish()),
+            Arc::new(b.evaporation_marginal_cost_per_hm3.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("hydros", e.to_string()))
@@ -2065,9 +2100,10 @@ fn build_hydro_bus_generation_batch<'a>(
     let mut turbined_m3s = Float64Builder::with_capacity(n);
     let mut generation_mw = Float64Builder::with_capacity(n);
     let mut generation_mwh = Float64Builder::with_capacity(n);
-    let mut min_turbine_dual = Float64Builder::with_capacity(n);
-    let mut min_generation_dual = Float64Builder::with_capacity(n);
-    let mut turbine_bounds_dual = Float64Builder::with_capacity(n);
+    let mut min_turbined_marginal_cost_per_hm3 = Float64Builder::with_capacity(n);
+    let mut max_turbined_benefit_per_hm3 = Float64Builder::with_capacity(n);
+    let mut min_generation_marginal_cost_per_mwh = Float64Builder::with_capacity(n);
+    let mut max_generation_benefit_per_mwh = Float64Builder::with_capacity(n);
 
     for r in records {
         let dur = block_duration(block_durations, r.stage_id, r.block_id);
@@ -2080,9 +2116,12 @@ fn build_hydro_bus_generation_batch<'a>(
         turbined_m3s.append_value(r.turbined_m3s);
         generation_mw.append_value(r.generation_mw);
         generation_mwh.append_value(r.generation_mw * dur);
-        min_turbine_dual.append_option(r.duals.min_turbine);
-        min_generation_dual.append_option(r.duals.min_generation);
-        turbine_bounds_dual.append_option(r.duals.turbine_bounds);
+        min_turbined_marginal_cost_per_hm3
+            .append_option(r.limit_prices.min_turbined_marginal_cost_per_hm3);
+        max_turbined_benefit_per_hm3.append_option(r.limit_prices.max_turbined_benefit_per_hm3);
+        min_generation_marginal_cost_per_mwh
+            .append_option(r.limit_prices.min_generation_marginal_cost_per_mwh);
+        max_generation_benefit_per_mwh.append_option(r.limit_prices.max_generation_benefit_per_mwh);
     }
 
     RecordBatch::try_new(
@@ -2097,9 +2136,10 @@ fn build_hydro_bus_generation_batch<'a>(
             Arc::new(turbined_m3s.finish()),
             Arc::new(generation_mw.finish()),
             Arc::new(generation_mwh.finish()),
-            Arc::new(min_turbine_dual.finish()),
-            Arc::new(min_generation_dual.finish()),
-            Arc::new(turbine_bounds_dual.finish()),
+            Arc::new(min_turbined_marginal_cost_per_hm3.finish()),
+            Arc::new(max_turbined_benefit_per_hm3.finish()),
+            Arc::new(min_generation_marginal_cost_per_mwh.finish()),
+            Arc::new(max_generation_benefit_per_mwh.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("hydro_bus_generation", e.to_string()))
@@ -2128,7 +2168,10 @@ fn build_thermals_batch<'a>(
     let mut anticipated_committed_mw = Float64Builder::with_capacity(n);
     let mut anticipated_decision_mw = Float64Builder::with_capacity(n);
     let mut operative_state_code = Int8Builder::with_capacity(n);
-    let mut generation_bounds_dual = Float64Builder::with_capacity(n);
+    let mut min_generation_marginal_cost_per_mwh = Float64Builder::with_capacity(n);
+    let mut max_generation_benefit_per_mwh = Float64Builder::with_capacity(n);
+    let mut anticipated_decision_benefit_per_mwh = Float64Builder::with_capacity(n);
+    let mut anticipated_committed_benefit_per_mwh = Float64Builder::with_capacity(n);
 
     for r in records {
         let dur = block_duration(block_durations, r.stage_id, r.block_id);
@@ -2144,7 +2187,11 @@ fn build_thermals_batch<'a>(
         anticipated_committed_mw.append_option(r.anticipated_committed_mw);
         anticipated_decision_mw.append_option(r.anticipated_decision_mw);
         operative_state_code.append_value(r.operative_state_code);
-        generation_bounds_dual.append_option(r.generation_bounds_dual);
+        min_generation_marginal_cost_per_mwh.append_option(r.min_generation_marginal_cost_per_mwh);
+        max_generation_benefit_per_mwh.append_option(r.max_generation_benefit_per_mwh);
+        anticipated_decision_benefit_per_mwh.append_option(r.anticipated_decision_benefit_per_mwh);
+        anticipated_committed_benefit_per_mwh
+            .append_option(r.anticipated_committed_benefit_per_mwh);
     }
 
     RecordBatch::try_new(
@@ -2162,7 +2209,10 @@ fn build_thermals_batch<'a>(
             Arc::new(anticipated_committed_mw.finish()),
             Arc::new(anticipated_decision_mw.finish()),
             Arc::new(operative_state_code.finish()),
-            Arc::new(generation_bounds_dual.finish()),
+            Arc::new(min_generation_marginal_cost_per_mwh.finish()),
+            Arc::new(max_generation_benefit_per_mwh.finish()),
+            Arc::new(anticipated_decision_benefit_per_mwh.finish()),
+            Arc::new(anticipated_committed_benefit_per_mwh.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("thermals", e.to_string()))
@@ -2207,8 +2257,8 @@ fn build_exchanges_batch<'a>(
     let mut direct_capacity_mw = Float64Builder::with_capacity(n);
     let mut reverse_capacity_mw = Float64Builder::with_capacity(n);
     let mut loading_percent_col = Float64Builder::with_capacity(n);
-    let mut direct_flow_bounds_dual = Float64Builder::with_capacity(n);
-    let mut reverse_flow_bounds_dual = Float64Builder::with_capacity(n);
+    let mut direct_exchange_benefit_per_mwh = Float64Builder::with_capacity(n);
+    let mut reverse_exchange_benefit_per_mwh = Float64Builder::with_capacity(n);
 
     for r in records {
         let dur = block_duration(block_durations, r.stage_id, r.block_id);
@@ -2240,8 +2290,8 @@ fn build_exchanges_batch<'a>(
             r.reverse_flow_mw,
             capacity,
         ));
-        direct_flow_bounds_dual.append_option(r.direct_flow_bounds_dual);
-        reverse_flow_bounds_dual.append_option(r.reverse_flow_bounds_dual);
+        direct_exchange_benefit_per_mwh.append_option(r.direct_exchange_benefit_per_mwh);
+        reverse_exchange_benefit_per_mwh.append_option(r.reverse_exchange_benefit_per_mwh);
     }
 
     RecordBatch::try_new(
@@ -2263,8 +2313,8 @@ fn build_exchanges_batch<'a>(
             Arc::new(direct_capacity_mw.finish()),
             Arc::new(reverse_capacity_mw.finish()),
             Arc::new(loading_percent_col.finish()),
-            Arc::new(direct_flow_bounds_dual.finish()),
-            Arc::new(reverse_flow_bounds_dual.finish()),
+            Arc::new(direct_exchange_benefit_per_mwh.finish()),
+            Arc::new(reverse_exchange_benefit_per_mwh.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("exchanges", e.to_string()))
@@ -2569,6 +2619,7 @@ fn build_in_transit_batch<'a>(
     let mut delayed_arrival_hm3 = Float64Builder::with_capacity(n);
     let mut arrival_start_date = Date32Builder::with_capacity(n);
     let mut arrival_end_date = Date32Builder::with_capacity(n);
+    let mut in_transit_water_value_per_hm3 = Float64Builder::with_capacity(n);
 
     for r in records {
         scenario_id_col.append_value(scenario_id);
@@ -2580,6 +2631,7 @@ fn build_in_transit_batch<'a>(
         delayed_arrival_hm3.append_value(r.delayed_arrival_hm3);
         arrival_start_date.append_option(r.arrival_start_date.map(date32_days));
         arrival_end_date.append_option(r.arrival_end_date.map(date32_days));
+        in_transit_water_value_per_hm3.append_option(r.in_transit_water_value_per_hm3);
     }
 
     RecordBatch::try_new(
@@ -2594,6 +2646,7 @@ fn build_in_transit_batch<'a>(
             Arc::new(delayed_arrival_hm3.finish()),
             Arc::new(arrival_start_date.finish()),
             Arc::new(arrival_end_date.finish()),
+            Arc::new(in_transit_water_value_per_hm3.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("in_transit", e.to_string()))
@@ -2649,6 +2702,8 @@ fn build_generic_violations_batch<'a>(
     let mut constraint_id = Int32Builder::with_capacity(n);
     let mut slack_value = Float64Builder::with_capacity(n);
     let mut slack_cost = Float64Builder::with_capacity(n);
+    let mut bound_lower_marginal_cost = Float64Builder::with_capacity(n);
+    let mut bound_upper_benefit = Float64Builder::with_capacity(n);
 
     for r in records {
         scenario_id_col.append_value(scenario_id);
@@ -2658,6 +2713,8 @@ fn build_generic_violations_batch<'a>(
         constraint_id.append_value(r.constraint_id);
         slack_value.append_value(r.slack_value);
         slack_cost.append_value(r.slack_cost);
+        bound_lower_marginal_cost.append_option(r.bound_lower_marginal_cost);
+        bound_upper_benefit.append_option(r.bound_upper_benefit);
     }
 
     RecordBatch::try_new(
@@ -2670,6 +2727,8 @@ fn build_generic_violations_batch<'a>(
             Arc::new(constraint_id.finish()),
             Arc::new(slack_value.finish()),
             Arc::new(slack_cost.finish()),
+            Arc::new(bound_lower_marginal_cost.finish()),
+            Arc::new(bound_upper_benefit.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("generic_violations", e.to_string()))
@@ -2720,35 +2779,31 @@ fn build_generic_activation_batch<'a>(
 }
 
 #[allow(clippy::cast_possible_wrap)]
-fn build_duals_batch<'a>(
-    records: impl IntoIterator<Item = &'a DualWriteRecord>,
+fn build_fpha_active_planes_batch<'a>(
+    records: impl IntoIterator<Item = &'a FphaActivePlaneWriteRecord>,
     scenario_id: i32,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
-    let schema = duals_schema();
+    let schema = fpha_active_planes_schema();
 
     let mut scenario_id_col = Int32Builder::with_capacity(n);
     let mut stage_id = Int32Builder::with_capacity(n);
     let mut node_id = Int32Builder::with_capacity(n);
     let mut block_id = Int32Builder::with_capacity(n);
-    let mut family = StringBuilder::with_capacity(n, n * 16);
-    let mut entity_id = Int32Builder::with_capacity(n);
-    let mut cell = Int32Builder::with_capacity(n);
-    let mut element = Int32Builder::with_capacity(n);
-    let mut dual = Float64Builder::with_capacity(n);
-    let mut unit = StringBuilder::with_capacity(n, n * 4);
+    let mut hydro_id = Int32Builder::with_capacity(n);
+    let mut bus_id = Int32Builder::with_capacity(n);
+    let mut plane_id = Int32Builder::with_capacity(n);
+    let mut plane_benefit_per_mwh = Float64Builder::with_capacity(n);
 
     for r in records {
         scenario_id_col.append_value(scenario_id);
         stage_id.append_value(r.stage_id as i32);
         node_id.append_value(r.node_id);
-        block_id.append_option(r.block_id.map(|b| b as i32));
-        family.append_value(r.family.name());
-        entity_id.append_option(r.entity_id);
-        cell.append_option(r.cell);
-        element.append_option(r.element);
-        dual.append_value(r.dual);
-        unit.append_option(r.unit.map(DualUnit::name));
+        block_id.append_value(r.block_id as i32);
+        hydro_id.append_value(r.hydro_id);
+        bus_id.append_value(r.bus_id);
+        plane_id.append_value(r.plane_id);
+        plane_benefit_per_mwh.append_value(r.plane_benefit_per_mwh);
     }
 
     RecordBatch::try_new(
@@ -2758,15 +2813,48 @@ fn build_duals_batch<'a>(
             Arc::new(stage_id.finish()),
             Arc::new(node_id.finish()),
             Arc::new(block_id.finish()),
-            Arc::new(family.finish()),
-            Arc::new(entity_id.finish()),
-            Arc::new(cell.finish()),
-            Arc::new(element.finish()),
-            Arc::new(dual.finish()),
-            Arc::new(unit.finish()),
+            Arc::new(hydro_id.finish()),
+            Arc::new(bus_id.finish()),
+            Arc::new(plane_id.finish()),
+            Arc::new(plane_benefit_per_mwh.finish()),
         ],
     )
-    .map_err(|e| OutputError::serialization("other_duals", e.to_string()))
+    .map_err(|e| OutputError::serialization("fpha_active_planes", e.to_string()))
+}
+
+#[allow(clippy::cast_possible_wrap)]
+fn build_row_weights_batch<'a>(
+    records: impl IntoIterator<Item = &'a RowWeightWriteRecord>,
+    scenario_id: i32,
+    n: usize,
+) -> Result<RecordBatch, OutputError> {
+    let schema = row_weights_schema();
+
+    let mut scenario_id_col = Int32Builder::with_capacity(n);
+    let mut stage_id = Int32Builder::with_capacity(n);
+    let mut node_id = Int32Builder::with_capacity(n);
+    let mut slot_index = Int32Builder::with_capacity(n);
+    let mut weight = Float64Builder::with_capacity(n);
+
+    for r in records {
+        scenario_id_col.append_value(scenario_id);
+        stage_id.append_value(r.stage_id as i32);
+        node_id.append_value(r.node_id);
+        slot_index.append_value(r.slot_index as i32);
+        weight.append_value(r.weight);
+    }
+
+    RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(scenario_id_col.finish()),
+            Arc::new(stage_id.finish()),
+            Arc::new(node_id.finish()),
+            Arc::new(slot_index.finish()),
+            Arc::new(weight.finish()),
+        ],
+    )
+    .map_err(|e| OutputError::serialization("cut_weights", e.to_string()))
 }
 
 #[allow(clippy::cast_possible_wrap)]
@@ -2785,6 +2873,7 @@ fn build_anticipated_lanes_batch<'a>(
     let mut carried_committed_mw = Float64Builder::with_capacity(n);
     let mut delivery_start_date = Date32Builder::with_capacity(n);
     let mut delivery_end_date = Date32Builder::with_capacity(n);
+    let mut anticipated_decision_benefit_per_mwh = Float64Builder::with_capacity(n);
 
     for r in records {
         scenario_id_col.append_value(scenario_id);
@@ -2795,6 +2884,7 @@ fn build_anticipated_lanes_batch<'a>(
         carried_committed_mw.append_value(r.carried_committed_mw);
         delivery_start_date.append_value(date32_days(r.delivery_start_date));
         delivery_end_date.append_value(date32_days(r.delivery_end_date));
+        anticipated_decision_benefit_per_mwh.append_option(r.anticipated_decision_benefit_per_mwh);
     }
 
     RecordBatch::try_new(
@@ -2808,9 +2898,54 @@ fn build_anticipated_lanes_batch<'a>(
             Arc::new(carried_committed_mw.finish()),
             Arc::new(delivery_start_date.finish()),
             Arc::new(delivery_end_date.finish()),
+            Arc::new(anticipated_decision_benefit_per_mwh.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("anticipated_lanes", e.to_string()))
+}
+
+#[allow(clippy::cast_possible_wrap)]
+fn build_anticipated_in_transit_batch<'a>(
+    records: impl IntoIterator<Item = &'a AnticipatedInTransitWriteRecord>,
+    scenario_id: i32,
+    n: usize,
+) -> Result<RecordBatch, OutputError> {
+    let schema = anticipated_in_transit_schema();
+
+    let mut scenario_id_col = Int32Builder::with_capacity(n);
+    let mut stage_id = Int32Builder::with_capacity(n);
+    let mut node_id = Int32Builder::with_capacity(n);
+    let mut thermal_id = Int32Builder::with_capacity(n);
+    let mut delivery_start_date = Date32Builder::with_capacity(n);
+    let mut delivery_end_date = Date32Builder::with_capacity(n);
+    let mut committed_mw = Float64Builder::with_capacity(n);
+    let mut committed_benefit_per_mwh = Float64Builder::with_capacity(n);
+
+    for r in records {
+        scenario_id_col.append_value(scenario_id);
+        stage_id.append_value(r.stage_id as i32);
+        node_id.append_value(r.node_id);
+        thermal_id.append_value(r.thermal_id);
+        delivery_start_date.append_value(date32_days(r.delivery_start_date));
+        delivery_end_date.append_value(date32_days(r.delivery_end_date));
+        committed_mw.append_value(r.committed_mw);
+        committed_benefit_per_mwh.append_value(r.committed_benefit_per_mwh);
+    }
+
+    RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(scenario_id_col.finish()),
+            Arc::new(stage_id.finish()),
+            Arc::new(node_id.finish()),
+            Arc::new(thermal_id.finish()),
+            Arc::new(delivery_start_date.finish()),
+            Arc::new(delivery_end_date.finish()),
+            Arc::new(committed_mw.finish()),
+            Arc::new(committed_benefit_per_mwh.finish()),
+        ],
+    )
+    .map_err(|e| OutputError::serialization("anticipated_in_transit", e.to_string()))
 }
 
 // ---------------------------------------------------------------------------
@@ -3082,8 +3217,8 @@ mod tests {
             operative_state_code: 1,
             direct_capacity_mw: 0.0,
             reverse_capacity_mw: 0.0,
-            direct_flow_bounds_dual: None,
-            reverse_flow_bounds_dual: None,
+            direct_exchange_benefit_per_mwh: None,
+            reverse_exchange_benefit_per_mwh: None,
         };
         let records = [&r];
 
@@ -3141,8 +3276,8 @@ mod tests {
             operative_state_code: 2,
             direct_capacity_mw: capacity.0,
             reverse_capacity_mw: capacity.1,
-            direct_flow_bounds_dual: None,
-            reverse_flow_bounds_dual: None,
+            direct_exchange_benefit_per_mwh: None,
+            reverse_exchange_benefit_per_mwh: None,
         }
     }
 
@@ -3606,8 +3741,10 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         };
         let payload = ScenarioWritePayload {
             scenario_id: 0,
@@ -3993,7 +4130,7 @@ mod tests {
     }
 
     #[test]
-    fn hydros_batch_round_trips_energy_columns() {
+    fn hydros_batch_round_trips_energy_and_limit_price_columns() {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
 
@@ -4008,7 +4145,21 @@ mod tests {
         // incremental_inflow_energy_mw        = 135.0
         // stored_energy_initial_mwh           = 1234.5
         // stored_energy_final_mwh             = 1240.0
-        let payload = make_scenario_payload(0, 1);
+        let mut payload = make_scenario_payload(0, 1);
+        payload.stages[0].hydros[0].limit_prices = HydroLimitPrices {
+            min_outflow_marginal_cost_per_hm3: Some(1.0),
+            max_outflow_benefit_per_hm3: Some(2.0),
+            production: HydroProductionPrices {
+                min_turbined_marginal_cost_per_hm3: Some(3.0),
+                max_turbined_benefit_per_hm3: Some(4.0),
+                min_generation_marginal_cost_per_mwh: Some(5.0),
+                max_generation_benefit_per_mwh: Some(6.0),
+            },
+            min_storage_marginal_cost_per_hm3: Some(7.0),
+            max_storage_benefit_per_hm3: Some(8.0),
+            filling_target_marginal_cost_per_hm3: Some(9.0),
+            evaporation_marginal_cost_per_hm3: Some(10.0),
+        };
         writer
             .write_scenario(payload)
             .expect("write_scenario must succeed");
@@ -4028,6 +4179,20 @@ mod tests {
                 .value(0)
         };
 
+        for (column, expected) in [
+            ("min_outflow_marginal_cost_per_hm3", 1.0),
+            ("max_outflow_benefit_per_hm3", 2.0),
+            ("min_turbined_marginal_cost_per_hm3", 3.0),
+            ("max_turbined_benefit_per_hm3", 4.0),
+            ("min_generation_marginal_cost_per_mwh", 5.0),
+            ("max_generation_benefit_per_mwh", 6.0),
+            ("min_storage_marginal_cost_per_hm3", 7.0),
+            ("max_storage_benefit_per_hm3", 8.0),
+            ("filling_target_marginal_cost_per_hm3", 9.0),
+            ("evaporation_marginal_cost_per_hm3", 10.0),
+        ] {
+            assert_eq!(read_f64(column), expected, "{column} must round-trip");
+        }
         assert_eq!(
             read_f64("equivalent_productivity_mw_per_m3s"),
             0.9,
@@ -4126,8 +4291,10 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         };
         writer
             .write_scenario(ScenarioWritePayload {
@@ -4182,6 +4349,7 @@ mod tests {
                     delayed_arrival_hm3: 7.0,
                     arrival_start_date: Some(date(2024, 2, 1)),
                     arrival_end_date: Some(date(2024, 3, 1)),
+                    in_transit_water_value_per_hm3: Some(-10.0),
                 },
                 TransitBucketWriteRecord {
                     stage_id: 0,
@@ -4192,12 +4360,15 @@ mod tests {
                     delayed_arrival_hm3: 0.0,
                     arrival_start_date: None,
                     arrival_end_date: None,
+                    in_transit_water_value_per_hm3: None,
                 },
             ],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         };
         writer
             .write_scenario(ScenarioWritePayload {
@@ -4330,7 +4501,7 @@ mod tests {
                     bus_id: 1,
                     turbined_m3s: 80.0,
                     generation_mw: 50.0,
-                    duals: HydroCellDuals::default(),
+                    limit_prices: HydroProductionPrices::default(),
                 },
                 HydroBusWriteRecord {
                     stage_id: 0,
@@ -4340,7 +4511,7 @@ mod tests {
                     bus_id: 1,
                     turbined_m3s: 80.0,
                     generation_mw: 50.0,
-                    duals: HydroCellDuals::default(),
+                    limit_prices: HydroProductionPrices::default(),
                 },
             ],
             thermals: vec![],
@@ -4353,8 +4524,10 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         };
         writer
             .write_scenario(ScenarioWritePayload {
@@ -4417,7 +4590,7 @@ mod tests {
                     bus_id: 11,
                     turbined_m3s: 30.0,
                     generation_mw: 12.0,
-                    duals: HydroCellDuals::default(),
+                    limit_prices: HydroProductionPrices::default(),
                 },
                 HydroBusWriteRecord {
                     stage_id: 0,
@@ -4427,7 +4600,7 @@ mod tests {
                     bus_id: 22,
                     turbined_m3s: 45.0,
                     generation_mw: 18.0,
-                    duals: HydroCellDuals::default(),
+                    limit_prices: HydroProductionPrices::default(),
                 },
             ],
             thermals: vec![],
@@ -4440,8 +4613,10 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         };
         let stage1 = StageWritePayload {
             stage_id: 1,
@@ -4456,7 +4631,12 @@ mod tests {
                 bus_id: 9,
                 turbined_m3s: 13.0,
                 generation_mw: 1.0,
-                duals: HydroCellDuals::default(),
+                limit_prices: HydroProductionPrices {
+                    min_turbined_marginal_cost_per_hm3: Some(1.0),
+                    max_turbined_benefit_per_hm3: Some(2.0),
+                    min_generation_marginal_cost_per_mwh: Some(3.0),
+                    max_generation_benefit_per_mwh: Some(4.0),
+                },
             }],
             thermals: vec![],
             exchanges: vec![],
@@ -4468,8 +4648,10 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         };
         writer
             .write_scenario(ScenarioWritePayload {
@@ -4532,6 +4714,14 @@ mod tests {
             1.0 * 744.0,
             "row 2 generation_mwh must equal generation_mw * its OWN (stage 1) duration"
         );
+        for (column, expected) in [
+            ("min_turbined_marginal_cost_per_hm3", 1.0),
+            ("max_turbined_benefit_per_hm3", 2.0),
+            ("min_generation_marginal_cost_per_mwh", 3.0),
+            ("max_generation_benefit_per_mwh", 4.0),
+        ] {
+            assert_eq!(f64_col(column, 2), expected, "{column} must round-trip");
+        }
     }
 
     #[test]
@@ -4617,8 +4807,8 @@ mod tests {
     }
 
     #[test]
-    fn duals_partition_holds_its_records_by_family_name() {
-        use arrow::array::{Float64Array, Int32Array, StringArray};
+    fn plane_and_weight_partitions_hold_their_records_column_by_column() {
+        use arrow::array::{Float64Array, Int32Array};
 
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
@@ -4626,89 +4816,75 @@ mod tests {
         let mut writer =
             SimulationParquetWriter::new(tmp.path(), &system).expect("new must succeed");
 
+        let plane = |stage_id, plane_id, plane_benefit_per_mwh| FphaActivePlaneWriteRecord {
+            stage_id,
+            node_id: 60,
+            block_id: 1,
+            hydro_id: 701,
+            bus_id: 31,
+            plane_id,
+            plane_benefit_per_mwh,
+        };
+        let weight = |stage_id, slot_index, weight| RowWeightWriteRecord {
+            stage_id,
+            node_id: 60,
+            slot_index,
+            weight,
+        };
         let mut payload = make_scenario_payload(2, 2);
-        payload.stages[0].duals = vec![DualWriteRecord {
-            stage_id: 0,
-            node_id: 0,
-            block_id: Some(1),
-            family: DualRowFamily::GenericConstraint,
-            entity_id: Some(701),
-            cell: None,
-            element: None,
-            dual: -12.5,
-            unit: None,
-        }];
-        payload.stages[1].duals = vec![DualWriteRecord {
-            stage_id: 1,
-            node_id: 1,
-            block_id: None,
-            family: DualRowFamily::Cuts,
-            entity_id: Some(31),
-            cell: Some(1),
-            element: Some(4),
-            dual: 0.25,
-            unit: Some(DualUnit::Hm3),
-        }];
+        payload.stages[0].fpha_active_planes = vec![plane(0, 40, 12.5)];
+        payload.stages[1].fpha_active_planes = vec![plane(1, 20, 3.0)];
+        payload.stages[0].cut_weights = vec![weight(0, 9, 0.25), weight(0, 4, 0.0)];
+        payload.stages[1].cut_weights = vec![weight(1, 5, 0.75)];
         writer
             .write_scenario(payload)
             .expect("write_scenario must succeed");
 
-        let duals = read_first_batch(
-            &tmp.path()
-                .join("simulation/other_duals/scenario_id=0002/data.parquet"),
-        );
-        assert_eq!(duals.schema().fields(), duals_schema().fields());
-        assert_eq!(duals.num_rows(), 2);
-
-        let i32_col = |name: &str| -> Vec<Option<i32>> {
-            duals
-                .column_by_name(name)
-                .unwrap_or_else(|| panic!("{name} column must exist"))
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .unwrap_or_else(|| panic!("{name} must be Int32Array"))
-                .iter()
+        let rows = |table: &str| -> Vec<Vec<f64>> {
+            let batch = read_first_batch(
+                &tmp.path()
+                    .join(format!("simulation/{table}/scenario_id=0002/data.parquet")),
+            );
+            (0..batch.num_rows())
+                .map(|row| {
+                    batch
+                        .columns()
+                        .iter()
+                        .map(|column| {
+                            column.as_any().downcast_ref::<Int32Array>().map_or_else(
+                                || {
+                                    column
+                                        .as_any()
+                                        .downcast_ref::<Float64Array>()
+                                        .expect("every column is Int32 or Float64")
+                                        .value(row)
+                                },
+                                |ids| f64::from(ids.value(row)),
+                            )
+                        })
+                        .collect()
+                })
                 .collect()
         };
-        let str_col = |name: &str| -> Vec<Option<String>> {
-            duals
-                .column_by_name(name)
-                .unwrap_or_else(|| panic!("{name} column must exist"))
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap_or_else(|| panic!("{name} must be StringArray"))
-                .iter()
-                .map(|v| v.map(str::to_string))
-                .collect()
-        };
-        let dual: Vec<Option<f64>> = duals
-            .column_by_name("dual")
-            .expect("dual column must exist")
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .expect("dual must be Float64Array")
-            .iter()
-            .collect();
-
-        assert_eq!(i32_col("scenario_id"), [Some(2), Some(2)]);
-        assert_eq!(i32_col("stage_id"), [Some(0), Some(1)]);
-        assert_eq!(i32_col("block_id"), [Some(1), None]);
         assert_eq!(
-            str_col("family"),
+            rows("fpha_active_planes"),
             [
-                Some("generic_constraint".to_string()),
-                Some("cuts".to_string())
+                [2.0, 0.0, 60.0, 1.0, 701.0, 31.0, 40.0, 12.5],
+                [2.0, 1.0, 60.0, 1.0, 701.0, 31.0, 20.0, 3.0],
             ]
         );
-        assert_eq!(i32_col("entity_id"), [Some(701), Some(31)]);
-        assert_eq!(i32_col("cell"), [None, Some(1)]);
-        assert_eq!(i32_col("element"), [None, Some(4)]);
-        assert_eq!(dual, [Some(-12.5), Some(0.25)]);
-        assert_eq!(str_col("unit"), [None, Some("hm3".to_string())]);
+        assert_eq!(
+            rows("cut_weights"),
+            [
+                [2.0, 0.0, 60.0, 9.0, 0.25],
+                [2.0, 0.0, 60.0, 4.0, 0.0],
+                [2.0, 1.0, 60.0, 5.0, 0.75],
+            ]
+        );
     }
 
     #[test]
-    fn no_duals_partition_without_records() {
+    fn no_partition_for_a_scenario_without_their_records() {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
         let system = make_test_system();
@@ -4719,10 +4895,18 @@ mod tests {
             .write_scenario(make_scenario_payload(3, 2))
             .expect("write_scenario must succeed");
 
-        assert!(
-            !tmp.path().join("simulation/other_duals").exists(),
-            "simulation/other_duals must not exist without dual records"
-        );
+        for table in [
+            "anticipated_in_transit",
+            "fpha_active_planes",
+            "cut_weights",
+        ] {
+            assert!(
+                !tmp.path()
+                    .join(format!("simulation/{table}/scenario_id=0003"))
+                    .exists(),
+                "simulation/{table} must hold no partition for a scenario without its records"
+            );
+        }
     }
 
     #[test]
@@ -4744,14 +4928,14 @@ mod tests {
     }
 
     /// `SIMULATION_FAMILIES` must list every entity family exactly once: the
-    /// 15 `Vec` fields of `StageWritePayload` plus `ScenarioWritePayload`'s own
+    /// 17 `Vec` fields of `StageWritePayload` plus `ScenarioWritePayload`'s own
     /// scenario-level `transit_seed`. This count is a manual pin, not a
     /// reflection-derived count (Rust has no runtime enumeration of a struct's
     /// fields) — adding or removing a family must add or remove its row and
     /// update this count in the same change.
     #[test]
     fn simulation_family_table_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_FAMILY_COUNT: usize = 16;
+        const EXPECTED_FAMILY_COUNT: usize = 18;
         assert_eq!(
             SIMULATION_FAMILIES.len(),
             EXPECTED_FAMILY_COUNT,
@@ -4783,7 +4967,9 @@ mod tests {
             "transit_seed",
             "generic_activation",
             "anticipated_lanes",
-            "other_duals",
+            "anticipated_in_transit",
+            "fpha_active_planes",
+            "cut_weights",
         ] {
             assert!(
                 subpaths.contains(&expected),
@@ -4902,7 +5088,7 @@ mod tests {
     }
 
     #[test]
-    fn anticipated_lanes_batch_appends_the_delivery_date_range_after_every_earlier_column() {
+    fn anticipated_lanes_batch_appends_the_delivery_dates_and_the_decision_benefit() {
         let records = [AnticipatedLaneWriteRecord {
             stage_id: 2,
             node_id: 4,
@@ -4911,6 +5097,7 @@ mod tests {
             carried_committed_mw: 60.0,
             delivery_start_date: date(2024, 4, 15),
             delivery_end_date: date(2024, 5, 15),
+            anticipated_decision_benefit_per_mwh: Some(-2.5),
         }];
 
         let batch = build_anticipated_lanes_batch(&records, 3, records.len()).unwrap();
@@ -4928,7 +5115,12 @@ mod tests {
                 "carried_committed_mw",
                 "delivery_start_date",
                 "delivery_end_date",
+                "anticipated_decision_benefit_per_mwh",
             ]
+        );
+        assert_eq!(
+            nullable_f64_column(&batch, "anticipated_decision_benefit_per_mwh"),
+            [Some(-2.5)]
         );
         for tail in ["delivery_start_date", "delivery_end_date"] {
             let field = schema.field_with_name(tail).unwrap();
@@ -4960,6 +5152,7 @@ mod tests {
             delayed_arrival_hm3: 7.0,
             arrival_start_date: Some(date(2024, 2, 1)),
             arrival_end_date: Some(date(2024, 3, 1)),
+            in_transit_water_value_per_hm3: Some(-10.0),
         }];
 
         let batch = build_in_transit_batch(&records, 3, records.len()).unwrap();
@@ -4978,6 +5171,7 @@ mod tests {
                 "delayed_arrival_hm3",
                 "arrival_start_date",
                 "arrival_end_date",
+                "in_transit_water_value_per_hm3",
             ]
         );
         for tail in ["arrival_start_date", "arrival_end_date"] {

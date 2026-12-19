@@ -3029,9 +3029,13 @@ mod d39_filling_cost_reconciliation {
 
     use std::path::Path;
 
-    use novomodelo_io::config::{SimulationConfig, SimulationSelection};
-    use novomodelo_sddp::ScenarioCategoryCosts;
+    use novomodelo_core::System;
+    use novomodelo_core::commissioning::{Phase, filling_phase};
+    use novomodelo_io::config::{DualsExportConfig, SimulationConfig, SimulationSelection};
+    use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroProductionPrices};
     use novomodelo_sddp::simulation::accumulate_category_costs;
+    use novomodelo_sddp::simulation::types::SimulationHydroResult;
+    use novomodelo_sddp::{ScenarioCategoryCosts, SimulationScenarioResult};
 
     use super::common::{fresh_system_and_setup_with, run_simulation};
 
@@ -3043,8 +3047,7 @@ mod d39_filling_cost_reconciliation {
     const CATEGORY_REL_TOL: f64 = 1e-6;
     const BINDING_SLACK_HM3: f64 = 1e-6;
 
-    #[test]
-    fn filling_slack_costs_reconcile_on_d39() {
+    fn simulate_d39(duals: DualsExportConfig) -> (System, Vec<SimulationScenarioResult>) {
         let case_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("the crate directory has a parent")
@@ -3058,11 +3061,109 @@ mod d39_filling_cost_reconciliation {
                 selection: Some(SimulationSelection::Sampled { num_scenarios: 1 }),
                 ..SimulationConfig::default()
             };
+            config.exports.duals = duals;
         });
         let scenarios = run_simulation(&mut setup, 1);
         assert_eq!(scenarios.len(), 1, "one sampled simulation scenario");
+        assert_eq!(scenarios[0].stages.len(), 6, "d39 simulates six stages");
+        (system, scenarios)
+    }
+
+    /// The rows of both filling plants under `all`, each with its phase.
+    fn priced_rows() -> Vec<(Phase, SimulationHydroResult)> {
+        let (system, scenarios) = simulate_d39(DualsExportConfig::All {});
+        scenarios
+            .into_iter()
+            .flat_map(|scenario| scenario.stages)
+            .flat_map(|stage| stage.hydros)
+            .filter(|row| [D_DOWN_ID, U_UP_ID].contains(&row.hydro_id))
+            .map(|row| {
+                let hydro = system
+                    .hydros()
+                    .iter()
+                    .find(|h| h.id.0 == row.hydro_id)
+                    .expect("the row's plant is in the system");
+                let stage_id = i32::try_from(row.stage_id).expect("a small stage id");
+                let phase = filling_phase(
+                    hydro.filling.as_ref(),
+                    hydro.entry_stage_id,
+                    hydro.exit_stage_id,
+                    stage_id,
+                );
+                (phase, row)
+            })
+            .collect()
+    }
+
+    fn assert_price(actual: Option<f64>, expected: f64, row: &SimulationHydroResult) {
+        let actual = actual.unwrap_or_else(|| panic!("the price is null: {row:?}"));
+        assert!(
+            (actual - expected).abs() <= 1e-6 * expected,
+            "{actual} against {expected}: {row:?}"
+        );
+    }
+
+    /// derived: the floor's shortfall is basic where it is positive, so the floor
+    /// is worth its violation cost, which is per hm³ with no hours factor.
+    #[test]
+    fn the_soft_storage_floor_is_priced_after_filling() {
+        let mut violated = 0;
+        for (phase, row) in priced_rows() {
+            if phase != Phase::Operating || row.storage_violation_below_hm3 <= BINDING_SLACK_HM3 {
+                continue;
+            }
+            violated += 1;
+            assert_price(
+                row.limit_prices.min_storage_marginal_cost_per_hm3,
+                STORAGE_VIOLATION_BELOW_COST,
+                &row,
+            );
+        }
+        assert!(
+            violated > 0,
+            "no operating stage violates its storage floor"
+        );
+    }
+
+    /// derived: a missed filling target is worth its violation cost per hm³, for
+    /// the reason the storage floor is.
+    #[test]
+    fn a_filling_plant_has_null_turbined_and_minimum_storage_prices() {
+        let (mut filling, mut prefilling, mut missed_targets) = (0, 0, 0);
+        for (phase, row) in priced_rows() {
+            let prices = row.limit_prices;
+            match phase {
+                Phase::PreFilling => {
+                    prefilling += 1;
+                    assert_eq!(prices, HydroLimitPrices::default(), "{row:?}");
+                }
+                Phase::Filling => {
+                    filling += 1;
+                    assert_eq!(prices.production, HydroProductionPrices::default());
+                    assert_eq!(prices.min_storage_marginal_cost_per_hm3, None);
+                    assert!(prices.max_storage_benefit_per_hm3.is_some(), "{row:?}");
+                    assert!(prices.max_outflow_benefit_per_hm3.is_some(), "{row:?}");
+                    if row.filling_target_violation_hm3 > BINDING_SLACK_HM3 {
+                        missed_targets += 1;
+                        assert_price(
+                            prices.filling_target_marginal_cost_per_hm3,
+                            FILLING_TARGET_VIOLATION_COST,
+                            &row,
+                        );
+                    }
+                }
+                Phase::Operating => {
+                    assert_eq!(prices.filling_target_marginal_cost_per_hm3, None);
+                }
+            }
+        }
+        assert!(filling > 0 && prefilling > 0 && missed_targets > 0);
+    }
+
+    #[test]
+    fn filling_slack_costs_reconcile_on_d39() {
+        let (system, scenarios) = simulate_d39(DualsExportConfig::Default {});
         let scenario = &scenarios[0];
-        assert_eq!(scenario.stages.len(), 6, "d39 simulates six stages");
 
         let hydros = system.hydros();
         let penalties = system.penalties();

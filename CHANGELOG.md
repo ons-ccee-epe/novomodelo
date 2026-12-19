@@ -11,18 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Policy
+
 - `policy.boundary.cut_set` in `config.json`: `all` loads every cut of the
   boundary pool, also those the source run deactivated; `active`, the default,
   only the cuts it left active. The boundary summary of `novomodelo run` and
   `novomodelo validate` counts the active cuts.
+
+#### Results and outputs
+
 - `exports.forward_passes` in `config.json` writes the forward passes of the
   training iterations it selects (`last`, `every` or `list`) to
   `training/forward_passes/`, in the layout of `simulation/`. It is refused when
   `training.enabled` is false; a failed write stops the run.
-- `exports.duals` in `config.json` writes the LP duals, `default`, `selected`
-  (the default plus `families`) or `all`, to new `*_dual` columns of `hydros`,
-  `thermals`, `exchanges` and `hydro_bus_generation` and to
-  `simulation/other_duals/`. `selected` and `all` need `simulation.enabled`.
+- `exports.duals` in `config.json` picks the limit prices a run writes:
+  `default`, `selected` (the default plus `families`) or `all`. `selected` and
+  `all` need `simulation.enabled` or `exports.forward_passes`.
+- `simulation/anticipated_in_transit/`: the megawatts and the value of each
+  anticipated commitment between its decision and its delivery.
 - `direct_capacity_mw`, `reverse_capacity_mw` and `loading_percent` in
   `exchanges`: the line's capacity in each direction for the block and its
   loading in percent of that capacity.
@@ -43,9 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hydro, thermal or bus once, by name and id, as in `Hydro "FURNAS" (id=6)`,
   where they gave the id or the position in the file. Update readers that
   match the message text.
-- A study with travel time, anticipated dispatch or line flow bounds writes
-  more by default: `simulation/other_duals/` and the flow-bound dual columns
-  of `exchanges`.
+- `exchanges`, `thermals`, `hydros`, `hydro_bus_generation`, `in_transit`,
+  `anticipated_lanes` and `violations/generic` gain price columns after the
+  existing ones.
 
 ### Fixed
 

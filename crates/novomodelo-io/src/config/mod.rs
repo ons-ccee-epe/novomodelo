@@ -133,7 +133,7 @@ pub struct Config {
 /// | `exports.forward_passes.iterations.values` empty or holding 0            | [`LoadError::SchemaError`] |
 /// | `exports.forward_passes.iterations.values` repeated or not increasing    | [`LoadError::SchemaError`] |
 /// | `exports.forward_passes.iterations.values` above every `iteration_limit` | [`LoadError::SchemaError`] |
-/// | `exports.duals` `selected`/`all` while `simulation.enabled` is `false`   | [`LoadError::SchemaError`] |
+/// | `exports.duals` `selected`/`all` without simulation or `forward_passes`  | [`LoadError::SchemaError`] |
 /// | `exports.duals.families` empty or repeating a family                     | [`LoadError::SchemaError`] |
 ///
 /// # Examples

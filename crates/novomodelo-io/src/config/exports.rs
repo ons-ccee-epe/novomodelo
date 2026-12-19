@@ -46,8 +46,9 @@ pub struct ExportsConfig {
     /// or `null` exports none. Requires `training.enabled`.
     pub forward_passes: Option<ForwardPassesExportConfig>,
 
-    /// Simulation duals to export, keyed by `method`. Absent selects
-    /// `default`; `selected` and `all` require `simulation.enabled`.
+    /// Duals to export, keyed by `method`. Absent selects `default`;
+    /// `selected` and `all` require `simulation.enabled` or
+    /// `exports.forward_passes`.
     pub duals: DualsExportConfig,
 }
 
@@ -85,8 +86,9 @@ pub enum IterationSelection {
     },
 }
 
-/// Simulation dual export settings (`config.json → exports.duals`), keyed by
-/// `method`.
+/// Dual export settings (`config.json → exports.duals`), keyed by `method`. The
+/// water value, the bus price, the in-transit water, the anticipated thermal, the
+/// exchange and the generic constraints are written under every method.
 // `default` and `all` are empty struct variants, not unit variants: serde ignores
 // `deny_unknown_fields` on an internally tagged unit variant, so `families` under them
 // would pass unread.
@@ -94,13 +96,11 @@ pub enum IterationSelection {
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum DualsExportConfig {
-    /// The default families: `water_balance`, `load_balance`, `travel_time`,
-    /// `anticipated_dispatch` and `exchange_benefit`.
+    /// No family.
     Default {},
-    /// The default families and the listed ones.
+    /// The listed families.
     Selected {
-        /// Families to export beside the default ones, each listed once; at
-        /// least one.
+        /// Families to export, each listed once; at least one.
         families: Vec<DualFamily>,
     },
     /// Every family.
@@ -118,104 +118,65 @@ impl DualsExportConfig {
     #[must_use]
     pub fn exports(&self, family: DualFamily) -> bool {
         match self {
-            Self::Default {} => DualFamily::DEFAULT.contains(&family),
-            Self::Selected { families } => {
-                DualFamily::DEFAULT.contains(&family) || families.contains(&family)
-            }
+            Self::Default {} => false,
+            Self::Selected { families } => families.contains(&family),
             Self::All {} => true,
         }
     }
 }
 
-/// A family of simulation duals: the duals of one family of LP rows, or the
-/// reduced costs of one family of column bounds.
+/// A family of duals, named after the entity it prices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum DualFamily {
-    /// Water-balance rows (the water value).
-    WaterBalance,
-    /// Water travel-time rows.
-    TravelTime,
-    /// Load-balance rows (the marginal cost of demand).
-    LoadBalance,
-    /// Hydro production-function plane rows.
-    Fpha,
-    /// Evaporation rows.
-    Evaporation,
-    /// Minimum-outflow rows.
-    MinOutflow,
-    /// Maximum-outflow rows.
-    MaxOutflow,
-    /// Per-cell minimum turbined-flow rows.
-    MinTurbine,
-    /// Per-cell minimum generation rows.
-    MinGeneration,
-    /// Plant minimum turbined-flow rows.
-    PlantMinTurbine,
-    /// Plant minimum generation rows.
-    PlantMinGeneration,
-    /// Plant maximum turbined-flow rows.
-    PlantMaxTurbine,
-    /// Plant maximum generation rows.
-    PlantMaxGeneration,
-    /// Reservoir filling-target rows.
+    /// Minimum and maximum outflow of the hydro plants.
+    HydroOutflow,
+    /// Minimum and maximum turbined flow of the hydro plants and their cells.
+    HydroTurbined,
+    /// Minimum and maximum generation of the hydro plants and their cells.
+    HydroGeneration,
+    /// Storage bounds of the hydro plants and the minimum-storage floor of a
+    /// filled reservoir.
+    HydroStorage,
+    /// Evaporation of the hydro plants.
+    HydroEvaporation,
+    /// Reservoir filling targets.
     FillingTarget,
-    /// Minimum-storage floor rows of a filled reservoir.
-    FilledMinStorageFloor,
-    /// The three anticipated-dispatch row families, together.
-    AnticipatedDispatch,
-    /// Generic constraint rows.
-    GenericConstraint,
-    /// Rows of the future-cost function.
-    Cuts,
-    /// Reduced costs of the line flow bounds, direct and reverse (the
-    /// exchange benefit).
-    ExchangeBenefit,
-    /// Reduced costs of the final-storage bounds.
-    StorageBounds,
-    /// Reduced costs of the thermal generation bounds.
-    ThermalGenerationBounds,
-    /// Reduced costs of the per-cell turbined-flow bounds.
-    CellTurbineBounds,
+    /// Generation bounds of the thermal plants.
+    ThermalGeneration,
+    /// The production-function planes of the hydro plants that bind.
+    FphaActivePlanes,
+    /// The weight of each piece of the future-cost function.
+    CutWeights,
 }
 
 impl DualFamily {
-    /// The families an absent `exports.duals`, or `method: default`, exports.
-    pub const DEFAULT: [Self; 5] = [
-        Self::WaterBalance,
-        Self::LoadBalance,
-        Self::TravelTime,
-        Self::AnticipatedDispatch,
-        Self::ExchangeBenefit,
+    pub(crate) const ALL: [Self; 9] = [
+        Self::HydroOutflow,
+        Self::HydroTurbined,
+        Self::HydroGeneration,
+        Self::HydroStorage,
+        Self::HydroEvaporation,
+        Self::FillingTarget,
+        Self::ThermalGeneration,
+        Self::FphaActivePlanes,
+        Self::CutWeights,
     ];
 
     /// The family's name in `exports.duals.families`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::WaterBalance => "water_balance",
-            Self::TravelTime => "travel_time",
-            Self::LoadBalance => "load_balance",
-            Self::Fpha => "fpha",
-            Self::Evaporation => "evaporation",
-            Self::MinOutflow => "min_outflow",
-            Self::MaxOutflow => "max_outflow",
-            Self::MinTurbine => "min_turbine",
-            Self::MinGeneration => "min_generation",
-            Self::PlantMinTurbine => "plant_min_turbine",
-            Self::PlantMinGeneration => "plant_min_generation",
-            Self::PlantMaxTurbine => "plant_max_turbine",
-            Self::PlantMaxGeneration => "plant_max_generation",
+            Self::HydroOutflow => "hydro_outflow",
+            Self::HydroTurbined => "hydro_turbined",
+            Self::HydroGeneration => "hydro_generation",
+            Self::HydroStorage => "hydro_storage",
+            Self::HydroEvaporation => "hydro_evaporation",
             Self::FillingTarget => "filling_target",
-            Self::FilledMinStorageFloor => "filled_min_storage_floor",
-            Self::AnticipatedDispatch => "anticipated_dispatch",
-            Self::GenericConstraint => "generic_constraint",
-            Self::Cuts => "cuts",
-            Self::ExchangeBenefit => "exchange_benefit",
-            Self::StorageBounds => "storage_bounds",
-            Self::ThermalGenerationBounds => "thermal_generation_bounds",
-            Self::CellTurbineBounds => "cell_turbine_bounds",
+            Self::ThermalGeneration => "thermal_generation",
+            Self::FphaActivePlanes => "fpha_active_planes",
+            Self::CutWeights => "cut_weights",
         }
     }
 }
@@ -235,9 +196,9 @@ impl ExportsConfig {
         };
         match &self.duals {
             DualsExportConfig::Selected { .. } | DualsExportConfig::All {}
-                if !simulation.enabled =>
+                if !simulation.enabled && self.forward_passes.is_none() =>
             {
-                refuse("exports.duals", ConfigReason::DualsExportWithoutSimulation)
+                refuse("exports.duals", ConfigReason::DualsExportWithoutOutput)
             }
             DualsExportConfig::Selected { families } => check_family_list(families)
                 .map_or(Ok(()), |reason| refuse("exports.duals.families", reason)),
@@ -596,23 +557,9 @@ mod tests {
     }
 
     #[test]
-    fn default_duals_export_the_water_value_cmo_travel_time_anticipated_and_exchange() {
+    fn default_duals_export_no_family() {
         let duals = DualsExportConfig::Default {};
-        for family in [
-            DualFamily::WaterBalance,
-            DualFamily::LoadBalance,
-            DualFamily::TravelTime,
-            DualFamily::AnticipatedDispatch,
-            DualFamily::ExchangeBenefit,
-        ] {
-            assert!(duals.exports(family), "{family:?}");
-        }
-        for family in [
-            DualFamily::Fpha,
-            DualFamily::Cuts,
-            DualFamily::StorageBounds,
-            DualFamily::GenericConstraint,
-        ] {
+        for family in DualFamily::ALL {
             assert!(!duals.exports(family), "{family:?}");
         }
     }
@@ -636,30 +583,45 @@ mod tests {
         assert_eq!(
             load_duals(
                 true,
-                Some(r#"{"method": "selected", "families": ["fpha", "exchange_benefit"]}"#)
+                Some(
+                    r#"{"method": "selected", "families": ["fpha_active_planes", "cut_weights"]}"#
+                )
             )
             .unwrap()
             .exports
             .duals,
             DualsExportConfig::Selected {
-                families: vec![DualFamily::Fpha, DualFamily::ExchangeBenefit]
+                families: vec![DualFamily::FphaActivePlanes, DualFamily::CutWeights]
             }
         );
+        for family in DualFamily::ALL {
+            let duals = format!(
+                r#"{{"method": "selected", "families": ["{}"]}}"#,
+                family.name()
+            );
+            assert_eq!(
+                load_duals(true, Some(&duals)).unwrap().exports.duals,
+                DualsExportConfig::Selected {
+                    families: vec![family]
+                },
+                "{duals}"
+            );
+        }
+        let json = duals_config_json(
+            true,
+            Some(r#"{"method": "selected", "families": ["travel_time"]}"#),
+        );
+        assert!(serde_json::from_str::<Config>(&json).is_err());
     }
 
     #[test]
-    fn selected_duals_export_the_default_and_the_listed_families() {
+    fn selected_duals_export_the_listed_families_alone() {
         let duals = DualsExportConfig::Selected {
-            families: vec![DualFamily::Fpha],
+            families: vec![DualFamily::FphaActivePlanes],
         };
-        assert!(duals.exports(DualFamily::Fpha));
-        assert!(
-            DualFamily::DEFAULT
-                .iter()
-                .all(|&family| duals.exports(family))
-        );
-        assert!(!duals.exports(DualFamily::Evaporation));
-        assert!(DualsExportConfig::All {}.exports(DualFamily::CellTurbineBounds));
+        assert!(duals.exports(DualFamily::FphaActivePlanes));
+        assert!(!duals.exports(DualFamily::HydroEvaporation));
+        assert!(DualsExportConfig::All {}.exports(DualFamily::HydroTurbined));
     }
 
     #[test]
@@ -667,17 +629,31 @@ mod tests {
         load_duals(false, Some(r#"{"method": "default"}"#)).unwrap();
     }
 
+    const SELECTED_DUALS: &str = r#"{"method": "selected", "families": ["fpha_active_planes"]}"#;
+
+    #[test]
+    fn selected_and_all_duals_are_accepted_with_either_output() {
+        for duals in [ALL_DUALS, SELECTED_DUALS] {
+            for (simulation_enabled, forward_passes) in [
+                (true, None),
+                (false, Some(FORWARD_PASSES)),
+                (true, Some(FORWARD_PASSES)),
+            ] {
+                load_both(true, simulation_enabled, forward_passes, Some(duals)).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn selected_and_all_duals_are_refused_without_simulation() {
-        for duals in [
-            r#"{"method": "all"}"#,
-            r#"{"method": "selected", "families": ["fpha"]}"#,
-        ] {
-            assert_duals_refused(
-                false,
-                duals,
-                "exports.duals",
-                ConfigReason::DualsExportWithoutSimulation,
+        for duals in [ALL_DUALS, SELECTED_DUALS] {
+            assert_eq!(
+                refused_reason(load_both(true, false, None, Some(duals))),
+                (
+                    "exports.duals".to_owned(),
+                    SchemaReason::Config(ConfigReason::DualsExportWithoutOutput)
+                ),
+                "{duals}"
             );
         }
     }
@@ -696,40 +672,17 @@ mod tests {
     fn a_repeated_family_is_refused_by_its_name() {
         assert_duals_refused(
             true,
-            r#"{"method": "selected", "families": ["travel_time", "fpha", "travel_time"]}"#,
+            r#"{"method": "selected", "families": ["hydro_outflow", "cut_weights", "hydro_outflow"]}"#,
             "exports.duals.families",
             ConfigReason::DualFamilyListedTwice {
-                family: "travel_time",
+                family: "hydro_outflow",
             },
         );
     }
 
     #[test]
     fn every_family_name_is_its_config_spelling() {
-        for family in [
-            DualFamily::WaterBalance,
-            DualFamily::TravelTime,
-            DualFamily::LoadBalance,
-            DualFamily::Fpha,
-            DualFamily::Evaporation,
-            DualFamily::MinOutflow,
-            DualFamily::MaxOutflow,
-            DualFamily::MinTurbine,
-            DualFamily::MinGeneration,
-            DualFamily::PlantMinTurbine,
-            DualFamily::PlantMinGeneration,
-            DualFamily::PlantMaxTurbine,
-            DualFamily::PlantMaxGeneration,
-            DualFamily::FillingTarget,
-            DualFamily::FilledMinStorageFloor,
-            DualFamily::AnticipatedDispatch,
-            DualFamily::GenericConstraint,
-            DualFamily::Cuts,
-            DualFamily::ExchangeBenefit,
-            DualFamily::StorageBounds,
-            DualFamily::ThermalGenerationBounds,
-            DualFamily::CellTurbineBounds,
-        ] {
+        for family in DualFamily::ALL {
             assert_eq!(
                 serde_json::to_value(family).ok(),
                 Some(serde_json::Value::String(family.name().to_string())),
@@ -741,8 +694,8 @@ mod tests {
     #[test]
     fn families_under_default_or_all_are_refused_at_parse() {
         for duals in [
-            r#"{"method": "default", "families": ["fpha"]}"#,
-            r#"{"method": "all", "families": ["fpha"]}"#,
+            r#"{"method": "default", "families": ["fpha_active_planes"]}"#,
+            r#"{"method": "all", "families": ["fpha_active_planes"]}"#,
         ] {
             let json = duals_config_json(true, Some(duals));
             assert!(serde_json::from_str::<Config>(&json).is_err(), "{duals}");
@@ -783,11 +736,15 @@ mod tests {
         validate_config(&config, Path::new("config.json")).map(|()| config)
     }
 
-    fn refused_field(result: Result<Config, LoadError>) -> String {
+    fn refused_reason(result: Result<Config, LoadError>) -> (String, SchemaReason) {
         match result {
-            Err(LoadError::SchemaError { field, .. }) => field,
+            Err(LoadError::SchemaError { field, reason, .. }) => (field, reason),
             other => panic!("expected a SchemaError, got {other:?}"),
         }
+    }
+
+    fn refused_field(result: Result<Config, LoadError>) -> String {
+        refused_reason(result).0
     }
 
     #[test]
@@ -796,7 +753,7 @@ mod tests {
             true,
             true,
             Some(FORWARD_PASSES),
-            Some(r#"{"method": "selected", "families": ["cuts"]}"#),
+            Some(r#"{"method": "selected", "families": ["cut_weights"]}"#),
         )
         .unwrap();
         assert_eq!(
@@ -806,27 +763,18 @@ mod tests {
         assert_eq!(
             config.exports.duals,
             DualsExportConfig::Selected {
-                families: vec![DualFamily::Cuts]
+                families: vec![DualFamily::CutWeights]
             }
         );
     }
 
     #[test]
-    fn a_training_only_run_exports_the_forward_passes_with_the_default_duals_alone() {
+    fn a_training_only_run_exports_the_forward_passes_under_the_default_duals() {
         for duals in [None, Some(r#"{"method": "default"}"#)] {
             let config = load_both(true, false, Some(FORWARD_PASSES), duals).unwrap();
             assert!(config.exports.forward_passes.is_some());
             assert_eq!(config.exports.duals, DualsExportConfig::Default {});
         }
-        assert_eq!(
-            refused_field(load_both(
-                true,
-                false,
-                Some(FORWARD_PASSES),
-                Some(ALL_DUALS)
-            )),
-            "exports.duals"
-        );
     }
 
     #[test]

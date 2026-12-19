@@ -347,22 +347,52 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("hydros", "water_value_per_hm3", "$/hm3"),
     ("hydros", "tailrace_level_m", "m"),
     ("hydros", "net_head_m", "m"),
-    ("hydros", "evaporation_dual", "$/(m3/s.h)"),
-    ("hydros", "min_outflow_dual", "$/(m3/s.h)"),
-    ("hydros", "max_outflow_dual", "$/(m3/s.h)"),
-    ("hydros", "plant_min_turbine_dual", "$/(m3/s.h)"),
-    ("hydros", "plant_min_generation_dual", "$/MWh"),
-    ("hydros", "plant_max_turbine_dual", "$/(m3/s.h)"),
-    ("hydros", "plant_max_generation_dual", "$/MWh"),
-    ("hydros", "filling_target_dual", "$/hm3"),
-    ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
-    ("hydros", "storage_bounds_dual", "$/hm3"),
-    ("thermals", "generation_bounds_dual", "$/MWh"),
-    ("hydro_bus_generation", "min_turbine_dual", "$/(m3/s.h)"),
-    ("hydro_bus_generation", "min_generation_dual", "$/MWh"),
-    ("hydro_bus_generation", "turbine_bounds_dual", "$/(m3/s.h)"),
-    ("exchanges", "direct_flow_bounds_dual", "$/MWh"),
-    ("exchanges", "reverse_flow_bounds_dual", "$/MWh"),
+    ("hydros", "min_outflow_marginal_cost_per_hm3", "$/hm3"),
+    ("hydros", "max_outflow_benefit_per_hm3", "$/hm3"),
+    ("hydros", "min_turbined_marginal_cost_per_hm3", "$/hm3"),
+    ("hydros", "max_turbined_benefit_per_hm3", "$/hm3"),
+    ("hydros", "min_generation_marginal_cost_per_mwh", "$/MWh"),
+    ("hydros", "max_generation_benefit_per_mwh", "$/MWh"),
+    ("hydros", "min_storage_marginal_cost_per_hm3", "$/hm3"),
+    ("hydros", "max_storage_benefit_per_hm3", "$/hm3"),
+    ("hydros", "filling_target_marginal_cost_per_hm3", "$/hm3"),
+    ("hydros", "evaporation_marginal_cost_per_hm3", "$/hm3"),
+    ("thermals", "min_generation_marginal_cost_per_mwh", "$/MWh"),
+    ("thermals", "max_generation_benefit_per_mwh", "$/MWh"),
+    ("thermals", "anticipated_decision_benefit_per_mwh", "$/MWh"),
+    ("thermals", "anticipated_committed_benefit_per_mwh", "$/MWh"),
+    (
+        "hydro_bus_generation",
+        "min_turbined_marginal_cost_per_hm3",
+        "$/hm3",
+    ),
+    (
+        "hydro_bus_generation",
+        "max_turbined_benefit_per_hm3",
+        "$/hm3",
+    ),
+    (
+        "hydro_bus_generation",
+        "min_generation_marginal_cost_per_mwh",
+        "$/MWh",
+    ),
+    (
+        "hydro_bus_generation",
+        "max_generation_benefit_per_mwh",
+        "$/MWh",
+    ),
+    ("exchanges", "direct_exchange_benefit_per_mwh", "$/MWh"),
+    ("exchanges", "reverse_exchange_benefit_per_mwh", "$/MWh"),
+    (
+        "anticipated_lanes",
+        "anticipated_decision_benefit_per_mwh",
+        "$/MWh",
+    ),
+    (
+        "anticipated_in_transit",
+        "committed_benefit_per_mwh",
+        "$/MWh",
+    ),
     ("convergence", "lower_bound", "$"),
     ("convergence", "upper_bound", "$"),
     ("convergence", "upper_bound_std", "$"),
@@ -377,9 +407,12 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("fpha_deviation_points", "deviation", "MW"),
     ("bounds", "bound_value", VARIES),
     ("generic_violations", "slack_value", VARIES),
+    ("generic_violations", "bound_lower_marginal_cost", VARIES),
+    ("generic_violations", "bound_upper_benefit", VARIES),
+    ("in_transit", "in_transit_water_value_per_hm3", "$/hm3"),
     ("generic_activation", "bound_lower", VARIES),
     ("generic_activation", "bound_upper", VARIES),
-    ("other_duals", "dual", VARIES),
+    ("fpha_active_planes", "plane_benefit_per_mwh", "$/MWh"),
     ("generic_constraint_rows", "bound_lower", VARIES),
     ("generic_constraint_rows", "bound_upper", VARIES),
     ("generic_constraint_rows", "slack_penalty", VARIES),
@@ -703,53 +736,87 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "hydros",
-        "evaporation_dual",
-        "Dual of the plant's evaporation row, divided by the hours of its block, or of the stage on a parallel stage; null without evaporation or when the evaporation family is not exported",
+        "min_outflow_marginal_cost_per_hm3",
+        "Cost increase per additional hm3 of minimum outflow in the block; never negative, \
+         0 where the minimum does not bind; null before the plant starts filling, outside \
+         its operating window or when the hydro_outflow family is not exported",
     ),
     (
         "hydros",
-        "min_outflow_dual",
-        "Dual of the plant's minimum-outflow row, divided by the block hours; null when the min_outflow family is not exported",
+        "max_outflow_benefit_per_hm3",
+        "Cost decrease per additional hm3 of maximum outflow in the block; never negative, \
+         0 where the maximum does not bind; null where no maximum is declared, before the \
+         plant starts filling, outside its operating window or when the hydro_outflow \
+         family is not exported",
     ),
     (
         "hydros",
-        "max_outflow_dual",
-        "Dual of the plant's maximum-outflow row, divided by the block hours; null when the max_outflow family is not exported",
+        "min_turbined_marginal_cost_per_hm3",
+        "Cost increase per additional hm3 of minimum turbined flow in the block; never \
+         negative, 0 where the minimum does not bind; for a plant with units on several \
+         buses, null where the plant's total has no such limit of its own at the stage; \
+         null while the plant is not operating at the stage or when the hydro_turbined \
+         family is not exported",
     ),
     (
         "hydros",
-        "plant_min_turbine_dual",
-        "Dual of the plant's minimum turbined-flow row, divided by the block hours; null without that row or when the plant_min_turbine family is not exported",
+        "max_turbined_benefit_per_hm3",
+        "Cost decrease per additional hm3 of maximum turbined flow in the block; never \
+         negative, 0 where the maximum does not bind; with constant productivity the \
+         generation maximum is part of this limit; for a plant with units on several buses, \
+         null where the plant's total has no such limit of its own at the stage; null while \
+         the plant is not operating at the stage or when the hydro_turbined family is not \
+         exported",
     ),
     (
         "hydros",
-        "plant_min_generation_dual",
-        "Dual of the plant's minimum generation row, divided by the block hours; null without that row or when the plant_min_generation family is not exported",
+        "min_generation_marginal_cost_per_mwh",
+        "Cost increase per additional MWh of minimum generation; never negative, 0 where \
+         the minimum does not bind; for a plant with units on several buses, null where the \
+         plant's total has no such limit of its own at the stage; null while the plant is \
+         not operating at the stage or when the hydro_generation family is not exported",
     ),
     (
         "hydros",
-        "plant_max_turbine_dual",
-        "Dual of the plant's maximum turbined-flow row, divided by the block hours; null without that row or when the plant_max_turbine family is not exported",
+        "max_generation_benefit_per_mwh",
+        "Cost decrease per additional MWh of maximum generation; never negative, 0 where \
+         the maximum does not bind; null for a plant with constant productivity on one bus, \
+         whose price is in max_turbined_benefit_per_hm3; for a plant with units on several \
+         buses, null where the plant's total has no such limit of its own at the stage; \
+         null while the plant is not operating at the stage or when the hydro_generation \
+         family is not exported",
     ),
     (
         "hydros",
-        "plant_max_generation_dual",
-        "Dual of the plant's maximum generation row, divided by the block hours; null without that row or when the plant_max_generation family is not exported",
+        "min_storage_marginal_cost_per_hm3",
+        "Cost increase per additional hm3 of minimum storage, at the end of the block on a \
+         chronological stage and at the end of the stage on a parallel stage; after a \
+         filling, the minimum holds at the end of the stage and its price repeats on every \
+         block; never negative, 0 where the minimum does not bind; null while the plant is \
+         not operating at the stage or when the hydro_storage family is not exported",
     ),
     (
         "hydros",
-        "filling_target_dual",
-        "Dual of the plant's filling-target row, repeated on every block row; null without that row or when the filling_target family is not exported",
+        "max_storage_benefit_per_hm3",
+        "Cost decrease per additional hm3 of maximum storage, at the end of the block on a \
+         chronological stage and at the end of the stage on a parallel stage; never \
+         negative, 0 where the maximum does not bind; null before the plant starts filling, \
+         outside its operating window or when the hydro_storage family is not exported",
     ),
     (
         "hydros",
-        "filled_min_storage_floor_dual",
-        "Dual of the plant's minimum-storage floor row after filling, repeated on every block row; null without that row or when the filled_min_storage_floor family is not exported",
+        "filling_target_marginal_cost_per_hm3",
+        "Cost increase per additional hm3 of the stage's filling target, repeated on every \
+         block; never negative, 0 where the target does not bind; null while the plant is \
+         not filling or when the filling_target family is not exported",
     ),
     (
         "hydros",
-        "storage_bounds_dual",
-        "Reduced cost of the storage column at the end of the block on a chronological stage, not the stage's final storage, and at the end of the stage on a parallel stage: the price of the active storage bound; null when the storage_bounds family is not exported",
+        "evaporation_marginal_cost_per_hm3",
+        "Cost increase per additional hm3 evaporated, in the block on a chronological stage \
+         and in the stage on a parallel stage; negative where evaporating more lowers the \
+         cost; null without evaporation or when the hydro_evaporation family is not \
+         exported",
     ),
     ("hydro_bus_generation", "stage_id", "Stage index"),
     (
@@ -768,18 +835,37 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "hydro_bus_generation",
-        "min_turbine_dual",
-        "Dual of the cell's minimum turbined-flow row, divided by the block hours; null when the min_turbine family is not exported",
+        "min_turbined_marginal_cost_per_hm3",
+        "Cost increase per additional hm3 of the bus's minimum turbined flow in the block; \
+         never negative, 0 where the minimum does not bind; in a plant with several cells it \
+         is also 0 where the cell minimum is violated while the whole plant is below its own \
+         minimum, and the violation cost is then in the plant's row of hydros; null while the \
+         plant is not operating at the stage or when the hydro_turbined family is not exported",
     ),
     (
         "hydro_bus_generation",
-        "min_generation_dual",
-        "Dual of the cell's minimum generation row, divided by the block hours; null when the min_generation family is not exported",
+        "max_turbined_benefit_per_hm3",
+        "Cost decrease per additional hm3 of the bus's maximum turbined flow in the block; \
+         never negative, 0 where the maximum does not bind; with constant productivity the \
+         generation maximum is part of this limit; null while the plant is not operating at \
+         the stage or when the hydro_turbined family is not exported",
     ),
     (
         "hydro_bus_generation",
-        "turbine_bounds_dual",
-        "Reduced cost of the cell's turbine column, divided by the block hours: the price of the active turbined-flow bound; null when the cell_turbine_bounds family is not exported",
+        "min_generation_marginal_cost_per_mwh",
+        "Cost increase per additional MWh of the bus's minimum generation; never negative, \
+         0 where the minimum does not bind; in a plant with several cells it is also 0 where \
+         the cell minimum is violated while the whole plant is below its own minimum, and the \
+         violation cost is then in the plant's row of hydros; null while the plant is not \
+         operating at the stage or when the hydro_generation family is not exported",
+    ),
+    (
+        "hydro_bus_generation",
+        "max_generation_benefit_per_mwh",
+        "Cost decrease per additional MWh of the bus's maximum generation; never negative, \
+         0 where the maximum does not bind; null for a plant with constant productivity, \
+         whose price is in max_turbined_benefit_per_hm3, while the plant is not operating \
+         at the stage or when the hydro_generation family is not exported",
     ),
     ("thermals", "stage_id", "Stage index"),
     (
@@ -809,8 +895,32 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ("thermals", "operative_state_code", "Operative state code"),
     (
         "thermals",
-        "generation_bounds_dual",
-        "Reduced cost of the generation column, divided by the block hours: the price of the active generation bound; null when the thermal_generation_bounds family is not exported",
+        "min_generation_marginal_cost_per_mwh",
+        "Cost increase per additional MWh of minimum generation; never negative, 0 where the \
+         minimum does not bind; null outside the commissioning window of the plant or when the \
+         thermal_generation family is not exported",
+    ),
+    (
+        "thermals",
+        "max_generation_benefit_per_mwh",
+        "Cost decrease per additional MWh of maximum generation; never negative, 0 where the \
+         maximum does not bind; null outside the commissioning window of the plant or when the \
+         thermal_generation family is not exported",
+    ),
+    (
+        "thermals",
+        "anticipated_decision_benefit_per_mwh",
+        "Cost decrease per additional MWh delivered by the commitment decided at this stage for a \
+         study stage, negative where more delivery raises the cost; a stage value repeated on every \
+         block row, which does not add up over blocks; null without such a decision",
+    ),
+    (
+        "thermals",
+        "anticipated_committed_benefit_per_mwh",
+        "Cost decrease per additional MWh of the commitment delivered at this stage, negative where \
+         more delivery raises the cost; includes the part of the generation limit prices that all \
+         blocks share, so it is not to be added to them; a stage value repeated on every block \
+         row, which does not add up over blocks; null without such a commitment",
     ),
     ("exchanges", "stage_id", "Stage index"),
     (
@@ -848,13 +958,15 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "exchanges",
-        "direct_flow_bounds_dual",
-        "Reduced cost of the direct-flow column, divided by the block hours: the price of the active direct flow bound; null when the exchange_benefit family is not exported",
+        "direct_exchange_benefit_per_mwh",
+        "Cost decrease per additional MWh of direct line capacity; never negative, 0 where the \
+         capacity does not bind; null outside the commissioning window of the line",
     ),
     (
         "exchanges",
-        "reverse_flow_bounds_dual",
-        "Reduced cost of the reverse-flow column, divided by the block hours: the price of the active reverse flow bound; null when the exchange_benefit family is not exported",
+        "reverse_exchange_benefit_per_mwh",
+        "Cost decrease per additional MWh of reverse line capacity; never negative, 0 where the \
+         capacity does not bind; null outside the commissioning window of the line",
     ),
     ("buses", "stage_id", "Stage index"),
     ("buses", "block_id", "Block index within stage (nullable)"),
@@ -993,6 +1105,12 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "End date of that stage (exclusive; null past the post-study water calendar)",
     ),
     (
+        "in_transit",
+        "in_transit_water_value_per_hm3",
+        "Value of one more hm3 in this bucket, signed like hydros.water_value_per_hm3; null \
+         where the lag has no LP row at the stage",
+    ),
+    (
         "transit_seed",
         "hydro_id",
         "Upstream entity identifier whose release the window covers",
@@ -1033,6 +1151,22 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "slack_cost",
         "Constraint slack penalty cost",
     ),
+    (
+        "generic_violations",
+        "bound_lower_marginal_cost",
+        "Cost increase per additional unit of the lower bound; never negative; null on a row \
+         without a lower bound and on an inactive row; divided by the row's hours only when \
+         slack_penalty_basis in generic_constraints/rows.parquet is per_hour; in the unit of \
+         the constraint identified by constraint_id",
+    ),
+    (
+        "generic_violations",
+        "bound_upper_benefit",
+        "Cost decrease per additional unit of the upper bound; never negative; null on a row \
+         without an upper bound and on an inactive row; divided by the row's hours only when \
+         slack_penalty_basis in generic_constraints/rows.parquet is per_hour; in the unit of \
+         the constraint identified by constraint_id",
+    ),
     ("generic_activation", "stage_id", "Stage index"),
     (
         "generic_activation",
@@ -1062,54 +1196,36 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Upper bound of the constraint row, NULL on an inactive row or where the row has \
          no upper side; its unit is that of the constraint identified by constraint_id",
     ),
-    ("other_duals", "stage_id", "Stage index"),
+    ("fpha_active_planes", "stage_id", "Stage index"),
+    ("fpha_active_planes", "block_id", "Block index within stage"),
+    ("fpha_active_planes", "hydro_id", "Hydro plant identifier"),
     (
-        "other_duals",
-        "block_id",
-        "Block index within stage; NULL on a row that holds for every block of the stage",
+        "fpha_active_planes",
+        "bus_id",
+        "Bus identifier of the hydro cell",
     ),
     (
-        "other_duals",
-        "family",
-        "The exports.duals family of the LP row, such as generic_constraint; the \
-         anticipated_dispatch family writes anticipated_maturity, anticipated_decision and \
-         anticipated_carry rows",
+        "fpha_active_planes",
+        "plane_id",
+        "Plane identifier, as in hydro_models/fpha_hyperplanes",
     ),
     (
-        "other_duals",
-        "entity_id",
-        "The entity the row belongs to, such as the generic constraint identifier; on a \
-         travel_time row, the downstream hydro that receives the water. NULL where the \
-         family has no entity",
+        "fpha_active_planes",
+        "plane_benefit_per_mwh",
+        "Cost decrease per additional MWh the plane allows; a plane whose price is zero has no row",
+    ),
+    ("cut_weights", "stage_id", "Stage index"),
+    (
+        "cut_weights",
+        "slot_index",
+        "The slot_index of the cut's record in the policy files",
     ),
     (
-        "other_duals",
-        "cell",
-        "Bus identifier of the entity's cell the row belongs to, such as the bus of a \
-         hydro cell on an fpha plane row; NULL where the family has no cell",
-    ),
-    (
-        "other_duals",
-        "element",
-        "The row's element within its entity or cell, such as a plane or a cut slot; on a \
-         travel_time row, the lag; on an anticipated_carry row, the 0-based position of the \
-         delivery stage, past the last study stage when delivery falls after the horizon. \
-         NULL where the family has no element",
-    ),
-    (
-        "other_duals",
-        "dual",
-        "Dual of the LP row times the cost scale factor, in the sign the solver returns; \
-         divided by the row's hours on a rate row. Its unit is currency per unit of the row: \
-         the unit column, or on a generic_constraint row, whose unit column is NULL, the \
-         unit of the constraint, divided by hours only when its slack is priced per_hour, by \
-         family. A cuts row's dual is a pure number, without the cost scale factor",
-    ),
-    (
-        "other_duals",
-        "unit",
-        "Unit of the LP row; NULL on a generic_constraint row, whose unit is that of the \
-         constraint, and on a cuts row, whose dual has no unit",
+        "cut_weights",
+        "weight",
+        "Dual of the cut's LP row, without the cost scale factor; 0 on a cut that does not bind. \
+         The weights of a node sum to the discount factor from its stage to the next where \
+         its future cost is above 0, and to no more than that factor where it is 0",
     ),
     (
         "scenario_summary",
@@ -1525,6 +1641,40 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "anticipated_lanes",
         "delivery_end_date",
         "End date of the delivery stage (exclusive)",
+    ),
+    (
+        "anticipated_lanes",
+        "anticipated_decision_benefit_per_mwh",
+        "Cost decrease per additional MWh delivered by the commitment decided for this post-study \
+         stage, negative where more delivery raises the cost; null without a decision row",
+    ),
+    ("anticipated_in_transit", "stage_id", "Stage index"),
+    (
+        "anticipated_in_transit",
+        "thermal_id",
+        "Anticipated thermal plant identifier",
+    ),
+    (
+        "anticipated_in_transit",
+        "delivery_start_date",
+        "Start date of the delivery stage, which can be after the study's last stage",
+    ),
+    (
+        "anticipated_in_transit",
+        "delivery_end_date",
+        "End date of the delivery stage (exclusive)",
+    ),
+    (
+        "anticipated_in_transit",
+        "committed_mw",
+        "Power committed in an earlier stage for delivery in a later one; 0 for a delivery outside \
+         the plant's operating window",
+    ),
+    (
+        "anticipated_in_transit",
+        "committed_benefit_per_mwh",
+        "Cost decrease per additional MWh committed for the delivery stage, negative where more \
+         delivery raises the cost",
     ),
     ("generic_constraint_rows", "stage_id", "Study stage id"),
     (
@@ -3293,8 +3443,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 309,
-            "variables.csv must have exactly 309 data rows (one per column across all schemas)"
+            row_count, 328,
+            "variables.csv must have exactly 328 data rows (one per column across all schemas)"
         );
     }
 
@@ -3349,7 +3499,8 @@ mod tests {
                 "transit_seed",
                 "generic_violations",
                 "generic_activation",
-                "other_duals",
+                "fpha_active_planes",
+                "cut_weights",
                 "paths",
                 "scenario_summary",
                 "convergence",
@@ -3359,6 +3510,7 @@ mod tests {
                 "retry_histogram",
                 "fixed_delivery",
                 "anticipated_lanes",
+                "anticipated_in_transit",
             ],
             "every variables.csv file label must name an output a run writes, never a case \
              input under system/, scenarios/ or constraints/"
@@ -3462,6 +3614,7 @@ mod tests {
             ("carried_committed_mw", "f64"),
             ("delivery_start_date", "date32"),
             ("delivery_end_date", "date32"),
+            ("anticipated_decision_benefit_per_mwh", "f64"),
         ]
         .map(|(column, ty)| (column.to_string(), ty.to_string()));
         assert_eq!(variables_csv_columns_of("anticipated_lanes"), expected);
@@ -3543,7 +3696,7 @@ mod tests {
             );
             expected_rows += added.len();
         }
-        assert_eq!(datasets, 18, "the export has 18 datasets");
+        assert_eq!(datasets, 20, "the export has 20 datasets");
         assert_eq!(rows.len(), expected_rows);
 
         let paths: Vec<&str> = rows
@@ -4403,22 +4556,52 @@ mod tests {
         ("hydros", "water_value_per_hm3", "$/hm3"),
         ("hydros", "tailrace_level_m", "m"),
         ("hydros", "net_head_m", "m"),
-        ("hydros", "evaporation_dual", "$/(m3/s.h)"),
-        ("hydros", "min_outflow_dual", "$/(m3/s.h)"),
-        ("hydros", "max_outflow_dual", "$/(m3/s.h)"),
-        ("hydros", "plant_min_turbine_dual", "$/(m3/s.h)"),
-        ("hydros", "plant_min_generation_dual", "$/MWh"),
-        ("hydros", "plant_max_turbine_dual", "$/(m3/s.h)"),
-        ("hydros", "plant_max_generation_dual", "$/MWh"),
-        ("hydros", "filling_target_dual", "$/hm3"),
-        ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
-        ("hydros", "storage_bounds_dual", "$/hm3"),
-        ("thermals", "generation_bounds_dual", "$/MWh"),
-        ("hydro_bus_generation", "min_turbine_dual", "$/(m3/s.h)"),
-        ("hydro_bus_generation", "min_generation_dual", "$/MWh"),
-        ("hydro_bus_generation", "turbine_bounds_dual", "$/(m3/s.h)"),
-        ("exchanges", "direct_flow_bounds_dual", "$/MWh"),
-        ("exchanges", "reverse_flow_bounds_dual", "$/MWh"),
+        ("hydros", "min_outflow_marginal_cost_per_hm3", "$/hm3"),
+        ("hydros", "max_outflow_benefit_per_hm3", "$/hm3"),
+        ("hydros", "min_turbined_marginal_cost_per_hm3", "$/hm3"),
+        ("hydros", "max_turbined_benefit_per_hm3", "$/hm3"),
+        ("hydros", "min_generation_marginal_cost_per_mwh", "$/MWh"),
+        ("hydros", "max_generation_benefit_per_mwh", "$/MWh"),
+        ("hydros", "min_storage_marginal_cost_per_hm3", "$/hm3"),
+        ("hydros", "max_storage_benefit_per_hm3", "$/hm3"),
+        ("hydros", "filling_target_marginal_cost_per_hm3", "$/hm3"),
+        ("hydros", "evaporation_marginal_cost_per_hm3", "$/hm3"),
+        ("thermals", "min_generation_marginal_cost_per_mwh", "$/MWh"),
+        ("thermals", "max_generation_benefit_per_mwh", "$/MWh"),
+        ("thermals", "anticipated_decision_benefit_per_mwh", "$/MWh"),
+        ("thermals", "anticipated_committed_benefit_per_mwh", "$/MWh"),
+        (
+            "hydro_bus_generation",
+            "min_turbined_marginal_cost_per_hm3",
+            "$/hm3",
+        ),
+        (
+            "hydro_bus_generation",
+            "max_turbined_benefit_per_hm3",
+            "$/hm3",
+        ),
+        (
+            "hydro_bus_generation",
+            "min_generation_marginal_cost_per_mwh",
+            "$/MWh",
+        ),
+        (
+            "hydro_bus_generation",
+            "max_generation_benefit_per_mwh",
+            "$/MWh",
+        ),
+        ("exchanges", "direct_exchange_benefit_per_mwh", "$/MWh"),
+        ("exchanges", "reverse_exchange_benefit_per_mwh", "$/MWh"),
+        (
+            "anticipated_lanes",
+            "anticipated_decision_benefit_per_mwh",
+            "$/MWh",
+        ),
+        (
+            "anticipated_in_transit",
+            "committed_benefit_per_mwh",
+            "$/MWh",
+        ),
         ("convergence", "lower_bound", "$"),
         ("convergence", "upper_bound", "$"),
         ("convergence", "upper_bound_std", "$"),
@@ -4433,9 +4616,12 @@ mod tests {
         ("fpha_deviation_points", "deviation", "MW"),
         ("bounds", "bound_value", "varies"),
         ("generic_violations", "slack_value", "varies"),
+        ("generic_violations", "bound_lower_marginal_cost", "varies"),
+        ("generic_violations", "bound_upper_benefit", "varies"),
+        ("in_transit", "in_transit_water_value_per_hm3", "$/hm3"),
         ("generic_activation", "bound_lower", "varies"),
         ("generic_activation", "bound_upper", "varies"),
-        ("other_duals", "dual", "varies"),
+        ("fpha_active_planes", "plane_benefit_per_mwh", "$/MWh"),
         ("generic_constraint_rows", "bound_lower", "varies"),
         ("generic_constraint_rows", "bound_upper", "varies"),
         ("generic_constraint_rows", "slack_penalty", "varies"),
@@ -4608,18 +4794,20 @@ mod tests {
             ],
         ),
         (
-            "other_duals",
+            "fpha_active_planes",
             &[
                 "scenario_id",
                 "stage_id",
                 "node_id",
                 "block_id",
-                "family",
-                "entity_id",
-                "cell",
-                "element",
-                "unit",
+                "hydro_id",
+                "bus_id",
+                "plane_id",
             ],
+        ),
+        (
+            "cut_weights",
+            &["scenario_id", "stage_id", "node_id", "slot_index", "weight"],
         ),
         ("paths", &["scenario_id", "stage_id", "node_id"]),
         ("scenario_summary", &["scenario_id", "probability"]),
@@ -4683,6 +4871,17 @@ mod tests {
         ("fixed_delivery", &["thermal_id", "start_date", "end_date"]),
         (
             "anticipated_lanes",
+            &[
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "thermal_id",
+                "delivery_start_date",
+                "delivery_end_date",
+            ],
+        ),
+        (
+            "anticipated_in_transit",
             &[
                 "scenario_id",
                 "stage_id",
@@ -4885,7 +5084,6 @@ mod tests {
             "$",
             "$/MWh",
             "$/hm3",
-            "$/(m3/s.h)",
             "MW/(m3/s)",
             "MW/hm3",
             "(m3/s)/hm3",
@@ -5005,9 +5203,18 @@ mod tests {
         const VARIES_COLUMNS: &[(&str, &str, &[&str])] = &[
             ("bounds", "bound_value", &["bound_type_code"]),
             ("generic_violations", "slack_value", &["constraint_id"]),
+            (
+                "generic_violations",
+                "bound_lower_marginal_cost",
+                &["constraint_id"],
+            ),
+            (
+                "generic_violations",
+                "bound_upper_benefit",
+                &["constraint_id"],
+            ),
             ("generic_activation", "bound_lower", &["constraint_id"]),
             ("generic_activation", "bound_upper", &["constraint_id"]),
-            ("other_duals", "dual", &["unit", "family"]),
             (
                 "generic_constraint_terms",
                 "coefficient",
@@ -5122,6 +5329,20 @@ mod tests {
             assert!(
                 description_for("hydros", column).contains("computed FPHA"),
                 "{column} must state when it is null"
+            );
+        }
+    }
+
+    #[test]
+    fn hydro_bus_generation_minimum_prices_point_to_the_plant_row_when_the_cell_minimum_is_violated()
+     {
+        for column in [
+            "min_turbined_marginal_cost_per_hm3",
+            "min_generation_marginal_cost_per_mwh",
+        ] {
+            assert!(
+                description_for("hydro_bus_generation", column).contains("plant's row of hydros"),
+                "{column} must say where the violation cost of a cell minimum lives"
             );
         }
     }

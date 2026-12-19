@@ -884,8 +884,8 @@ mod determinism {
         setup::{ExtendedStageDates, node_graph::Traversal},
         simulate,
         simulation::{
-            EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace,
-            StudyExtractionInputs, TransitSeedInputs,
+            EntityCounts, HydroCommissioning, SimulationConfig, SimulationOutputSpec,
+            SimulationTailrace, StudyExtractionInputs, TransitSeedInputs,
         },
         test_support::{GeometryDims, StageContextFixture, geometry, permissive_state_boxes},
         train,
@@ -1436,8 +1436,10 @@ mod determinism {
         };
         let entity_counts = EntityCounts {
             hydro_ids: vec![1, 2, 3],
+            hydro_commissioning: vec![HydroCommissioning::default(); 3],
             hydro_productivities: vec![1.0, 1.0, 1.0],
             thermal_ids: vec![],
+            thermal_windows: vec![],
             line_ids: vec![],
             bus_ids: vec![0],
             pumping_station_ids: vec![],
@@ -1535,6 +1537,7 @@ mod determinism {
                             pumping_consumption_mw_per_m3s: &[],
                             contract_prices_per_stage: &vec![Vec::new(); fx.n_stages],
                             line_capacities_per_stage: &vec![Vec::new(); fx.n_stages],
+                            delivery_total_hours: &[],
                             contract_slots: &[],
                             diversion_upstream: &HashMap::new(),
                             tailrace: &SimulationTailrace::default(),

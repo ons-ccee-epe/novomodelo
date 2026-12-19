@@ -32,7 +32,9 @@ use crate::{
     simulation::{
         config::SimulationConfig,
         error::SimulationError,
-        extraction::{EntityCounts, SimStageIds, StudyExtractionInputs, TransitSeedInputs},
+        extraction::{
+            EntityCounts, HydroCommissioning, SimStageIds, StudyExtractionInputs, TransitSeedInputs,
+        },
         state::{SimulationInputs, SimulationState},
         tailrace::SimulationTailrace,
     },
@@ -279,8 +281,10 @@ impl SolverInterface for MockSolver {
 fn entity_counts_1_hydro() -> EntityCounts {
     EntityCounts {
         hydro_ids: vec![1],
+        hydro_commissioning: vec![HydroCommissioning::default(); 1],
         hydro_productivities: vec![1.0],
         thermal_ids: vec![],
+        thermal_windows: vec![],
         line_ids: vec![],
         bus_ids: vec![],
         pumping_station_ids: vec![],
@@ -672,6 +676,7 @@ fn simulation_load_patches_applied() {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new()],
                 line_capacities_per_stage: &[Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -833,6 +838,7 @@ fn simulation_no_load_buses_patches_only_inflow_rows() {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new()],
                 line_capacities_per_stage: &[Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -939,6 +945,7 @@ fn simulation_reports_the_declared_stage_ids_of_the_study() {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new(), Vec::new()],
                 line_capacities_per_stage: &[Vec::new(), Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -1060,6 +1067,7 @@ fn simulation_state_set_profile_reaches_current_profile_after_run() {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new()],
                 line_capacities_per_stage: &[Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -1162,6 +1170,7 @@ fn loaded_template(
                     pumping_consumption_mw_per_m3s: &[],
                     contract_prices_per_stage: &[Vec::new()],
                     line_capacities_per_stage: &[Vec::new()],
+                    delivery_total_hours: &[],
                     contract_slots: &[],
                     diversion_upstream: &HashMap::new(),
                     tailrace: &SimulationTailrace::default(),
@@ -1317,6 +1326,7 @@ fn simulation_inflow_extraction_unaffected() {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new()],
                 line_capacities_per_stage: &[Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -1553,6 +1563,7 @@ fn simulation_truncation_keeps_the_raw_rhs_and_fixes_the_slack_bounds() {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new()],
                 line_capacities_per_stage: &[Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -1679,6 +1690,7 @@ fn simulation_none_method_produces_raw_negative_noise() {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new()],
                 line_capacities_per_stage: &[Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),
@@ -2019,6 +2031,7 @@ mod dcs_simulation {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new()],
                 line_capacities_per_stage: &[Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &diversion,
                 tailrace: &SimulationTailrace::default(),
@@ -2418,8 +2431,10 @@ mod anticipated_ring_matches_forward_propagation {
 
         let entity_counts = EntityCounts {
             hydro_ids: Vec::new(),
+            hydro_commissioning: vec![],
             hydro_productivities: Vec::new(),
             thermal_ids: Vec::new(),
+            thermal_windows: Vec::new(),
             line_ids: Vec::new(),
             bus_ids: Vec::new(),
             pumping_station_ids: Vec::new(),
@@ -2447,6 +2462,7 @@ mod anticipated_ring_matches_forward_propagation {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new(), Vec::new(), Vec::new()],
                 line_capacities_per_stage: &[Vec::new(), Vec::new(), Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &diversion,
                 tailrace: &SimulationTailrace::default(),
@@ -2826,7 +2842,7 @@ mod scenario_assembly {
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
-            duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
+            limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
         }
     }
 
@@ -2852,8 +2868,10 @@ mod scenario_assembly {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         }
     }
 
@@ -2889,6 +2907,7 @@ mod scenario_assembly {
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &[Vec::new(), Vec::new()],
                 line_capacities_per_stage: &[Vec::new(), Vec::new()],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &diversion,
                 tailrace: &SimulationTailrace::default(),

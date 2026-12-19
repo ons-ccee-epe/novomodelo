@@ -1,41 +1,47 @@
-//! The price of each thermal plant's active generation bound, written into its
+//! The prices of each thermal plant's generation limits, written into its
 //! `thermals` rows.
 
+use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_io::config::{DualFamily, DualsExportConfig};
 
 use crate::lp::indexer::{BlockIdx, ThermalSys};
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
-use crate::simulation::prices::conversion::per_hour;
+use crate::simulation::prices::conversion::{per_hour, split_signed};
 use crate::simulation::types::SimulationThermalResult;
 
-/// Write the reduced cost of each generation column into `thermals`, laid out as
+/// Write the price of each generation limit into `thermals`, laid out as
 /// `extract_thermals` builds them: one run of `geometry.n_blks` rows per thermal,
 /// in system order. Left `None` when `duals` does not export the
-/// `thermal_generation_bounds` family.
-pub(crate) fn fill_thermal_generation_bounds_duals(
+/// `thermal_generation` family, and outside the plant's commissioning window, which
+/// the `[0, 0]` column bounds do not tell from a plant without capacity.
+pub(crate) fn fill_thermal_generation_limit_prices(
     thermals: &mut [SimulationThermalResult],
     view: &SolutionView<'_>,
     spec: &StageExtractionSpec<'_>,
     duals: &DualsExportConfig,
 ) {
     let n_blks = spec.geometry.n_blks;
-    if !duals.exports(DualFamily::ThermalGenerationBounds) || n_blks == 0 {
+    if !duals.exports(DualFamily::ThermalGeneration) || n_blks == 0 {
         return;
     }
-    debug_assert_eq!(
-        thermals.len(),
-        spec.entity_counts.thermal_ids.len() * n_blks
-    );
-    for (t, rows) in thermals.chunks_exact_mut(n_blks).enumerate() {
+    let windows = &spec.entity_counts.thermal_windows;
+    debug_assert_eq!(thermals.len(), windows.len() * n_blks);
+    let commissioning_stage_id = spec.study_stage_ids[spec.stage_index];
+    for (t, (rows, &(entry, exit))) in thermals.chunks_exact_mut(n_blks).zip(windows).enumerate() {
+        if !commissioning_active(entry, exit, commissioning_stage_id) {
+            continue;
+        }
         for (b, row) in rows.iter_mut().enumerate() {
             let col = spec
                 .geometry
                 .thermal_col(ThermalSys::new(t), BlockIdx::new(b));
-            row.generation_bounds_dual = Some(per_hour(
+            let (marginal_cost, benefit) = split_signed(per_hour(
                 view.reduced_costs[col],
                 spec.cost_scale_factor,
                 spec.block_hours[b],
             ));
+            row.min_generation_marginal_cost_per_mwh = Some(marginal_cost);
+            row.max_generation_benefit_per_mwh = Some(benefit);
         }
     }
 }

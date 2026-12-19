@@ -281,6 +281,7 @@ fn family_rows(family: &str, result: &SimulationScenarioResult) -> usize {
         "violations/generic" => summed(|stage| stage.generic_violations.len()),
         "generic_activation" => summed(|stage| stage.generic_activation.len()),
         "anticipated_lanes" => summed(|stage| stage.anticipated_lanes.len()),
+        "anticipated_in_transit" => summed(|stage| stage.anticipated_in_transit.len()),
         other => panic!("forward-pass family directory `{other}` has no result-vector mapping"),
     }
 }

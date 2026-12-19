@@ -24,8 +24,8 @@ use novomodelo_io::constraints::{
     parse_generic_constraint_bounds,
 };
 use novomodelo_io::output::simulation_writer::{
-    HydroBusWriteRecord, HydroWriteRecord, ScenarioWritePayload, SimulationParquetWriter,
-    StageWritePayload, write_paths,
+    HydroBusWriteRecord, HydroLimitPrices, HydroProductionPrices, HydroWriteRecord,
+    ScenarioWritePayload, SimulationParquetWriter, StageWritePayload, write_paths,
 };
 use novomodelo_io::{LoadedCase, load_case, validate_case, validate_case_with_artifacts};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -1155,7 +1155,7 @@ fn make_hydro_write_record(
         tailrace_flow_m3s: None,
         tailrace_level_m: None,
         net_head_m: None,
-        duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
+        limit_prices: HydroLimitPrices::default(),
     }
 }
 
@@ -1180,8 +1180,10 @@ fn empty_stage_write_payload(
         transit_buckets: vec![],
         generic_violations: vec![],
         generic_activation: vec![],
-        duals: vec![],
+        fpha_active_planes: vec![],
+        cut_weights: vec![],
         anticipated_lanes: vec![],
+        anticipated_in_transit: vec![],
     }
 }
 
@@ -1307,7 +1309,7 @@ fn test_split_plant_hydro_bus_generation_output_shape() {
                 bus_id: 0,
                 turbined_m3s: 42.0,
                 generation_mw: 25.0,
-                duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
+                limit_prices: HydroProductionPrices::default(),
             });
             hydro_bus_generation.push(HydroBusWriteRecord {
                 stage_id,
@@ -1317,7 +1319,7 @@ fn test_split_plant_hydro_bus_generation_output_shape() {
                 bus_id: 1,
                 turbined_m3s: 28.0,
                 generation_mw: 15.0,
-                duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
+                limit_prices: HydroProductionPrices::default(),
             });
         }
         stages.push(empty_stage_write_payload(
@@ -1484,7 +1486,7 @@ fn test_single_bus_hydro_bus_generation_output_shape() {
             bus_id: 0,
             turbined_m3s: 40.0,
             generation_mw: 20.0,
-            duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
+            limit_prices: HydroProductionPrices::default(),
         }];
         stages.push(empty_stage_write_payload(
             stage_id,

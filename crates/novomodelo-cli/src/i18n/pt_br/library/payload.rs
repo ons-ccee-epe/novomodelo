@@ -2099,10 +2099,11 @@ fn config_reason(reason: &ConfigReason) -> String {
              training.stopping_rules, de modo que a execução nunca a alcança; remova-a ou aumente \
              o limite"
         ),
-        ConfigReason::DualsExportWithoutSimulation => {
-            "as variáveis duais só são exportadas por uma execução que simula, mas \
-             simulation.enabled é false; defina simulation.enabled como true ou remova \
-             exports.duals"
+        ConfigReason::DualsExportWithoutOutput => {
+            "as variáveis duais só são exportadas por uma execução que simula ou exporta \
+             simulações forward, mas simulation.enabled é false e exports.forward_passes não está \
+             definido; defina simulation.enabled como true, defina exports.forward_passes ou \
+             remova exports.duals"
                 .to_owned()
         }
         ConfigReason::DualFamilyListEmpty => {

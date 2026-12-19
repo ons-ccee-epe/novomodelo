@@ -52,8 +52,8 @@ use novomodelo_sddp::{
     setup::{ExtendedStageDates, node_graph::Traversal},
     simulate,
     simulation::{
-        EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace,
-        StudyExtractionInputs, TransitSeedInputs,
+        EntityCounts, HydroCommissioning, SimulationConfig, SimulationOutputSpec,
+        SimulationTailrace, StudyExtractionInputs, TransitSeedInputs,
     },
     test_support::{permissive_state_boxes, template_structure::state_lag_dims},
     train,
@@ -387,8 +387,10 @@ fn build_fixture_from(spec: &FixtureSpec, inflow_method: InflowNonNegativityMeth
 
     let entity_counts = EntityCounts {
         hydro_ids: system.hydros().iter().map(|h| h.id.0).collect(),
+        hydro_commissioning: vec![HydroCommissioning::default(); system.hydros().len()],
         hydro_productivities: vec![1.0; system.hydros().len()],
         thermal_ids: vec![],
+        thermal_windows: vec![],
         line_ids: vec![],
         bus_ids: system.buses().iter().map(|b| b.id.0).collect(),
         pumping_station_ids: vec![],
@@ -604,6 +606,7 @@ fn simulate_fixture(
                 pumping_consumption_mw_per_m3s: &[],
                 contract_prices_per_stage: &vec![Vec::new(); N_STAGES],
                 line_capacities_per_stage: &vec![Vec::new(); N_STAGES],
+                delivery_total_hours: &[],
                 contract_slots: &[],
                 diversion_upstream: &HashMap::new(),
                 tailrace: &SimulationTailrace::default(),

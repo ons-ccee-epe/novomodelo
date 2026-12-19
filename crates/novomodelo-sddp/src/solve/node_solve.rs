@@ -302,7 +302,7 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
     if let Some(recording) = recording {
         record_stage(
             ws,
-            opening_solver,
+            &policy,
             ctx,
             training_ctx,
             t,
@@ -318,7 +318,7 @@ pub(crate) fn solve_stage_node<S: SolverInterface>(
 
 fn record_stage<S: SolverInterface>(
     ws: &mut SolverWorkspace<S>,
-    opening_solver: &StageOpeningSolver,
+    policy: &StagePolicy<'_>,
     ctx: &StageContext<'_>,
     training_ctx: &TrainingContext<'_>,
     t: StageIdx,
@@ -337,8 +337,14 @@ fn record_stage<S: SolverInterface>(
     // the structural rows the extraction reads.
     let mut cut_row_duals = std::mem::take(&mut ws.scratch.cut_row_duals);
     cut_row_duals.clear();
-    if extraction.duals_export.exports(DualFamily::Cuts) {
-        opening_solver.fill_cut_row_duals(ws, ctx.template(t).num_rows, &mut cut_row_duals);
+    if extraction.duals_export.exports(DualFamily::CutWeights) {
+        let first_cut_row = ctx.template(t).num_rows;
+        policy
+            .opening_solver
+            .fill_cut_row_duals(ws, first_cut_row, &mut cut_row_duals);
+        for (slot, _) in &mut cut_row_duals {
+            *slot = policy.pool.policy_slot(*slot);
+        }
     }
     ws.scratch.cut_row_duals = cut_row_duals;
     let (extraction_cost, result) = extract_sim_stage_result(

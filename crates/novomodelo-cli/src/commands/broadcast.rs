@@ -1065,9 +1065,11 @@ mod tests {
             (None, DualsExportConfig::Default {}),
             (Some(r#"{ "method": "all" }"#), DualsExportConfig::All {}),
             (
-                Some(r#"{ "method": "selected", "families": ["fpha", "exchange_benefit"] }"#),
+                Some(
+                    r#"{ "method": "selected", "families": ["fpha_active_planes", "thermal_generation"] }"#,
+                ),
                 DualsExportConfig::Selected {
-                    families: vec![DualFamily::Fpha, DualFamily::ExchangeBenefit],
+                    families: vec![DualFamily::FphaActivePlanes, DualFamily::ThermalGeneration],
                 },
             ),
         ];

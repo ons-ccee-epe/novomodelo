@@ -395,6 +395,7 @@ fn stage_extraction_of<'a>(
         pumping_consumption_mw_per_m3s: &inputs.stage_data.pumping_consumption_mw_per_m3s,
         contract_prices_per_stage: &inputs.stage_data.contract_prices_per_stage,
         line_capacities_per_stage: &inputs.stage_data.line_capacities_per_stage,
+        delivery_total_hours: inputs.stage_data.time_value.calendar().total_hours(),
         contract_slots: &inputs.stage_data.contract_slots,
         diversion_upstream: &inputs.stage_data.stage_templates.diversion_upstream,
         tailrace,

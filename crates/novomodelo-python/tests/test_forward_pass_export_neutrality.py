@@ -1,7 +1,8 @@
 """Turning on `exports.forward_passes` changes nothing a key-off run writes.
 
 Two CLI runs of the same deck, one with the key set, are compared file by file under
-the shared wall-clock masks; the key-on run may add only the export files.
+the shared wall-clock masks; the key-on run may add only the export files and the
+`duals` block of `training/metadata.json`, which the key alone writes.
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ _EXPORT_DIR = "training/forward_passes/"
 _EXPORT_DICTIONARY = "training/dictionaries/forward_passes.csv"
 # The checkpoint manifest embeds `created_at`.
 _POLICY_MANIFEST = "policy/manifest.bin"
+_TRAINING_METADATA = "training/metadata.json"
+_DUALS_BLOCK = "duals"
 
 
 def _run_deck(
@@ -87,6 +90,8 @@ def _key_off_mismatches(
                 drop_masked(json.loads(p.read_text(encoding="utf-8")), masked)
                 for p in (off_path, on_path)
             )
+            if rel == _TRAINING_METADATA:
+                on_doc.pop(_DUALS_BLOCK, None)
             mismatches.extend(json_mismatches(off_doc, on_doc, rel, sides=_SIDES))
             compared["json"] += 1
         elif rel.endswith(".parquet"):
@@ -132,9 +137,20 @@ def test_key_off_files_are_unchanged_by_the_key(
     mismatches, compared = _key_off_mismatches(off_dir, on_dir)
     print(f"compared files by kind: {dict(compared)}")
     assert not mismatches, "\n".join(mismatches)
-    assert "training/metadata.json" in relative_files(off_dir)
+    assert _TRAINING_METADATA in relative_files(off_dir)
     assert compared["json"] > 0
     assert compared["parquet"] > 0
+
+
+def test_key_alone_writes_the_duals_block_of_the_metadata(
+    neutrality_outputs: tuple[pathlib.Path, pathlib.Path],
+) -> None:
+    off_doc, on_doc = (
+        json.loads((root / _TRAINING_METADATA).read_text(encoding="utf-8"))
+        for root in neutrality_outputs
+    )
+    assert _DUALS_BLOCK not in off_doc
+    assert _DUALS_BLOCK in on_doc
 
 
 def _scale_one_value_column(root: pathlib.Path) -> tuple[str, str]:

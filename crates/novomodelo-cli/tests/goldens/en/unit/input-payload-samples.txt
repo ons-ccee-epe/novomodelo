@@ -56,9 +56,9 @@ IterationListHoldsZero = iterations start at 1; remove 0 from values
 IterationListedTwice = iteration 3 is listed more than once; list each iteration once
 IterationListNotIncreasing = values must be in increasing order, but 2 follows 4; sort the list
 IterationAboveLimit = iteration 6 is above the largest iteration_limit (5) in training.stopping_rules, so the run never reaches it; remove it or raise the limit
-DualsExportWithoutSimulation = duals are exported only by a run that simulates, but simulation.enabled is false; set simulation.enabled to true or remove exports.duals
+DualsExportWithoutOutput = duals are exported only by a run that simulates or exports forward passes, but simulation.enabled is false and exports.forward_passes is not set; set simulation.enabled to true, set exports.forward_passes or remove exports.duals
 DualFamilyListEmpty = families is empty; list at least one family, or use method default
-DualFamilyListedTwice = family travel_time is listed more than once; list each family once
+DualFamilyListedTwice = family hydro_outflow is listed more than once; list each family once
 
 # case: schema-reason.Constraints
 NoRoomForDataIds = the scalar-parameter ids leave no room for the data terms and selectors of the constraints

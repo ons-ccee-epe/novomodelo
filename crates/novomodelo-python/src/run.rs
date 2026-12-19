@@ -67,6 +67,7 @@ use novomodelo_io::ReportEntry;
 use novomodelo_io::SetupTimings;
 use novomodelo_io::SolverStatsRow;
 use novomodelo_io::TrainingOutput;
+use novomodelo_io::config::DualsExportConfig;
 use novomodelo_io::get_hostname;
 use novomodelo_io::now_iso8601;
 use novomodelo_io::output::simulation_writer::{
@@ -687,6 +688,7 @@ pub(crate) fn run_simulation_phase_py(
     setup: &mut StudySetup,
     output_dir: &Path,
     system: &System,
+    duals: &DualsExportConfig,
     training_result: &TrainingResult,
     n_threads: usize,
 ) -> Result<SimSummary, PhaseError> {
@@ -844,7 +846,7 @@ pub(crate) fn run_simulation_phase_py(
         // training-only.
         production_fit_deviation: None,
     };
-    write_simulation_results(output_dir, &sim_out, &sim_ctx)
+    write_simulation_results(output_dir, &sim_out, duals, &sim_ctx)
         .map_err(|e| format!("{OUTPUT_WRITE_ERROR_PREFIX}: simulation results output: {e}"))?;
     write_success_marker(&output_dir.join("simulation"))
         .map_err(|e| format!("{OUTPUT_WRITE_ERROR_PREFIX}: simulation success marker: {e}"))?;

@@ -141,8 +141,8 @@ use crate::{
     },
     policy::orchestration::PeriodicCheckpoint,
     risk_measure::{RiskMeasure, uniform_effective_measure},
-    simulation::EntityCounts,
     simulation::extraction::TransitSeedArc,
+    simulation::{EntityCounts, HydroCommissioning},
     stopping_rule::{StopDecision, StopMask, StoppingRule, StoppingRuleSet},
     time_value::{DeliveryCalendar, TimeValue, WaterDeliveryBasis},
     training::LoadedPolicy,
@@ -3044,8 +3044,22 @@ fn reject_recombining_node_enumeration(node_graph: &NodeGraph) -> Result<(), Sdd
 fn build_entity_counts(system: &System) -> EntityCounts {
     EntityCounts {
         hydro_ids: system.hydros().iter().map(|h| h.id.0).collect(),
+        hydro_commissioning: system
+            .hydros()
+            .iter()
+            .map(|h| HydroCommissioning {
+                filling: h.filling,
+                entry_stage_id: h.entry_stage_id,
+                exit_stage_id: h.exit_stage_id,
+            })
+            .collect(),
         hydro_productivities: vec![0.0; system.hydros().len()],
         thermal_ids: system.thermals().iter().map(|t| t.id.0).collect(),
+        thermal_windows: system
+            .thermals()
+            .iter()
+            .map(|t| (t.entry_stage_id, t.exit_stage_id))
+            .collect(),
         line_ids: system.lines().iter().map(|l| l.id.0).collect(),
         bus_ids: system.buses().iter().map(|b| b.id.0).collect(),
         pumping_station_ids: system.pumping_stations().iter().map(|p| p.id.0).collect(),
@@ -3609,7 +3623,7 @@ mod transit_seed_round_trip_tests {
                 tailrace_flow_m3s: None,
                 tailrace_level_m: None,
                 net_head_m: None,
-                duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
+                limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
             }],
             hydro_bus_generation: vec![],
             thermals: vec![],
@@ -3622,8 +3636,10 @@ mod transit_seed_round_trip_tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         }
     }
 

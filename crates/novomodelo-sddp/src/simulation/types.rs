@@ -23,9 +23,7 @@
 use chrono::NaiveDate;
 use novomodelo_core::LineBlockBounds;
 
-use novomodelo_io::output::simulation_writer::{
-    DualRowFamily, DualUnit, HydroCellDuals, HydroRowDuals,
-};
+use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroProductionPrices};
 
 use crate::setup::NodeId;
 
@@ -215,8 +213,8 @@ pub struct SimulationHydroResult {
     /// Net head in m at the block's mean storage; [`None`] with
     /// [`Self::tailrace_flow_m3s`].
     pub net_head_m: Option<f64>,
-    /// Duals of the plant's own rows; each `None` unless its family is exported.
-    pub duals: HydroRowDuals,
+    /// Prices of the plant's limits.
+    pub limit_prices: HydroLimitPrices,
 }
 
 /// Per-cell hydro dispatch result for one (stage, block, hydro, bus) tuple —
@@ -238,8 +236,8 @@ pub struct SimulationHydroBusResult {
     pub turbined_m3s: f64,
     /// Active power generation in MW.
     pub generation_mw: f64,
-    /// Duals of the cell's own rows and turbine column.
-    pub duals: HydroCellDuals,
+    /// Prices of the cell's limits.
+    pub limit_prices: HydroProductionPrices,
 }
 
 /// Thermal unit result for one (stage, block, thermal) tuple.
@@ -267,9 +265,18 @@ pub struct SimulationThermalResult {
     pub anticipated_decision_mw: Option<f64>,
     /// Operative state code for this thermal unit at this block.
     pub operative_state_code: i8,
-    /// Reduced cost of the generation column, per `MWh`; `None` when the
-    /// `thermal_generation_bounds` family is not exported.
-    pub generation_bounds_dual: Option<f64>,
+    /// Marginal cost of the minimum generation, per `MWh`; `None` outside the
+    /// plant's window or when `thermal_generation` is not exported.
+    pub min_generation_marginal_cost_per_mwh: Option<f64>,
+    /// Marginal benefit of the maximum generation, `None` as the minimum's.
+    pub max_generation_benefit_per_mwh: Option<f64>,
+    /// Signed benefit of the decision delivered in a study stage, per `MWh` of
+    /// delivery; `None` without a decision row.
+    pub anticipated_decision_benefit_per_mwh: Option<f64>,
+    /// Signed benefit of the maturing commitment, per `MWh`; `None` without a
+    /// maturity row. It includes the part of the generation limit prices that all
+    /// blocks share, so it is not to be added to them.
+    pub anticipated_committed_benefit_per_mwh: Option<f64>,
 }
 
 /// Exchange (transmission line) result for one (stage, block, line) tuple.
@@ -296,12 +303,11 @@ pub struct SimulationExchangeResult {
     pub operative_state_code: i8,
     /// Flow caps of the line at this block; `None` outside its commissioning window.
     pub capacity: Option<LineBlockBounds>,
-    /// Reduced cost of the direct-flow column, per `MWh`; `None` when the
-    /// `exchange_benefit` family is not exported.
-    pub direct_flow_bounds_dual: Option<f64>,
-    /// Reduced cost of the reverse-flow column, per `MWh`; `None` when the
-    /// `exchange_benefit` family is not exported.
-    pub reverse_flow_bounds_dual: Option<f64>,
+    /// Marginal benefit of the direct capacity, per `MWh`; `None` outside the
+    /// line's window.
+    pub direct_exchange_benefit_per_mwh: Option<f64>,
+    /// Marginal benefit of the reverse capacity, `None` as the direct one's.
+    pub reverse_exchange_benefit_per_mwh: Option<f64>,
 }
 
 /// Bus result for one (stage, block, bus) tuple.
@@ -449,6 +455,9 @@ pub struct SimulationTransitBucketResult {
     /// Day after the arrival stage's last (end exclusive); `None` exactly when
     /// `arrival_start_date` is.
     pub arrival_end_date: Option<NaiveDate>,
+    /// Dual of the bucket's definition row, signed like `water_value_per_hm3`;
+    /// `None` for a lag without an LP row at the stage.
+    pub in_transit_water_value_per_hm3: Option<f64>,
 }
 
 /// One rolling-seed release window for a declared travel-time arc's upstream
@@ -492,6 +501,10 @@ pub struct SimulationGenericViolationResult {
     pub slack_value: f64,
     /// Cost incurred for this violation.
     pub slack_cost: f64,
+    /// Cost increase per unit of lower bound; `None` without a lower bound or on an inactive row.
+    pub bound_lower_marginal_cost: Option<f64>,
+    /// Cost decrease per unit of upper bound; `None` without an upper bound or on an inactive row.
+    pub bound_upper_benefit: Option<f64>,
 }
 
 /// Generic constraint activation for one (stage, block, constraint) tuple.
@@ -513,29 +526,36 @@ pub struct SimulationGenericActivationResult {
     pub bound_upper: Option<f64>,
 }
 
-/// One exported LP dual that no entity table carries a column for.
+/// The price of one FPHA plane that binds at a hydro cell and block.
 ///
-/// Corresponds to one row in the `other_duals` output schema.
+/// Corresponds to one row in the `fpha_active_planes` output schema.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SimulationDualResult {
+pub struct SimulationFphaActivePlaneResult {
     /// Stage index (0-based).
     pub stage_id: u32,
-    /// Block index within the stage, `None` for a stage-level row.
-    pub block_id: Option<u32>,
-    /// The kind of LP row.
-    pub family: DualRowFamily,
-    /// The entity the row belongs to, where the family has one.
-    pub entity_id: Option<i32>,
-    /// The entity's cell the row belongs to, where the family has one.
-    pub cell: Option<i32>,
-    /// The row's element within the entity, where the family has one.
-    pub element: Option<i32>,
-    /// The dual in the solver's sign, times the cost scale factor except on a
-    /// cuts row, whose dual is a pure number.
-    pub dual: f64,
-    /// The unit of the row; `None` on a generic-constraint row, whose unit is the
-    /// constraint's, and on a cuts row.
-    pub unit: Option<DualUnit>,
+    /// Block index within the stage.
+    pub block_id: u32,
+    /// Hydro plant entity ID.
+    pub hydro_id: i32,
+    /// Bus of the hydro cell.
+    pub bus_id: i32,
+    /// The plane's declared id, or its position when the planes were computed.
+    pub plane_id: i32,
+    /// Benefit of relaxing the plane, per `MWh`; never zero.
+    pub plane_benefit_per_mwh: f64,
+}
+
+/// The weight of one cut in the stage's solution.
+///
+/// Corresponds to one row in the `cut_weights` output schema.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SimulationCutWeightResult {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// The `slot_index` of the cut's record in the policy files.
+    pub slot_index: u32,
+    /// Dual of the cut's LP row: a pure number, without the cost scale factor.
+    pub weight: f64,
 }
 
 /// Post-horizon commitment lane result for one resolved post-study lane, one
@@ -563,6 +583,28 @@ pub struct SimulationAnticipatedLaneResult {
     pub delivery_start_date: NaiveDate,
     /// Day after the delivery stage's last (end exclusive).
     pub delivery_end_date: NaiveDate,
+    /// Signed benefit of the deposited decision, per `MWh` of delivery; `None`
+    /// without a decision row.
+    pub anticipated_decision_benefit_per_mwh: Option<f64>,
+}
+
+/// A commitment decided in an earlier stage and not yet delivered at this one.
+///
+/// Corresponds to one row in the `anticipated_in_transit` output schema.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SimulationAnticipatedInTransitResult {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Thermal unit entity ID.
+    pub thermal_id: i32,
+    /// First day of the delivery stage.
+    pub delivery_start_date: NaiveDate,
+    /// Day after the delivery stage's last (end exclusive).
+    pub delivery_end_date: NaiveDate,
+    /// Committed power in MW.
+    pub committed_mw: f64,
+    /// Signed benefit of the commitment, per `MWh` of delivery.
+    pub committed_benefit_per_mwh: f64,
 }
 
 /// All simulation results for a single stage within one scenario.
@@ -613,11 +655,16 @@ pub struct SimulationStageResult {
     pub generic_violations: Vec<SimulationGenericViolationResult>,
     /// Generic constraint activation records for this stage, one per row its solve bounds.
     pub generic_activation: Vec<SimulationGenericActivationResult>,
-    /// Exported dual records for this stage.
-    pub duals: Vec<SimulationDualResult>,
+    /// FPHA planes whose price differs from zero at this stage, by plant, cell,
+    /// block and plane.
+    pub fpha_active_planes: Vec<SimulationFphaActivePlaneResult>,
+    /// Cut weights of this stage, one per cut row of its LP, in LP row order.
+    pub cut_weights: Vec<SimulationCutWeightResult>,
     /// Post-horizon commitment lane records for this stage.
     /// Empty except at a declared window's own in-study decider stage.
     pub anticipated_lanes: Vec<SimulationAnticipatedLaneResult>,
+    /// Commitments in transit at this stage, by thermal, then by delivery.
+    pub anticipated_in_transit: Vec<SimulationAnticipatedInTransitResult>,
 }
 
 /// Per-category cost totals for one scenario, summed across all stages.
@@ -810,7 +857,7 @@ mod tests {
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
-            duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
+            limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
         };
 
         assert_eq!(r.hydro_id, 5);
@@ -873,7 +920,7 @@ mod tests {
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
-            duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
+            limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
         };
 
         let json = serde_json::to_string(&original).expect("serialize");
@@ -960,7 +1007,10 @@ mod tests {
             anticipated_committed_mw: Some(250.0),
             anticipated_decision_mw: Some(200.0),
             operative_state_code: 1,
-            generation_bounds_dual: None,
+            min_generation_marginal_cost_per_mwh: None,
+            max_generation_benefit_per_mwh: None,
+            anticipated_decision_benefit_per_mwh: None,
+            anticipated_committed_benefit_per_mwh: None,
         };
         assert!(anticipated.is_anticipated);
         assert_eq!(anticipated.anticipated_committed_mw, Some(250.0));
@@ -976,7 +1026,10 @@ mod tests {
             anticipated_committed_mw: None,
             anticipated_decision_mw: None,
             operative_state_code: 1,
-            generation_bounds_dual: None,
+            min_generation_marginal_cost_per_mwh: None,
+            max_generation_benefit_per_mwh: None,
+            anticipated_decision_benefit_per_mwh: None,
+            anticipated_committed_benefit_per_mwh: None,
         };
         assert!(!non_anticipated.is_anticipated);
         assert_eq!(non_anticipated.anticipated_committed_mw, None);
@@ -994,8 +1047,8 @@ mod tests {
             exchange_cost: 10.0,
             operative_state_code: 1,
             capacity: None,
-            direct_flow_bounds_dual: None,
-            reverse_flow_bounds_dual: None,
+            direct_exchange_benefit_per_mwh: None,
+            reverse_exchange_benefit_per_mwh: None,
         };
 
         assert_eq!(r.stage_id, 0);
@@ -1118,6 +1171,7 @@ mod tests {
             delayed_arrival_hm3: 3.0,
             arrival_start_date: None,
             arrival_end_date: None,
+            in_transit_water_value_per_hm3: None,
         };
 
         assert_eq!(r.stage_id, 4);
@@ -1135,6 +1189,8 @@ mod tests {
             constraint_id: 15,
             slack_value: 5.0,
             slack_cost: 50.0,
+            bound_lower_marginal_cost: None,
+            bound_upper_benefit: Some(2.0),
         };
 
         assert_eq!(r.stage_id, 3);
@@ -1153,7 +1209,8 @@ mod tests {
             bus_id: 12,
             turbined_m3s: 30.0,
             generation_mw: 15.0,
-            duals: novomodelo_io::output::simulation_writer::HydroCellDuals::default(),
+            limit_prices: novomodelo_io::output::simulation_writer::HydroProductionPrices::default(
+            ),
         };
 
         assert_eq!(r.stage_id, 0);
@@ -1182,8 +1239,10 @@ mod tests {
             transit_buckets: vec![],
             generic_violations: vec![],
             generic_activation: vec![],
-            duals: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
             anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
         };
 
         assert!(stage.pumping_stations.is_empty());
@@ -1220,8 +1279,10 @@ mod tests {
                 transit_buckets: vec![],
                 generic_violations: vec![],
                 generic_activation: vec![],
-                duals: vec![],
+                fpha_active_planes: vec![],
+                cut_weights: vec![],
                 anticipated_lanes: vec![],
+                anticipated_in_transit: vec![],
             })
             .collect();
 

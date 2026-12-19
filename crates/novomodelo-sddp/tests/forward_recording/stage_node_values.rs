@@ -1,13 +1,15 @@
 //! The stage kernel returns the same stage results for the same inputs, whichever
 //! caller's descriptor values drive it.
 
+use std::path::Path;
+
 use novomodelo_io::config::{DualsExportConfig, StoppingRuleConfig, TrainingSelection};
 use novomodelo_sddp::SimulationStageResult;
 use novomodelo_sddp::test_support::stage_node_probe::{ProbePolicy, walk_trajectory};
 use serde_json::Value;
 
-use crate::common::build_setup_in_code_with_models;
 use crate::common::in_code_studies::{FphaLagOptions, fpha_lag_study_with};
+use crate::common::{build_setup_in_code_with_models, fresh_setup_with};
 
 const FORWARD_PASSES: u32 = 2;
 const ITERATIONS: u32 = 2;
@@ -161,8 +163,8 @@ fn forward_and_simulation_values_agree_on_costs() {
     }
 }
 
-/// Every number at a dual of `stage`: the `duals` rows and the `*_dual` columns of
-/// the entity tables, keyed by where it sits.
+/// Every price of `stage`: the cut weights and the marginal-benefit and
+/// marginal-cost columns of every table, keyed by where it sits.
 fn dual_values(stage: &Value) -> Vec<(String, Option<f64>)> {
     let mut out = Vec::new();
     for (table, rows) in stage.as_object().unwrap() {
@@ -174,7 +176,19 @@ fn dual_values(stage: &Value) -> Vec<(String, Option<f64>)> {
                 continue;
             };
             for (field, value) in fields {
-                if (table == "duals" && field == "dual") || field.ends_with("_dual") {
+                if (table == "cut_weights" && field == "weight")
+                    || [
+                        "_benefit_per_mwh",
+                        "_marginal_cost_per_mwh",
+                        "_benefit_per_hm3",
+                        "_marginal_cost_per_hm3",
+                        "bound_lower_marginal_cost",
+                        "bound_upper_benefit",
+                        "in_transit_water_value_per_hm3",
+                    ]
+                    .iter()
+                    .any(|suffix| field.ends_with(suffix))
+                {
                     out.push((format!("{table}[{row}].{field}"), value.as_f64()));
                 }
             }
@@ -183,44 +197,25 @@ fn dual_values(stage: &Value) -> Vec<(String, Option<f64>)> {
     out
 }
 
-/// On the same trajectory, the forward pass and the simulation write the same
-/// duals: the same `duals` rows and dual columns, null where the other is null,
-/// and values equal within `DUAL_RELATIVE_TOLERANCE`.
-#[test]
-fn forward_and_simulation_write_the_same_duals() {
-    let forward = walk_exporting(
-        ProbePolicy::forward(u64::from(ITERATIONS)),
-        DualsExportConfig::All {},
-    );
-    let simulation = walk_exporting(
-        ProbePolicy {
-            cut_set_all: false,
-            ..ProbePolicy::simulation()
-        },
-        DualsExportConfig::All {},
-    );
-
+fn assert_same_duals(forward: &[SimulationStageResult], simulation: &[SimulationStageResult]) {
     assert_eq!(forward.len(), simulation.len(), "stages walked");
     let mut compared = 0;
-    for (stage, (f, s)) in forward.iter().zip(&simulation).enumerate() {
+    for (stage, (f, s)) in forward.iter().zip(simulation).enumerate() {
         let (f, s) = (to_value(f), to_value(s));
         assert_eq!(
             row_count_and_id_difference(&format!("stage {stage}"), &f, &s),
             None
         );
-        assert_eq!(
-            f["duals"].as_array().unwrap().len(),
-            s["duals"].as_array().unwrap().len()
-        );
-        for (fr, sr) in f["duals"]
+        for (fr, sr) in f["cut_weights"]
             .as_array()
             .unwrap()
             .iter()
-            .zip(s["duals"].as_array().unwrap())
+            .zip(s["cut_weights"].as_array().unwrap())
         {
-            for key in ["family", "block_id", "entity_id", "cell", "element", "unit"] {
-                assert_eq!(fr[key], sr[key], "stage {stage}: duals row key {key}");
-            }
+            assert_eq!(
+                fr["slot_index"], sr["slot_index"],
+                "stage {stage}: cut weight slots"
+            );
         }
         let (fd, sd) = (dual_values(&f), dual_values(&s));
         assert_eq!(fd.len(), sd.len(), "stage {stage}: dual fields");
@@ -240,13 +235,72 @@ fn forward_and_simulation_write_the_same_duals() {
         }
     }
     assert!(compared > 0, "no dual was compared");
-    let families: std::collections::BTreeSet<_> = forward
-        .iter()
-        .flat_map(|stage| &stage.duals)
-        .map(|dual| dual.family.name())
-        .collect();
-    assert!(
-        families.contains("fpha") && families.contains("cuts"),
-        "the forward pass writes the FPHA plane and cut duals: {families:?}"
+}
+
+#[test]
+fn forward_and_simulation_write_the_same_duals() {
+    let forward = walk_exporting(
+        ProbePolicy::forward(u64::from(ITERATIONS)),
+        DualsExportConfig::All {},
     );
+    let simulation = walk_exporting(
+        ProbePolicy {
+            cut_set_all: false,
+            ..ProbePolicy::simulation()
+        },
+        DualsExportConfig::All {},
+    );
+
+    assert_same_duals(&forward, &simulation);
+    assert!(
+        forward
+            .iter()
+            .any(|stage| !stage.fpha_active_planes.is_empty())
+            && forward.iter().any(|stage| !stage.cut_weights.is_empty()),
+        "the forward pass writes both the active planes and the cut weights"
+    );
+}
+
+#[test]
+fn forward_and_simulation_write_the_same_commitments_in_transit() {
+    let case = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/deterministic/d37-anticipated-commissioning");
+    let walk = |policy| {
+        let mut setup = fresh_setup_with(&case, |config| {
+            config.simulation.enabled = true;
+            config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
+                limit: ITERATIONS,
+            }]);
+        });
+        walk_trajectory(&mut setup, ITERATIONS, SCENARIO, policy).unwrap()
+    };
+    let forward = walk(ProbePolicy::forward(u64::from(ITERATIONS)));
+    let simulation = walk(ProbePolicy {
+        cut_set_all: false,
+        ..ProbePolicy::simulation()
+    });
+
+    assert_same_duals(&forward, &simulation);
+    let rows = |stages: &[SimulationStageResult]| -> Vec<_> {
+        stages
+            .iter()
+            .flat_map(|stage| stage.anticipated_in_transit.clone())
+            .collect()
+    };
+    let (forward, simulation) = (rows(&forward), rows(&simulation));
+    assert!(
+        forward.iter().any(|row| row.committed_mw > 0.0),
+        "no commitment carries power, so the comparison proves nothing"
+    );
+    for (f, s) in forward.iter().zip(&simulation) {
+        assert_eq!(
+            (f.delivery_start_date, f.delivery_end_date),
+            (s.delivery_start_date, s.delivery_end_date)
+        );
+        let scale = f.committed_mw.abs().max(1.0);
+        assert!(
+            (f.committed_mw - s.committed_mw).abs() <= DUAL_RELATIVE_TOLERANCE * scale,
+            "forward {f:?} against simulation {s:?}"
+        );
+    }
 }

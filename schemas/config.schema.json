@@ -154,126 +154,61 @@
       ]
     },
     "DualFamily": {
-      "description": "A family of simulation duals: the duals of one family of LP rows, or the\nreduced costs of one family of column bounds.",
+      "description": "A family of duals, named after the entity it prices.",
       "oneOf": [
         {
-          "const": "water_balance",
-          "description": "Water-balance rows (the water value).",
+          "const": "hydro_outflow",
+          "description": "Minimum and maximum outflow of the hydro plants.",
           "type": "string"
         },
         {
-          "const": "travel_time",
-          "description": "Water travel-time rows.",
+          "const": "hydro_turbined",
+          "description": "Minimum and maximum turbined flow of the hydro plants and their cells.",
           "type": "string"
         },
         {
-          "const": "load_balance",
-          "description": "Load-balance rows (the marginal cost of demand).",
+          "const": "hydro_generation",
+          "description": "Minimum and maximum generation of the hydro plants and their cells.",
           "type": "string"
         },
         {
-          "const": "fpha",
-          "description": "Hydro production-function plane rows.",
+          "const": "hydro_storage",
+          "description": "Storage bounds of the hydro plants and the minimum-storage floor of a\nfilled reservoir.",
           "type": "string"
         },
         {
-          "const": "evaporation",
-          "description": "Evaporation rows.",
-          "type": "string"
-        },
-        {
-          "const": "min_outflow",
-          "description": "Minimum-outflow rows.",
-          "type": "string"
-        },
-        {
-          "const": "max_outflow",
-          "description": "Maximum-outflow rows.",
-          "type": "string"
-        },
-        {
-          "const": "min_turbine",
-          "description": "Per-cell minimum turbined-flow rows.",
-          "type": "string"
-        },
-        {
-          "const": "min_generation",
-          "description": "Per-cell minimum generation rows.",
-          "type": "string"
-        },
-        {
-          "const": "plant_min_turbine",
-          "description": "Plant minimum turbined-flow rows.",
-          "type": "string"
-        },
-        {
-          "const": "plant_min_generation",
-          "description": "Plant minimum generation rows.",
-          "type": "string"
-        },
-        {
-          "const": "plant_max_turbine",
-          "description": "Plant maximum turbined-flow rows.",
-          "type": "string"
-        },
-        {
-          "const": "plant_max_generation",
-          "description": "Plant maximum generation rows.",
+          "const": "hydro_evaporation",
+          "description": "Evaporation of the hydro plants.",
           "type": "string"
         },
         {
           "const": "filling_target",
-          "description": "Reservoir filling-target rows.",
+          "description": "Reservoir filling targets.",
           "type": "string"
         },
         {
-          "const": "filled_min_storage_floor",
-          "description": "Minimum-storage floor rows of a filled reservoir.",
+          "const": "thermal_generation",
+          "description": "Generation bounds of the thermal plants.",
           "type": "string"
         },
         {
-          "const": "anticipated_dispatch",
-          "description": "The three anticipated-dispatch row families, together.",
+          "const": "fpha_active_planes",
+          "description": "The production-function planes of the hydro plants that bind.",
           "type": "string"
         },
         {
-          "const": "generic_constraint",
-          "description": "Generic constraint rows.",
-          "type": "string"
-        },
-        {
-          "const": "cuts",
-          "description": "Rows of the future-cost function.",
-          "type": "string"
-        },
-        {
-          "const": "exchange_benefit",
-          "description": "Reduced costs of the line flow bounds, direct and reverse (the\nexchange benefit).",
-          "type": "string"
-        },
-        {
-          "const": "storage_bounds",
-          "description": "Reduced costs of the final-storage bounds.",
-          "type": "string"
-        },
-        {
-          "const": "thermal_generation_bounds",
-          "description": "Reduced costs of the thermal generation bounds.",
-          "type": "string"
-        },
-        {
-          "const": "cell_turbine_bounds",
-          "description": "Reduced costs of the per-cell turbined-flow bounds.",
+          "const": "cut_weights",
+          "description": "The weight of each piece of the future-cost function.",
           "type": "string"
         }
       ]
     },
     "DualsExportConfig": {
-      "description": "Simulation dual export settings (`config.json → exports.duals`), keyed by\n`method`.",
+      "description": "Dual export settings (`config.json → exports.duals`), keyed by `method`. The\nwater value, the bus price, the in-transit water, the anticipated thermal, the\nexchange and the generic constraints are written under every method.",
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "The default families: `water_balance`, `load_balance`, `travel_time`,\n`anticipated_dispatch` and `exchange_benefit`.",
+          "description": "No family.",
           "properties": {
             "method": {
               "const": "default",
@@ -287,10 +222,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "The default families and the listed ones.",
+          "description": "The listed families.",
           "properties": {
             "families": {
-              "description": "Families to export beside the default ones, each listed once; at\nleast one.",
+              "description": "Families to export, each listed once; at least one.",
               "items": {
                 "$ref": "#/$defs/DualFamily"
               },
@@ -379,7 +314,7 @@
           "default": {
             "method": "default"
           },
-          "description": "Simulation duals to export, keyed by `method`. Absent selects\n`default`; `selected` and `all` require `simulation.enabled`."
+          "description": "Duals to export, keyed by `method`. Absent selects `default`;\n`selected` and `all` require `simulation.enabled` or\n`exports.forward_passes`."
         },
         "forward_passes": {
           "anyOf": [

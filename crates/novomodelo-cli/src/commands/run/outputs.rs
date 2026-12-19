@@ -16,6 +16,7 @@ use novomodelo_io::OutputContext;
 use novomodelo_io::SimulationOutput;
 use novomodelo_io::SolverStatsRow;
 use novomodelo_io::TrainingOutput;
+use novomodelo_io::config::DualsExportConfig;
 use novomodelo_io::output::simulation_writer::{
     SimulationPathRecord, write_paths, write_scenario_summary,
 };
@@ -145,6 +146,7 @@ pub(super) fn write_training_outputs(args: &WriteTrainingArgs<'_>) -> Result<Pat
 /// Arguments for [`write_simulation_outputs`].
 pub(super) struct WriteSimulationArgs<'a> {
     pub(super) output_dir: &'a Path,
+    pub(super) duals: &'a DualsExportConfig,
     pub(super) sim_output: &'a SimulationOutput,
     pub(super) sim_solver_stats: &'a [(u32, SolverStatsDelta)],
     pub(super) sim_path_rows: &'a [SimulationPathRecord],
@@ -165,8 +167,13 @@ pub(super) fn write_simulation_outputs(args: &WriteSimulationArgs<'_>) -> Result
     }
     let write_start = std::time::Instant::now();
 
-    write_simulation_results(args.output_dir, args.sim_output, args.output_ctx)
-        .map_err(CliError::from)?;
+    write_simulation_results(
+        args.output_dir,
+        args.sim_output,
+        args.duals,
+        args.output_ctx,
+    )
+    .map_err(CliError::from)?;
 
     // Simulation fills scenario_id (not iteration).
     if !args.sim_solver_stats.is_empty() {

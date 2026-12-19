@@ -222,14 +222,21 @@ fn execute_inner<C: Communicator>(
             signals,
             &system,
             &mut setup,
-            root_config,
+            root_config.as_ref(),
             policy_mode,
             setup_timings,
             &hostname,
         ),
         RunPhasePlan::SimulateFromPolicy => {
             let training_result = load_policy_for_simulation(ctx, &system, &mut setup)?;
-            run_simulation_phase(ctx, &system, &mut setup, &training_result, &hostname)?;
+            run_simulation_phase(
+                ctx,
+                &system,
+                &mut setup,
+                root_config.as_ref(),
+                &training_result,
+                &hostname,
+            )?;
             Ok(RunOutcome::Completed)
         }
         RunPhasePlan::Nothing => {
@@ -246,12 +253,12 @@ fn train_then_simulate<C: Communicator>(
     signals: &SignalWindow,
     system: &System,
     setup: &mut StudySetup,
-    mut root_config: Option<Config>,
+    root_config: Option<&Config>,
     policy_mode: PolicyMode,
     setup_timings: Option<SetupTimings>,
     hostname: &str,
 ) -> Result<RunOutcome, CliError> {
-    apply_training_policy(ctx, system, setup, root_config.as_ref(), policy_mode)?;
+    apply_training_policy(ctx, system, setup, root_config, policy_mode)?;
     setup.enable_periodic_checkpoints(system, &ctx.output_dir);
     setup.enable_forward_pass_export(system, &ctx.output_dir);
     let training_started_at = now_iso8601();
@@ -269,7 +276,6 @@ fn train_then_simulate<C: Communicator>(
     let mut policy_dir = None;
     let mut local = if ctx.is_root {
         root_config
-            .take()
             .ok_or_else(|| CliError::Internal {
                 message: T::ROOT_CONFIG_MISSING.to_string(),
             })
@@ -293,7 +299,7 @@ fn train_then_simulate<C: Communicator>(
                 write_training_outputs(&WriteTrainingArgs {
                     output_dir: &ctx.output_dir,
                     system,
-                    config: &config,
+                    config,
                     training_output: &training.output,
                     setup,
                     training_result: &training.result,
@@ -340,7 +346,7 @@ fn train_then_simulate<C: Communicator>(
 
     match PostTrainingSimulation::resolve(n_scenarios > 0, decision, agreed.level) {
         PostTrainingSimulation::Run => {
-            run_simulation_phase(ctx, system, setup, &training.result, hostname)?;
+            run_simulation_phase(ctx, system, setup, root_config, &training.result, hostname)?;
         }
         PostTrainingSimulation::SkipAfterSignalStop if !decided_skip => {
             let local = if ctx.is_root {

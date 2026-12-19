@@ -2,6 +2,8 @@
 //! a product-named version key is refused.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp)]
 
+use novomodelo_io::config::DualFamily;
+use novomodelo_io::output::manifest::MetadataDuals;
 use novomodelo_io::{
     DeviationSummary, DeviationWorstEntry, DistributionInfo, HostLayout, MetadataBounds,
     MetadataConfiguration, MetadataConvergence, MetadataCost, MetadataIterations,
@@ -64,6 +66,13 @@ fn fully_populated_distribution() -> DistributionInfo {
                 ranks: vec![4, 5, 6, 7],
             },
         ],
+    }
+}
+
+fn selected_duals() -> MetadataDuals {
+    MetadataDuals {
+        method: "selected".to_string(),
+        families: vec![DualFamily::CutWeights, DualFamily::HydroOutflow],
     }
 }
 
@@ -140,6 +149,7 @@ fn fully_populated_training_metadata() -> TrainingMetadata {
                 max_abs: 31.7,
             }),
         }),
+        duals: Some(selected_duals()),
         distribution: fully_populated_distribution(),
     }
 }
@@ -172,6 +182,7 @@ fn fully_populated_simulation_metadata() -> SimulationMetadata {
             solve_seconds: Some(321.0),
             parallelism: Some(8),
         },
+        duals: Some(selected_duals()),
         distribution: fully_populated_distribution(),
     }
 }
@@ -231,6 +242,8 @@ fn fully_populated_training_metadata_survives_write_read_roundtrip() {
     assert_eq!(decoded.distribution.hosts[1].hostname, "node02");
     assert_eq!(decoded.distribution.hosts[1].ranks, vec![4, 5, 6, 7]);
 
+    assert_eq!(decoded.duals, Some(selected_duals()));
+
     let summary = decoded
         .production_fit_deviation
         .expect("deviation summary must survive round-trip");
@@ -281,6 +294,25 @@ fn fully_populated_simulation_metadata_survives_write_read_roundtrip() {
     assert_eq!(decoded.distribution.hosts[0].ranks, vec![0, 1, 2, 3]);
     assert_eq!(decoded.distribution.hosts[1].hostname, "node02");
     assert_eq!(decoded.distribution.hosts[1].ranks, vec![4, 5, 6, 7]);
+
+    assert_eq!(decoded.duals, Some(selected_duals()));
+}
+
+#[test]
+fn simulation_metadata_without_duals_still_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("metadata.json");
+    let mut older = serde_json::to_value(fully_populated_simulation_metadata()).unwrap();
+    older.as_object_mut().unwrap().remove("duals").unwrap();
+    std::fs::write(&path, older.to_string()).unwrap();
+
+    let decoded = read_simulation_metadata(&path).expect("read must succeed");
+    assert_eq!(decoded.duals, None);
+
+    write_simulation_metadata(&path, &decoded).expect("write must succeed");
+    let rewritten: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(rewritten, older);
 }
 
 #[test]

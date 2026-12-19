@@ -13,16 +13,12 @@ pub(crate) fn per_hour(dual: f64, cost_scale_factor: f64, hours: f64) -> f64 {
 }
 
 /// The price of a flow limit per hm3: [`per_hour`] divided by `M3S_TO_HM3`.
-// Reserved for the flow-limit price columns; no caller reads it yet.
-#[allow(dead_code)]
 pub(crate) fn per_hm3(dual: f64, cost_scale_factor: f64, hours: f64) -> f64 {
     per_hour(dual, cost_scale_factor, hours) / M3S_TO_HM3
 }
 
 /// A signed price as `((p)+, (-p)+)`. Every zero is +0.0: `f64::max` may return
 /// either zero for `-0.0`.
-// Reserved for the benefit columns; no caller reads it yet.
-#[allow(dead_code)]
 pub(crate) fn split_signed(price: f64) -> (f64, f64) {
     if price > 0.0 {
         (price, 0.0)

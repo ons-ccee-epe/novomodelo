@@ -1,54 +1,55 @@
-//! The duals of the generic-constraint rows, written as `duals` records.
+//! The bound prices of the generic-constraint rows.
 
 use novomodelo_core::{PenaltyBasis, SlackConfig};
-use novomodelo_io::config::{DualFamily, DualsExportConfig};
-use novomodelo_io::output::simulation_writer::DualRowFamily;
 
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec};
-use crate::simulation::prices::conversion::per_hour;
-use crate::simulation::types::SimulationDualResult;
+use crate::simulation::prices::conversion::{per_hour, split_signed};
+use crate::simulation::types::{
+    SimulationGenericActivationResult, SimulationGenericViolationResult,
+};
 
-/// One record per generic-constraint row of the stage, in row order; empty when
-/// `duals` does not export the `generic_constraint` family.
-pub(crate) fn generic_constraint_duals(
+/// Sets each row's lower and upper bound price from its dual. A side is `None`
+/// where the row has no such bound or is inactive at the stage; `generic_activation`
+/// decides both for a row whose bounds the solves write.
+pub(crate) fn fill_generic_bound_prices(
+    violations: &mut [SimulationGenericViolationResult],
+    activation: &[SimulationGenericActivationResult],
     view: &SolutionView<'_>,
     spec: &StageExtractionSpec<'_>,
-    stage_id: u32,
-    duals: &DualsExportConfig,
-) -> Vec<SimulationDualResult> {
+) {
     let entries = spec.generic_constraint_entries;
-    if !duals.exports(DualFamily::GenericConstraint) || entries.is_empty() {
-        return Vec::new();
-    }
+    debug_assert_eq!(violations.len(), entries.len());
     let stage_hours: f64 = spec.block_hours.iter().sum();
-    entries
+    let mut gated = spec
+        .geometry
+        .per_solve_rows
         .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            let hours = if entry.is_stage_level {
-                stage_hours
-            } else {
-                spec.block_hours[entry.block_idx]
-            };
-            let row = spec.geometry.generic_constraint_row(i);
-            SimulationDualResult {
-                stage_id,
-                #[allow(clippy::cast_possible_truncation)]
-                block_id: (!entry.is_stage_level).then_some(entry.block_idx as u32),
-                family: DualRowFamily::GenericConstraint,
-                entity_id: Some(entry.entity_id),
-                cell: None,
-                element: None,
-                dual: generic_row_dual(
-                    view.dual[row],
-                    entry.slack.as_ref(),
-                    spec.cost_scale_factor,
-                    hours,
-                ),
-                unit: None,
-            }
-        })
-        .collect()
+        .zip(activation)
+        .peekable();
+    for (i, (violation, entry)) in violations.iter_mut().zip(entries).enumerate() {
+        let hours = if entry.is_stage_level {
+            stage_hours
+        } else {
+            spec.block_hours[entry.block_idx]
+        };
+        let price = generic_row_dual(
+            view.dual[spec.geometry.generic_constraint_row(i)],
+            entry.slack.as_ref(),
+            spec.cost_scale_factor,
+            hours,
+        );
+        let (lower, upper) = split_signed(price);
+        let (has_lower, has_upper) = match gated.next_if(|(row, _)| row.entry == i) {
+            Some((_, record)) => (
+                record.active && record.bound_lower.is_some(),
+                record.active && record.bound_upper.is_some(),
+            ),
+            None => (entry.bound_lower.is_some(), entry.bound_upper.is_some()),
+        };
+        violation.bound_lower_marginal_cost = has_lower.then_some(lower);
+        violation.bound_upper_benefit = has_upper.then_some(upper);
+    }
+    debug_assert!(gated.next().is_none());
 }
 
 /// A generic row's dual on its slack's basis, so it compares with the slack

@@ -19,10 +19,19 @@ fn run_one_d_toy(forward_passes: Option<Value>) -> TempDir {
 }
 
 fn run_one_d_toy_exporting(forward_passes: Option<Value>, duals: Option<Value>) -> TempDir {
+    run_one_d_toy_with(forward_passes, duals, true)
+}
+
+fn run_one_d_toy_with(
+    forward_passes: Option<Value>,
+    duals: Option<Value>,
+    simulation: bool,
+) -> TempDir {
     let case = TempDir::new().unwrap();
     copy_dir_recursive(&case_dir("1dtoy"), case.path());
     edit_json(&case.path().join("config.json"), |config| {
         config["training"]["stopping_rules"] = json!([{"type": "iteration_limit", "limit": 3}]);
+        config["simulation"]["enabled"] = json!(simulation);
         if let Some(forward_passes) = forward_passes {
             config["exports"]["forward_passes"] = forward_passes;
         }
@@ -82,24 +91,66 @@ fn cli_run_writes_the_forward_pass_duals_only_where_exports_duals_asks() {
     let selected = json!({"iterations": {"method": "list", "values": [2]}});
     let out = run_one_d_toy_exporting(
         Some(selected.clone()),
-        Some(json!({"method": "selected", "families": ["cuts"]})),
+        Some(json!({"method": "selected", "families": ["cut_weights"]})),
     );
     let out = out.path();
     for relative in [
-        "training/forward_passes/other_duals/iteration=0002/forward_pass=0000/data.parquet",
-        "simulation/other_duals",
+        "training/forward_passes/cut_weights/iteration=0002/forward_pass=0000/data.parquet",
+        "simulation/cut_weights",
     ] {
         assert!(exists(out, relative), "missing {relative}");
     }
     assert!(
-        !exists(out, "training/forward_passes/other_duals/iteration=0001"),
-        "iteration 1 was not selected but duals holds it"
+        !exists(out, "training/forward_passes/cut_weights/iteration=0001"),
+        "iteration 1 was not selected but cut_weights holds it"
     );
+    for relative in [
+        "training/forward_passes/fpha_active_planes",
+        "simulation/fpha_active_planes",
+    ] {
+        assert!(!exists(out, relative), "{relative} was not asked for");
+    }
 
     let out = run_one_d_toy(Some(selected));
     assert!(
-        !exists(out.path(), "training/forward_passes/other_duals"),
-        "default exports no family of the other_duals table"
+        !exists(out.path(), "training/forward_passes/cut_weights"),
+        "default exports no cut weight"
+    );
+}
+
+#[test]
+fn cli_run_exports_every_family_from_training_alone() {
+    let out = run_one_d_toy_with(
+        Some(json!({"iterations": {"method": "list", "values": [2]}})),
+        Some(json!({"method": "all"})),
+        false,
+    );
+    let out = out.path();
+
+    assert!(exists(
+        out,
+        "training/forward_passes/hydros/iteration=0002/forward_pass=0000/data.parquet"
+    ));
+    assert!(!exists(out, "simulation/hydros"));
+
+    let metadata: Value =
+        serde_json::from_reader(File::open(out.join("training/metadata.json")).unwrap()).unwrap();
+    assert_eq!(
+        metadata["duals"],
+        json!({
+            "method": "all",
+            "families": [
+                "hydro_outflow",
+                "hydro_turbined",
+                "hydro_generation",
+                "hydro_storage",
+                "hydro_evaporation",
+                "filling_target",
+                "thermal_generation",
+                "fpha_active_planes",
+                "cut_weights",
+            ],
+        })
     );
 }
 
@@ -122,12 +173,23 @@ fn column_names(batches: &[RecordBatch]) -> Vec<String> {
         .collect()
 }
 
-/// The `*_dual` columns that hold at least one value.
-fn written_dual_columns(batches: &[RecordBatch]) -> BTreeSet<String> {
+/// The marginal-benefit and marginal-cost columns that hold at least one value.
+fn written_price_columns(batches: &[RecordBatch]) -> BTreeSet<String> {
     let mut written = BTreeSet::new();
     for batch in batches {
         for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
-            if field.name().ends_with("_dual") && column.null_count() < column.len() {
+            let is_price = [
+                "_benefit_per_mwh",
+                "_marginal_cost_per_mwh",
+                "_benefit_per_hm3",
+                "_marginal_cost_per_hm3",
+                "bound_lower_marginal_cost",
+                "bound_upper_benefit",
+                "in_transit_water_value_per_hm3",
+            ]
+            .iter()
+            .any(|suffix| field.name().ends_with(suffix));
+            if is_price && column.null_count() < column.len() {
                 written.insert(field.name().clone());
             }
         }
@@ -165,15 +227,15 @@ fn cli_run_writes_the_dual_columns_in_the_forward_passes_as_in_the_simulation() 
             simulated_names[1..],
             "{family}: the forward pass must carry the simulation's columns"
         );
-        let written = written_dual_columns(&forward);
+        let written = written_price_columns(&forward);
         assert!(
             !written.is_empty(),
-            "{family}: no dual column holds a value"
+            "{family}: no price column holds a value"
         );
         assert_eq!(
             written,
-            written_dual_columns(&simulated),
-            "{family}: the forward pass and the simulation must fill the same dual columns"
+            written_price_columns(&simulated),
+            "{family}: the forward pass and the simulation must fill the same price columns"
         );
     }
     assert!(

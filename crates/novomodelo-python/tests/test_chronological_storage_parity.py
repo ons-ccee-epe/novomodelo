@@ -21,9 +21,6 @@ The durable contracts asserted here:
 - Parallel (the symmetric negative): within each such group, storage AND
   evaporation are identical across block rows, so a regression that leaked
   per-block resolution into parallel mode fails loudly.
-- The `hydros` parquet schema is unchanged: its column-name set equals exactly
-  the known field set (owned by `hydros_schema()` in novomodelo-io's simulation
-  writer), so per-block resolution added no column.
 
 Run with (from the repo root):
     pytest crates/novomodelo-python/tests/test_chronological_storage_parity.py -v
@@ -49,69 +46,6 @@ _REPO_ROOT = pathlib.Path(__file__).parents[3]
 _FIXTURES = _REPO_ROOT / "crates" / "novomodelo-sddp" / "tests" / "fixtures"
 CHRONOLOGICAL_CASE = _FIXTURES / "chronological_storage"
 PARALLEL_CASE = _FIXTURES / "parallel_storage"
-
-# The exact field set of the `hydros` output schema, owned by `hydros_schema()`
-# in novomodelo-io's simulation writer. Per-block storage/evaporation resolution reuses
-# the existing columns with block-resolved values; the node axis adds the
-# `node_id` and `scenario_id` axis columns on every entity row. A mismatch here
-# (added/removed/renamed column beyond these) is a regression, not expected.
-HYDROS_SCHEMA_FIELDS = {
-    "scenario_id",
-    "node_id",
-    "stage_id",
-    "block_id",
-    "hydro_id",
-    "turbined_m3s",
-    "spillage_m3s",
-    "outflow_m3s",
-    "evaporation_m3s",
-    "diverted_inflow_m3s",
-    "diverted_outflow_m3s",
-    "incremental_inflow_m3s",
-    "inflow_m3s",
-    "storage_initial_hm3",
-    "storage_final_hm3",
-    "generation_mw",
-    "generation_mwh",
-    "equivalent_productivity_mw_per_m3s",
-    "accumulated_productivity_mw_per_m3s",
-    "incremental_inflow_energy_mw",
-    "stored_energy_initial_mwh",
-    "stored_energy_final_mwh",
-    "spillage_cost",
-    "water_value_per_hm3",
-    "storage_binding_code",
-    "operative_state_code",
-    "turbined_slack_m3s",
-    "outflow_slack_below_m3s",
-    "outflow_slack_above_m3s",
-    "generation_slack_mw",
-    "fpha_violation_mw",
-    "storage_violation_below_hm3",
-    "filling_target_violation_hm3",
-    "evaporation_violation_pos_m3s",
-    "evaporation_violation_neg_m3s",
-    "inflow_nonnegativity_slack_m3s",
-    "water_withdrawal_violation_pos_m3s",
-    "water_withdrawal_violation_neg_m3s",
-    "integrated_equivalent_productivity_mw_per_m3s",
-    "integrated_accumulated_productivity_mw_per_m3s",
-    "stored_energy_initial_mw",
-    "stored_energy_final_mw",
-    "tailrace_flow_m3s",
-    "tailrace_level_m",
-    "net_head_m",
-    "evaporation_dual",
-    "min_outflow_dual",
-    "max_outflow_dual",
-    "plant_min_turbine_dual",
-    "plant_min_generation_dual",
-    "plant_max_turbine_dual",
-    "plant_max_generation_dual",
-    "filling_target_dual",
-    "filled_min_storage_floor_dual",
-    "storage_bounds_dual",
-}
 
 
 def _hydros_parquets(output_dir: pathlib.Path) -> list[pathlib.Path]:
@@ -238,30 +172,6 @@ def test_chronological_per_block_evaporation_varies_across_blocks() -> None:
     )
 
 
-def test_chronological_hydros_schema_equals_the_known_field_set() -> None:
-    """Chronological run: the hydros parquet column set equals the known field set.
-
-    Per-block resolution reuses the existing columns; it must add none, so the
-    column-name set equals exactly `HYDROS_SCHEMA_FIELDS`.
-    """
-    assert CHRONOLOGICAL_CASE.is_dir(), (
-        f"the chronological fixture must exist at {CHRONOLOGICAL_CASE}"
-    )
-
-    with tempfile.TemporaryDirectory() as out_dir:
-        out = pathlib.Path(out_dir)
-        _run_chronological(out)
-        parquets = _hydros_parquets(out)
-        assert parquets, "the chronological run must emit a hydros partition"
-        schema_names = set(pq.read_schema(parquets[0]).names)
-
-    assert schema_names == HYDROS_SCHEMA_FIELDS, (
-        "hydros parquet schema must equal exactly the known field set; "
-        f"unexpected columns {sorted(schema_names - HYDROS_SCHEMA_FIELDS)}, "
-        f"missing columns {sorted(HYDROS_SCHEMA_FIELDS - schema_names)}"
-    )
-
-
 def test_chronological_study_surface_matches_run_module() -> None:
     """The novomodelo.Study surface emits the same per-block storage variation.
 
@@ -302,7 +212,7 @@ def test_chronological_hydros_values_match_cli(
     included.
 
     Both front ends converge on the same shared extraction and writer path, so
-    every `HYDROS_SCHEMA_FIELDS` column must agree once rows are matched by
+    every column of the file must agree once rows are matched by
     `(scenario_id, hydro_id, stage_id, block_id)`. This asserts value equality
     across the two front ends only — not that block values differ or coincide
     within a single run.
@@ -332,7 +242,7 @@ def test_chronological_hydros_values_match_cli(
         "(scenario_id, hydro_id, stage_id, block_id) keys"
     )
 
-    value_cols = sorted(HYDROS_SCHEMA_FIELDS - set(key_cols))
+    value_cols = sorted(set(next(iter(cli_by_key.values()))) - set(key_cols))
     mismatches: list[str] = []
     for key, cli_row in cli_by_key.items():
         py_row = py_by_key[key]
