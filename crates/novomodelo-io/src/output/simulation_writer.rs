@@ -43,6 +43,10 @@
 //! the degenerate per-stage id on a chain — and must never be gated on whether
 //! the system declared `nodes[]`.
 //!
+//! Every record's `stage_id` below is the declared id of its study stage, never
+//! its position among the stages: study ids follow any `pre_study_stages` and
+//! need not start at 0 or be contiguous.
+//!
 //! ## Circular-dependency mitigation
 //!
 //! The crate-local [`ScenarioWritePayload`] mirrors the caller's result layout
@@ -61,9 +65,11 @@ use arrow::array::{
 use chrono::NaiveDate;
 
 use super::date32_days;
-use novomodelo_core::{Hydro, System};
+use novomodelo_core::{Hydro, StageId, StudyPos, System};
 
+use crate::M3S_TO_HM3;
 use crate::MetadataSimulationSolveStats;
+use crate::StageIdResolver;
 use crate::output::SimulationOutput;
 use crate::output::atomic::write_parquet_atomic;
 use crate::output::error::OutputError;
@@ -87,7 +93,7 @@ use crate::output::solver_stats_writer::{
 /// the calling solver.
 #[derive(Debug)]
 pub struct CostWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -152,7 +158,7 @@ pub struct CostWriteRecord {
 /// net-head fields are `None` unless the hydro uses computed FPHA at the stage.
 #[derive(Debug)]
 pub struct HydroWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -172,8 +178,7 @@ pub struct HydroWriteRecord {
     pub diverted_outflow_m3s: Option<f64>,
     /// Incremental (local) inflow in m³/s: the raw PAR value, which may be negative.
     pub incremental_inflow_m3s: f64,
-    /// Incremental (local) natural inflow in m³/s; the same value as
-    /// `incremental_inflow_m3s`.
+    /// Total inflow of the plant in the block in m³/s.
     pub inflow_m3s: f64,
     /// Reservoir storage at block start in hm³.
     pub storage_initial_hm3: f64,
@@ -285,7 +290,7 @@ pub struct HydroProductionPrices {
 /// Thermal unit result for one (stage, block, thermal) tuple.
 #[derive(Debug)]
 pub struct ThermalWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -323,7 +328,7 @@ pub struct ThermalWriteRecord {
 /// Exchange (transmission line) result for one (stage, block, line) tuple.
 #[derive(Debug)]
 pub struct ExchangeWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -353,7 +358,7 @@ pub struct ExchangeWriteRecord {
 /// Bus result for one (stage, block, bus) tuple.
 #[derive(Debug)]
 pub struct BusWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -375,7 +380,7 @@ pub struct BusWriteRecord {
 /// Pumping station result for one (stage, block, station) tuple.
 #[derive(Debug)]
 pub struct PumpingWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -396,7 +401,7 @@ pub struct PumpingWriteRecord {
 /// Contract result for one (stage, block, contract) tuple.
 #[derive(Debug)]
 pub struct ContractWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -417,7 +422,7 @@ pub struct ContractWriteRecord {
 /// Non-controllable source result for one (stage, block, source) tuple.
 #[derive(Debug)]
 pub struct NonControllableWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -440,7 +445,7 @@ pub struct NonControllableWriteRecord {
 /// Inflow lag state for one (stage, hydro, `lag_index`) tuple.
 #[derive(Debug)]
 pub struct InflowLagWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -457,7 +462,7 @@ pub struct InflowLagWriteRecord {
 /// tuple.
 #[derive(Debug)]
 pub struct TransitBucketWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -501,7 +506,7 @@ pub struct TransitSeedWriteRecord {
 /// one LP cell.
 #[derive(Debug)]
 pub struct HydroBusWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -522,7 +527,7 @@ pub struct HydroBusWriteRecord {
 /// Generic constraint violation for one (stage, block, constraint) tuple.
 #[derive(Debug)]
 pub struct GenericViolationWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -543,7 +548,7 @@ pub struct GenericViolationWriteRecord {
 /// The price of one production-function plane that binds at a hydro cell and block.
 #[derive(Debug)]
 pub struct FphaActivePlaneWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -562,7 +567,7 @@ pub struct FphaActivePlaneWriteRecord {
 /// The weight of one piece of the future-cost function in the stage's solution.
 #[derive(Debug)]
 pub struct RowWeightWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -575,7 +580,7 @@ pub struct RowWeightWriteRecord {
 /// Generic constraint activation for one (stage, block, constraint) tuple.
 #[derive(Debug)]
 pub struct GenericActivationWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -596,7 +601,7 @@ pub struct GenericActivationWriteRecord {
 /// terminal scenario — keyed `(thermal_id, delivery_start_date)`.
 #[derive(Debug)]
 pub struct AnticipatedLaneWriteRecord {
-    /// Stage index (0-based) — the lane's own in-study decider stage.
+    /// Declared id of the lane's own in-study decider stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -618,7 +623,7 @@ pub struct AnticipatedLaneWriteRecord {
 /// One commitment decided in an earlier stage and not yet delivered at this one.
 #[derive(Debug)]
 pub struct AnticipatedInTransitWriteRecord {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -637,7 +642,7 @@ pub struct AnticipatedInTransitWriteRecord {
 /// All simulation results for one stage within one scenario.
 #[derive(Debug)]
 pub struct StageWritePayload {
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: u32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -706,7 +711,7 @@ pub struct ScenarioWritePayload {
 pub struct SimulationPathRecord {
     /// 0-based scenario identifier.
     pub scenario_id: i32,
-    /// Stage index (0-based).
+    /// Declared id of the study stage.
     pub stage_id: i32,
     /// Declared node id visited at this stage.
     pub node_id: i32,
@@ -752,10 +757,7 @@ const _: fn() = || {
 /// Builds each family's per-scenario batch from a payload; the caller owns
 /// where each batch is written.
 pub(crate) struct SimulationBatchCore {
-    /// Hours, indexed `[stage_position][block_index]`; `stage_position` is the
-    /// 0-based index into `system.stages()` (sorted by stage ID), which the
-    /// simulation's 0-based `stage_id` values match for study stages (ID >= 0).
-    block_durations: Vec<Vec<f64>>,
+    block_hours: StudyBlockHours,
     /// Keyed by line entity ID, not indexed by position — line IDs are
     /// non-contiguous.
     loss_factors: HashMap<i32, f64>,
@@ -763,12 +765,6 @@ pub(crate) struct SimulationBatchCore {
 
 impl SimulationBatchCore {
     pub(crate) fn new(system: &System) -> Self {
-        let block_durations: Vec<Vec<f64>> = system
-            .stages()
-            .iter()
-            .map(|s| s.blocks.iter().map(|b| b.duration_hours).collect())
-            .collect();
-
         let loss_factors: HashMap<i32, f64> = system
             .lines()
             .iter()
@@ -776,7 +772,7 @@ impl SimulationBatchCore {
             .collect();
 
         Self {
-            block_durations,
+            block_hours: StudyBlockHours::new(system),
             loss_factors,
         }
     }
@@ -1037,7 +1033,7 @@ fn scenario_batch_hydros(
     let batch = build_hydros_batch(
         result.stages.iter().flat_map(|s| s.hydros.iter()),
         scenario_id,
-        &core.block_durations,
+        &core.block_hours,
         n,
     )?;
     Ok(Some(batch))
@@ -1062,7 +1058,7 @@ fn scenario_batch_hydro_bus_generation(
             .iter()
             .flat_map(|s| s.hydro_bus_generation.iter()),
         scenario_id,
-        &core.block_durations,
+        &core.block_hours,
         n,
     )?;
     Ok(Some(batch))
@@ -1080,7 +1076,7 @@ fn scenario_batch_thermals(
     let batch = build_thermals_batch(
         result.stages.iter().flat_map(|s| s.thermals.iter()),
         scenario_id,
-        &core.block_durations,
+        &core.block_hours,
         n,
     )?;
     Ok(Some(batch))
@@ -1098,7 +1094,7 @@ fn scenario_batch_exchanges(
     let batch = build_exchanges_batch(
         result.stages.iter().flat_map(|s| s.exchanges.iter()),
         scenario_id,
-        &core.block_durations,
+        &core.block_hours,
         &core.loss_factors,
         n,
     )?;
@@ -1117,7 +1113,7 @@ fn scenario_batch_buses(
     let batch = build_buses_batch(
         result.stages.iter().flat_map(|s| s.buses.iter()),
         scenario_id,
-        &core.block_durations,
+        &core.block_hours,
         n,
     )?;
     Ok(Some(batch))
@@ -1135,7 +1131,7 @@ fn scenario_batch_pumping_stations(
     let batch = build_pumping_batch(
         result.stages.iter().flat_map(|s| s.pumping_stations.iter()),
         scenario_id,
-        &core.block_durations,
+        &core.block_hours,
         n,
     )?;
     Ok(Some(batch))
@@ -1153,7 +1149,7 @@ fn scenario_batch_contracts(
     let batch = build_contracts_batch(
         result.stages.iter().flat_map(|s| s.contracts.iter()),
         scenario_id,
-        &core.block_durations,
+        &core.block_hours,
         n,
     )?;
     Ok(Some(batch))
@@ -1178,7 +1174,7 @@ fn scenario_batch_non_controllables(
             .iter()
             .flat_map(|s| s.non_controllables.iter()),
         scenario_id,
-        &core.block_durations,
+        &core.block_hours,
         n,
     )?;
     Ok(Some(batch))
@@ -1634,9 +1630,11 @@ pub(super) fn remove_dir_if_empty(dir: &Path) -> Result<(), OutputError> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Block duration lookup helper
-// ---------------------------------------------------------------------------
+/// Block hours by study position, reached from a declared study stage id.
+struct StudyBlockHours {
+    resolver: StageIdResolver,
+    hours: Vec<Vec<f64>>,
+}
 
 /// `100 * max(direct / direct_capacity, reverse / reverse_capacity)`, skipping a direction
 /// with zero capacity; `None` when both capacities are zero.
@@ -1652,20 +1650,54 @@ fn loading_percent(direct_flow_mw: f64, reverse_flow_mw: f64, capacity: (f64, f6
     Some(larger * 100.0)
 }
 
-/// Look up the duration in hours for the block identified by `(stage_id, block_id)`.
-///
-/// Returns `1.0` for a `None` `block_id` (stage-level rows) and as an
-/// out-of-range fallback, so the duration-scaled columns stay identity.
-fn block_duration(block_durations: &[Vec<f64>], stage_id: u32, block_id: Option<u32>) -> f64 {
-    let Some(block_idx) = block_id else {
-        return 1.0;
+impl StudyBlockHours {
+    fn new(system: &System) -> Self {
+        let stages = system.study_stages();
+        let ids: Vec<i32> = stages.iter().map(|s| s.id).collect();
+        Self {
+            resolver: StageIdResolver::from_study_stage_ids(&ids),
+            hours: stages
+                .iter()
+                .map(|s| s.blocks.iter().map(|b| b.duration_hours).collect())
+                .collect(),
+        }
+    }
+
+    fn study_pos(&self, stage: StageId) -> Option<StudyPos> {
+        self.resolver.resolve(stage.0).map(StudyPos)
+    }
+
+    fn hours(&self, pos: StudyPos, block: usize) -> Option<f64> {
+        self.hours.get(pos.0)?.get(block).copied()
+    }
+}
+
+/// Hours of block `block_id` of the study stage declared as `stage_id`; `1.0`
+/// for a stage-level row.
+fn row_hours(
+    table: &StudyBlockHours,
+    family: &'static str,
+    stage_id: i32,
+    block_id: Option<u32>,
+) -> Result<f64, OutputError> {
+    let Some(block) = block_id else {
+        return Ok(1.0);
     };
-    let stage_idx = stage_id as usize;
-    block_durations
-        .get(stage_idx)
-        .and_then(|blocks| blocks.get(block_idx as usize))
-        .copied()
-        .unwrap_or(1.0)
+    let pos = table.study_pos(StageId(stage_id)).ok_or_else(|| {
+        OutputError::serialization(
+            family,
+            table
+                .resolver
+                .unresolved_stage_id_error(stage_id)
+                .to_string(),
+        )
+    })?;
+    table.hours(pos, block as usize).ok_or_else(|| {
+        OutputError::serialization(
+            family,
+            format!("block_id {block} names no block of stage_id {stage_id}"),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1911,13 +1943,14 @@ impl HydroBuilders {
 fn fill_hydro_builders<'a>(
     records: impl IntoIterator<Item = &'a HydroWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     b: &mut HydroBuilders,
-) {
+) -> Result<(), OutputError> {
     for r in records {
-        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        let stage = r.stage_id as i32;
+        let dur = row_hours(block_hours, "hydros", stage, r.block_id)?;
         b.scenario_id.append_value(scenario_id);
-        b.stage_id.append_value(r.stage_id as i32);
+        b.stage_id.append_value(stage);
         b.node_id.append_value(r.node_id);
         b.block_id.append_option(r.block_id.map(|v| v as i32));
         b.hydro_id.append_value(r.hydro_id);
@@ -2004,6 +2037,7 @@ fn fill_hydro_builders<'a>(
         b.evaporation_marginal_cost_per_hm3
             .append_option(r.limit_prices.evaporation_marginal_cost_per_hm3);
     }
+    Ok(())
 }
 
 /// Build the hydros `RecordBatch`; derived columns are filled by
@@ -2011,12 +2045,12 @@ fn fill_hydro_builders<'a>(
 fn build_hydros_batch<'a>(
     records: impl IntoIterator<Item = &'a HydroWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
     let schema = hydros_schema();
     let mut b = HydroBuilders::with_capacity(n);
-    fill_hydro_builders(records, scenario_id, block_durations, &mut b);
+    fill_hydro_builders(records, scenario_id, block_hours, &mut b)?;
     RecordBatch::try_new(
         schema,
         vec![
@@ -2086,7 +2120,7 @@ fn build_hydros_batch<'a>(
 fn build_hydro_bus_generation_batch<'a>(
     records: impl IntoIterator<Item = &'a HydroBusWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
     let schema = hydro_bus_generation_schema();
@@ -2106,9 +2140,10 @@ fn build_hydro_bus_generation_batch<'a>(
     let mut max_generation_benefit_per_mwh = Float64Builder::with_capacity(n);
 
     for r in records {
-        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        let stage = r.stage_id as i32;
+        let dur = row_hours(block_hours, "hydro_bus_generation", stage, r.block_id)?;
         scenario_id_col.append_value(scenario_id);
-        stage_id.append_value(r.stage_id as i32);
+        stage_id.append_value(stage);
         node_id.append_value(r.node_id);
         block_id.append_option(r.block_id.map(|b| b as i32));
         hydro_id.append_value(r.hydro_id);
@@ -2151,7 +2186,7 @@ fn build_hydro_bus_generation_batch<'a>(
 fn build_thermals_batch<'a>(
     records: impl IntoIterator<Item = &'a ThermalWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
     let schema = thermals_schema();
@@ -2174,9 +2209,10 @@ fn build_thermals_batch<'a>(
     let mut anticipated_committed_benefit_per_mwh = Float64Builder::with_capacity(n);
 
     for r in records {
-        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        let stage = r.stage_id as i32;
+        let dur = row_hours(block_hours, "thermals", stage, r.block_id)?;
         scenario_id_col.append_value(scenario_id);
-        stage_id.append_value(r.stage_id as i32);
+        stage_id.append_value(stage);
         node_id.append_value(r.node_id);
         block_id.append_option(r.block_id.map(|b| b as i32));
         thermal_id.append_value(r.thermal_id);
@@ -2235,7 +2271,7 @@ fn build_thermals_batch<'a>(
 fn build_exchanges_batch<'a>(
     records: impl IntoIterator<Item = &'a ExchangeWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     loss_factors: &HashMap<i32, f64>,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
@@ -2261,7 +2297,8 @@ fn build_exchanges_batch<'a>(
     let mut reverse_exchange_benefit_per_mwh = Float64Builder::with_capacity(n);
 
     for r in records {
-        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        let stage = r.stage_id as i32;
+        let dur = row_hours(block_hours, "exchanges", stage, r.block_id)?;
 
         let lf = loss_factors.get(&r.line_id).copied().unwrap_or(1.0);
         let capacity = (r.direct_capacity_mw, r.reverse_capacity_mw);
@@ -2271,7 +2308,7 @@ fn build_exchanges_batch<'a>(
         let losses = (1.0 - lf) * total_flow;
 
         scenario_id_col.append_value(scenario_id);
-        stage_id.append_value(r.stage_id as i32);
+        stage_id.append_value(stage);
         node_id.append_value(r.node_id);
         block_id.append_option(r.block_id.map(|b| b as i32));
         line_id.append_value(r.line_id);
@@ -2328,7 +2365,7 @@ fn build_exchanges_batch<'a>(
 fn build_buses_batch<'a>(
     records: impl IntoIterator<Item = &'a BusWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
     let schema = buses_schema();
@@ -2347,9 +2384,10 @@ fn build_buses_batch<'a>(
     let mut spot_price = Float64Builder::with_capacity(n);
 
     for r in records {
-        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        let stage = r.stage_id as i32;
+        let dur = row_hours(block_hours, "buses", stage, r.block_id)?;
         scenario_id_col.append_value(scenario_id);
-        stage_id.append_value(r.stage_id as i32);
+        stage_id.append_value(stage);
         node_id.append_value(r.node_id);
         block_id.append_option(r.block_id.map(|b| b as i32));
         bus_id.append_value(r.bus_id);
@@ -2386,9 +2424,8 @@ fn build_buses_batch<'a>(
 /// holding per-block `block_duration_hours`, so the two duration-scaled columns
 /// are derived here, **never** at extraction:
 ///
-/// - `pumped_volume_hm3 = pumped_flow_m3s * block_duration_hours * 3600.0 / 1e6`,
-///   in this association order: the per-hour factor `3600 / 1e6` applied first
-///   rounds differently and can change the last bits of the published column.
+/// - `pumped_volume_hm3 = pumped_flow_m3s * (block_duration_hours * M3S_TO_HM3)`;
+///   the association order is documented on [`crate::M3S_TO_HM3`].
 /// - `energy_consumption_mwh = power_consumption_mw * block_duration_hours`.
 ///
 /// `power_consumption_mw` and `pumping_cost` are **not** recomputed here —
@@ -2398,7 +2435,7 @@ fn build_buses_batch<'a>(
 fn build_pumping_batch<'a>(
     records: impl IntoIterator<Item = &'a PumpingWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
     let schema = pumping_stations_schema();
@@ -2416,14 +2453,15 @@ fn build_pumping_batch<'a>(
     let mut operative_state_code = Int8Builder::with_capacity(n);
 
     for r in records {
-        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        let stage = r.stage_id as i32;
+        let dur = row_hours(block_hours, "pumping_stations", stage, r.block_id)?;
         scenario_id_col.append_value(scenario_id);
-        stage_id.append_value(r.stage_id as i32);
+        stage_id.append_value(stage);
         node_id.append_value(r.node_id);
         block_id.append_option(r.block_id.map(|b| b as i32));
         pumping_station_id.append_value(r.pumping_station_id);
         pumped_flow_m3s.append_value(r.pumped_flow_m3s);
-        pumped_volume_hm3.append_value(r.pumped_flow_m3s * dur * 3600.0 / 1_000_000.0);
+        pumped_volume_hm3.append_value(r.pumped_flow_m3s * (dur * M3S_TO_HM3));
         power_consumption_mw.append_value(r.power_consumption_mw);
         energy_consumption_mwh.append_value(r.power_consumption_mw * dur);
         pumping_cost.append_value(r.pumping_cost);
@@ -2455,7 +2493,7 @@ fn build_pumping_batch<'a>(
 fn build_contracts_batch<'a>(
     records: impl IntoIterator<Item = &'a ContractWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
     let schema = contracts_schema();
@@ -2472,9 +2510,10 @@ fn build_contracts_batch<'a>(
     let mut operative_state_code = Int8Builder::with_capacity(n);
 
     for r in records {
-        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        let stage = r.stage_id as i32;
+        let dur = row_hours(block_hours, "contracts", stage, r.block_id)?;
         scenario_id_col.append_value(scenario_id);
-        stage_id.append_value(r.stage_id as i32);
+        stage_id.append_value(stage);
         node_id.append_value(r.node_id);
         block_id.append_option(r.block_id.map(|b| b as i32));
         contract_id.append_value(r.contract_id);
@@ -2510,7 +2549,7 @@ fn build_contracts_batch<'a>(
 fn build_non_controllables_batch<'a>(
     records: impl IntoIterator<Item = &'a NonControllableWriteRecord>,
     scenario_id: i32,
-    block_durations: &[Vec<f64>],
+    block_hours: &StudyBlockHours,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
     let schema = non_controllables_schema();
@@ -2529,9 +2568,10 @@ fn build_non_controllables_batch<'a>(
     let mut operative_state_code = Int8Builder::with_capacity(n);
 
     for r in records {
-        let dur = block_duration(block_durations, r.stage_id, r.block_id);
+        let stage = r.stage_id as i32;
+        let dur = row_hours(block_hours, "non_controllables", stage, r.block_id)?;
         scenario_id_col.append_value(scenario_id);
-        stage_id.append_value(r.stage_id as i32);
+        stage_id.append_value(stage);
         node_id.append_value(r.node_id);
         block_id.append_option(r.block_id.map(|b| b as i32));
         non_controllable_id.append_value(r.non_controllable_id);
@@ -2969,7 +3009,7 @@ mod tests {
         make_test_system,
     };
     use crate::test_support::{make_bus_with_deficit, make_line, make_pumping_station};
-    use novomodelo_core::{EntityId, SystemBuilder};
+    use novomodelo_core::{Block, EntityId, Stage, SystemBuilder};
 
     // -----------------------------------------------------------------------
     // Test fixture helpers
@@ -2983,6 +3023,10 @@ mod tests {
     /// `n_pumping_stations() > 0` and the writer's directory gate fires. The
     /// station references bus 1 and hydros 1/2, all present in the base system.
     fn make_test_system_with_pumping() -> System {
+        make_system_with_stages(vec![make_stage(0, 720.0), make_stage(1, 744.0)])
+    }
+
+    fn make_system_with_stages(stages: Vec<Stage>) -> System {
         let mut bus = make_bus_with_deficit(1, 1000.0);
         bus.name = "B1".to_string();
         bus.excess_cost = 0.0;
@@ -3002,7 +3046,7 @@ mod tests {
             .lines(vec![line])
             .hydros(vec![make_hydro(1), make_hydro(2)])
             .pumping_stations(vec![pumping_station])
-            .stages(vec![make_stage(0, 720.0), make_stage(1, 744.0)])
+            .stages(stages)
             .build()
             .expect("test system with pumping must be valid")
     }
@@ -3030,6 +3074,300 @@ mod tests {
     // Unit tests: batch builders
     // -----------------------------------------------------------------------
 
+    fn stage_payload(stage_id: u32) -> StageWritePayload {
+        StageWritePayload {
+            stage_id,
+            node_id: stage_id as i32,
+            costs: vec![],
+            hydros: vec![],
+            hydro_bus_generation: vec![],
+            thermals: vec![],
+            exchanges: vec![],
+            buses: vec![],
+            pumping_stations: vec![],
+            contracts: vec![],
+            non_controllables: vec![],
+            inflow_lags: vec![],
+            transit_buckets: vec![],
+            generic_violations: vec![],
+            generic_activation: vec![],
+            anticipated_lanes: vec![],
+            anticipated_in_transit: vec![],
+            fpha_active_planes: vec![],
+            cut_weights: vec![],
+        }
+    }
+
+    fn one_row_per_family(stage_id: u32, block: Option<u32>, rate: f64) -> StageWritePayload {
+        let node_id = stage_id as i32;
+        let mut hydro = make_hydro_record(stage_id, block, 1);
+        hydro.generation_mw = rate;
+        StageWritePayload {
+            hydros: vec![hydro],
+            hydro_bus_generation: vec![HydroBusWriteRecord {
+                stage_id,
+                node_id,
+                block_id: block,
+                hydro_id: 1,
+                bus_id: 1,
+                turbined_m3s: rate,
+                generation_mw: rate + 0.5,
+                limit_prices: HydroProductionPrices::default(),
+            }],
+            thermals: vec![ThermalWriteRecord {
+                stage_id,
+                node_id,
+                block_id: block,
+                thermal_id: 1,
+                generation_mw: rate + 1.5,
+                generation_cost: 0.0,
+                is_anticipated: false,
+                anticipated_committed_mw: None,
+                anticipated_decision_mw: None,
+                operative_state_code: 1,
+                min_generation_marginal_cost_per_mwh: None,
+                max_generation_benefit_per_mwh: None,
+                anticipated_decision_benefit_per_mwh: None,
+                anticipated_committed_benefit_per_mwh: None,
+            }],
+            exchanges: vec![ExchangeWriteRecord {
+                stage_id,
+                node_id,
+                block_id: block,
+                line_id: 1,
+                direct_flow_mw: rate + 2.5,
+                reverse_flow_mw: rate / 2.0,
+                exchange_cost: 0.0,
+                operative_state_code: 1,
+                direct_capacity_mw: 0.0,
+                reverse_capacity_mw: 0.0,
+                direct_exchange_benefit_per_mwh: None,
+                reverse_exchange_benefit_per_mwh: None,
+            }],
+            buses: vec![BusWriteRecord {
+                stage_id,
+                node_id,
+                block_id: block,
+                bus_id: 1,
+                load_mw: rate + 3.5,
+                deficit_mw: rate + 4.5,
+                excess_mw: rate + 5.5,
+                spot_price: 0.0,
+            }],
+            pumping_stations: vec![make_pumping_record(
+                stage_id,
+                block,
+                1,
+                rate + 6.5,
+                rate + 7.5,
+            )],
+            contracts: vec![ContractWriteRecord {
+                stage_id,
+                node_id,
+                block_id: block,
+                contract_id: 1,
+                power_mw: rate + 8.5,
+                price_per_mwh: 0.0,
+                total_cost: 0.0,
+                operative_state_code: 1,
+            }],
+            non_controllables: vec![NonControllableWriteRecord {
+                stage_id,
+                node_id,
+                block_id: block,
+                non_controllable_id: 1,
+                generation_mw: rate + 9.5,
+                available_mw: 0.0,
+                curtailment_mw: rate + 10.5,
+                curtailment_cost: 0.0,
+                operative_state_code: 1,
+            }],
+            ..stage_payload(stage_id)
+        }
+    }
+
+    /// One row per family at every declared (stage, block), plus one `hydros`
+    /// row with a null block on the first stage.
+    fn payload_over(declared: &[(i32, &[f64])]) -> ScenarioWritePayload {
+        let mut stages: Vec<StageWritePayload> = Vec::new();
+        for (stage, hours) in declared {
+            let stage_id = u32::try_from(*stage).expect("study stage ids are non-negative");
+            for block in 0..u32::try_from(hours.len()).expect("few blocks") {
+                let rate = f64::from(stage_id) * 7.0 + f64::from(block) * 2.0 + 3.0;
+                stages.push(one_row_per_family(stage_id, Some(block), rate));
+            }
+        }
+        let (first_stage, _) = declared[0];
+        let first_stage = u32::try_from(first_stage).expect("study stage ids are non-negative");
+        stages.push(StageWritePayload {
+            hydros: vec![make_hydro_record(first_stage, None, 2)],
+            ..stage_payload(first_stage)
+        });
+        ScenarioWritePayload {
+            scenario_id: 0,
+            stages,
+            transit_seed: vec![],
+        }
+    }
+
+    fn expected_pumped_volume_hm3(flow: f64, hours: f64) -> f64 {
+        flow * (hours * M3S_TO_HM3)
+    }
+
+    fn system_over(declared: &[(i32, &[f64])], pre_study: bool) -> System {
+        let mut stages = Vec::new();
+        if pre_study {
+            let mut pre = make_stage(-1, 0.0);
+            pre.blocks.clear();
+            stages.push(pre);
+        }
+        for (id, hours) in declared {
+            let mut stage = make_stage(*id, hours[0]);
+            for (i, h) in hours.iter().enumerate().skip(1) {
+                stage.blocks.push(Block {
+                    index: i,
+                    name: format!("B{i}"),
+                    duration_hours: *h,
+                });
+            }
+            stages.push(stage);
+        }
+        make_system_with_stages(stages)
+    }
+
+    fn assert_hours_columns(
+        system: &System,
+        payload: &ScenarioWritePayload,
+        declared: &[(i32, &[f64])],
+    ) {
+        use arrow::array::{Array, Float64Array, Int32Array};
+        let mut checked = 0;
+        SimulationBatchCore::new(system)
+            .for_each_family_batch(payload, 0, |family, batch| {
+                let pairs: &[(&str, &str)] = match family {
+                    "hydros" | "hydro_bus_generation" | "thermals" => {
+                        &[("generation_mw", "generation_mwh")]
+                    }
+                    "exchanges" => &[("net_flow_mw", "net_flow_mwh"), ("losses_mw", "losses_mwh")],
+                    "buses" => &[
+                        ("load_mw", "load_mwh"),
+                        ("deficit_mw", "deficit_mwh"),
+                        ("excess_mw", "excess_mwh"),
+                    ],
+                    "pumping_stations" => &[
+                        ("power_consumption_mw", "energy_consumption_mwh"),
+                        ("pumped_flow_m3s", "pumped_volume_hm3"),
+                    ],
+                    "contracts" => &[("power_mw", "energy_mwh")],
+                    "non_controllables" => &[
+                        ("generation_mw", "generation_mwh"),
+                        ("curtailment_mw", "curtailment_mwh"),
+                    ],
+                    _ => return Ok(()),
+                };
+                let ints = |name: &str| {
+                    batch
+                        .column_by_name(name)
+                        .and_then(|c| c.as_any().downcast_ref::<Int32Array>().cloned())
+                        .unwrap_or_else(|| panic!("{family}.{name} must be Int32"))
+                };
+                let floats = |name: &str| {
+                    batch
+                        .column_by_name(name)
+                        .and_then(|c| c.as_any().downcast_ref::<Float64Array>().cloned())
+                        .unwrap_or_else(|| panic!("{family}.{name} must be Float64"))
+                };
+                let stage = ints("stage_id");
+                let block = ints("block_id");
+                for (rate_name, scaled_name) in pairs {
+                    let rate = floats(rate_name);
+                    let scaled = floats(scaled_name);
+                    for row in 0..batch.num_rows() {
+                        let hours = if block.is_null(row) {
+                            1.0
+                        } else {
+                            declared
+                                .iter()
+                                .find(|(id, _)| *id == stage.value(row))
+                                .expect("row stage is declared")
+                                .1[usize::try_from(block.value(row)).expect("block index")]
+                        };
+                        let expected = if *scaled_name == "pumped_volume_hm3" {
+                            expected_pumped_volume_hm3(rate.value(row), hours)
+                        } else {
+                            rate.value(row) * hours
+                        };
+                        assert_eq!(
+                            scaled.value(row).to_bits(),
+                            expected.to_bits(),
+                            "{family}.{scaled_name} row {row}"
+                        );
+                    }
+                    checked += 1;
+                }
+                Ok(())
+            })
+            .expect("batches must build");
+        assert_eq!(checked, 13, "every duration-scaled column is checked");
+    }
+
+    #[test]
+    fn hours_columns_take_their_own_stage_hours_after_a_pre_study_stage() {
+        let declared: &[(i32, &[f64])] = &[(0, &[744.0]), (1, &[400.0, 296.0]), (2, &[720.0])];
+        assert_hours_columns(
+            &system_over(declared, true),
+            &payload_over(declared),
+            declared,
+        );
+    }
+
+    #[test]
+    fn hours_columns_take_their_own_stage_hours_on_renumbered_study_stages() {
+        let declared: &[(i32, &[f64])] = &[(10, &[744.0]), (11, &[400.0, 296.0]), (12, &[720.0])];
+        assert_hours_columns(
+            &system_over(declared, false),
+            &payload_over(declared),
+            declared,
+        );
+    }
+
+    #[test]
+    fn an_unresolved_stage_or_block_fails_the_batch() {
+        let declared: &[(i32, &[f64])] = &[(0, &[744.0]), (1, &[400.0, 296.0]), (2, &[720.0])];
+        let core = SimulationBatchCore::new(&system_over(declared, true));
+        let fails = |stage: StageWritePayload| {
+            let payload = ScenarioWritePayload {
+                scenario_id: 0,
+                stages: vec![stage],
+                transit_seed: vec![],
+            };
+            match core.for_each_family_batch(&payload, 0, |_, _| Ok(())) {
+                Err(OutputError::SerializationError { entity, message }) => (entity, message),
+                other => panic!("expected a serialization error, got {other:?}"),
+            }
+        };
+
+        let (entity, message) = fails(StageWritePayload {
+            hydros: vec![make_hydro_record(5, Some(0), 1)],
+            ..stage_payload(5)
+        });
+        assert_eq!(entity, "hydros");
+        assert_eq!(
+            message,
+            StageIdResolver::from_study_stage_ids(&[0, 1, 2])
+                .unresolved_stage_id_error(5)
+                .to_string()
+        );
+
+        let thermals = one_row_per_family(1, Some(2), 1.0).thermals;
+        let (entity, message) = fails(StageWritePayload {
+            thermals,
+            ..stage_payload(1)
+        });
+        assert_eq!(entity, "thermals");
+        assert_eq!(message, "block_id 2 names no block of stage_id 1");
+    }
+
     #[test]
     fn build_costs_batch_from_two_stages() {
         let r0 = make_cost_record(0, Some(0));
@@ -3055,8 +3393,7 @@ mod tests {
 
     #[test]
     fn build_hydros_batch_derived_columns() {
-        // Stage 0 has block 0 with duration 720h; stage 1 has block 0 with 744h.
-        let block_durations = vec![vec![720.0_f64], vec![744.0_f64]];
+        let block_hours = StudyBlockHours::new(&make_test_system_with_pumping());
 
         let mut r0 = make_hydro_record(0, Some(0), 1); // generation_mw = 50.0
         r0.water_withdrawal_violation_pos_m3s = 2.5; // nonzero for round-trip test
@@ -3064,7 +3401,7 @@ mod tests {
         let r1 = make_hydro_record(1, Some(0), 2); // generation_mw = 50.0
         let records = [&r0, &r1];
 
-        let batch = build_hydros_batch(records.iter().copied(), 0, &block_durations, records.len())
+        let batch = build_hydros_batch(records.iter().copied(), 0, &block_hours, records.len())
             .expect("hydros batch must build");
         assert_eq!(batch.num_rows(), 2);
         assert_eq!(batch.num_columns(), hydros_schema().fields().len());
@@ -3133,9 +3470,28 @@ mod tests {
     }
 
     #[test]
+    fn pumped_volume_is_the_flow_times_the_block_hm3_factor() {
+        let block_hours = StudyBlockHours::new(&make_test_system_with_pumping());
+        let r = make_pumping_record(1, Some(0), 1, 12.3, 5.0);
+        let records = [&r];
+
+        let batch = build_pumping_batch(records.iter().copied(), 0, &block_hours, records.len())
+            .expect("pumping batch must build");
+
+        let volume = batch
+            .column_by_name("pumped_volume_hm3")
+            .expect("pumped_volume_hm3 column must exist")
+            .as_any()
+            .downcast_ref::<arrow::array::Float64Array>()
+            .expect("pumped_volume_hm3 must be Float64Array")
+            .value(0);
+        assert_eq!(volume.to_bits(), (12.3 * (744.0 * M3S_TO_HM3)).to_bits());
+    }
+
+    #[test]
     fn build_pumping_batch_derived_columns_and_schema() {
-        // One stage, one block, 730 hours.
-        let block_durations = vec![vec![730.0_f64]];
+        let block_hours =
+            StudyBlockHours::new(&make_system_with_stages(vec![make_stage(0, 730.0)]));
 
         let r = PumpingWriteRecord {
             stage_id: 0,
@@ -3149,9 +3505,8 @@ mod tests {
         };
         let records = [&r];
 
-        let batch =
-            build_pumping_batch(records.iter().copied(), 0, &block_durations, records.len())
-                .expect("pumping batch must build");
+        let batch = build_pumping_batch(records.iter().copied(), 0, &block_hours, records.len())
+            .expect("pumping batch must build");
         assert_eq!(batch.num_rows(), 1);
 
         // Schema is field-for-field equal to pumping_stations_schema() (11 fields).
@@ -3173,11 +3528,10 @@ mod tests {
                 .value(0)
         };
 
-        // pumped_volume_hm3 = pumped_flow_m3s * dur * 3600.0 / 1e6 (writer-derived).
         assert_eq!(
             f64_col("pumped_volume_hm3"),
-            10.0 * 730.0 * 3600.0 / 1_000_000.0,
-            "pumped_volume_hm3 must equal pumped_flow_m3s * dur * 3600 / 1e6"
+            10.0 * (730.0 * M3S_TO_HM3),
+            "pumped_volume_hm3 must equal pumped_flow_m3s * (dur * M3S_TO_HM3)"
         );
         // energy_consumption_mwh = power_consumption_mw * dur (writer-derived).
         assert_eq!(
@@ -3201,8 +3555,8 @@ mod tests {
 
     #[test]
     fn build_exchanges_batch_net_flow_and_losses() {
-        // One stage, one block, 720 hours.
-        let block_durations = vec![vec![720.0_f64]];
+        let block_hours =
+            StudyBlockHours::new(&make_system_with_stages(vec![make_stage(0, 720.0)]));
         // Line 1 has losses_percent=2.5 → loss_factor=0.975 → (1-lf)=0.025
         let loss_factors = HashMap::from([(1, 0.975_f64)]);
 
@@ -3225,7 +3579,7 @@ mod tests {
         let batch = build_exchanges_batch(
             records.iter().copied(),
             0,
-            &block_durations,
+            &block_hours,
             &loss_factors,
             records.len(),
         )
@@ -3294,7 +3648,7 @@ mod tests {
 
     #[test]
     fn build_exchanges_batch_loading_is_the_larger_direction_of_the_record_capacity() {
-        let block_durations = vec![vec![1.0_f64, 1.0, 1.0, 1.0]];
+        let block_hours = StudyBlockHours::new(&system_over(&[(0, &[1.0; 4])], false));
         let records = [
             exchange_record(0, 0, 1, (100.0, 0.0), (100.0, 50.0)),
             exchange_record(0, 1, 1, (30.0, 40.0), (100.0, 50.0)),
@@ -3305,7 +3659,7 @@ mod tests {
         let batch = build_exchanges_batch(
             records.iter(),
             0,
-            &block_durations,
+            &block_hours,
             &HashMap::new(),
             records.len(),
         )
@@ -3471,8 +3825,9 @@ mod tests {
         let chain = make_hydro_record(0, Some(0), 1); // node_id 0 (degenerate)
         let mut branching = make_hydro_record(0, Some(0), 1);
         branching.node_id = 42; // a branching node id unrelated to the stage
-        let chain_batch = build_hydros_batch([&chain], 0, &[vec![720.0]], 1).unwrap();
-        let branching_batch = build_hydros_batch([&branching], 0, &[vec![720.0]], 1).unwrap();
+        let block_hours = StudyBlockHours::new(&make_test_system_with_pumping());
+        let chain_batch = build_hydros_batch([&chain], 0, &block_hours, 1).unwrap();
+        let branching_batch = build_hydros_batch([&branching], 0, &block_hours, 1).unwrap();
         assert_eq!(
             chain_batch.schema().fields(),
             branching_batch.schema().fields(),
@@ -3815,12 +4170,11 @@ mod tests {
             "power_consumption_mw row 1 must be forwarded verbatim"
         );
 
-        // Derived columns for row 0 with block_duration = 720.0:
-        // pumped_volume_hm3 = pumped_flow_m3s * dur * 3600.0 / 1e6
+        // Derived columns for row 0 with a 720 h block:
         assert_eq!(
             f64_col("pumped_volume_hm3", 0),
-            10.0 * 720.0 * 3600.0 / 1_000_000.0,
-            "pumped_volume_hm3 row 0 must equal pumped_flow_m3s * dur * 3600 / 1e6"
+            10.0 * (720.0 * M3S_TO_HM3),
+            "pumped_volume_hm3 row 0 must equal pumped_flow_m3s * (dur * M3S_TO_HM3)"
         );
         // energy_consumption_mwh = power_consumption_mw * dur
         assert_eq!(
@@ -4064,7 +4418,11 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
 
-        let system = make_test_system();
+        let system = make_system_with_stages(vec![
+            make_stage(0, 720.0),
+            make_stage(1, 744.0),
+            make_stage(2, 720.0),
+        ]);
 
         let mut writer =
             SimulationParquetWriter::new(tmp.path(), &system).expect("new must succeed");

@@ -8,6 +8,7 @@ use novomodelo_core::{BlockMode, EntityId, PenaltyBasis, PostStudyThermalBound, 
 use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
+use crate::lp::builder::generic_constraints::HydroInflowTerms;
 use crate::lp::builder::layout::{OperViolationRanges, PerSolveRow};
 use crate::lp::builder::{GenericConstraintRowEntry, SparseRowEntities, StageGeometry, StateBox};
 use crate::lp::indexer::{
@@ -194,6 +195,21 @@ fn put_per_solve_row(buf: &mut Vec<u8>, per_solve_row: &PerSolveRow) {
     put_option_f64(buf, *volume_shift);
 }
 
+fn put_hydro_inflow_terms(buf: &mut Vec<u8>, terms: &HydroInflowTerms) {
+    let n_slots = terms.inflow_offsets.len() - 1;
+    put_usize(buf, n_slots);
+    for slot in 0..n_slots {
+        let (inflow, columns) = terms.slot(slot);
+        for pairs in [inflow, columns] {
+            put_usize(buf, pairs.len());
+            for &(index, coefficient) in pairs {
+                put_usize(buf, index);
+                put_f64(buf, coefficient);
+            }
+        }
+    }
+}
+
 fn put_hydro_sys_slice(buf: &mut Vec<u8>, values: &[HydroSys]) {
     put_usize(buf, values.len());
     for &v in values {
@@ -295,6 +311,7 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         anticipated_slot_definition,
         generic_constraint,
         per_solve_rows,
+        hydro_inflow_terms,
         n_blks,
         storage_internal_start,
         block_mode,
@@ -374,6 +391,7 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     for row in per_solve_rows {
         put_per_solve_row(buf, row);
     }
+    put_hydro_inflow_terms(buf, hydro_inflow_terms);
 
     put_usize(buf, *n_blks);
 
@@ -677,9 +695,10 @@ pub(crate) fn template_digest(
 mod tests {
     use super::{
         EntityId, FactGroups, StageTemplate, StageTemplates, encode_lp_facts,
-        encode_stage_templates_facts, encode_time_value_facts, fold_fact_groups,
+        encode_stage_templates_facts, encode_time_value_facts, fold_fact_groups, template_digest,
     };
-    use crate::test_support::state_layout;
+    use crate::lp::builder::generic_constraints::HydroInflowTerms;
+    use crate::test_support::{equipment_free_geometry, state_layout};
     use crate::time_value::{PostStudyResolved, TimeValue};
 
     fn one_stage(template: StageTemplate) -> FactGroups {
@@ -862,6 +881,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn template_digest_changes_with_a_hydro_inflow_term() {
+        let digest = |coefficient: f64| {
+            let mut geometry = equipment_free_geometry(&[1]).remove(0);
+            geometry.hydro_inflow_terms = HydroInflowTerms {
+                inflow_offsets: vec![0, 1],
+                inflow_pairs: vec![(0, 1.0)],
+                column_offsets: vec![0, 1],
+                column_pairs: vec![(3, coefficient)],
+            };
+            let mut templates = StageTemplates::empty(1.0);
+            templates.geometry_per_stage = vec![geometry];
+            let time_value =
+                TimeValue::from_parts(vec![], vec![], vec![], vec![], PostStudyResolved::default());
+            template_digest(&templates, &state_layout(0, 0), &time_value)
+        };
+        assert_eq!(digest(0.5), digest(0.5));
+        assert_ne!(digest(0.5), digest(0.25));
     }
 
     #[test]

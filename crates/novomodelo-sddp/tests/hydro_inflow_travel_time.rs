@@ -25,9 +25,9 @@ use novomodelo_core::temporal::{
     Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig, StageStateConfig,
 };
 use novomodelo_core::{
-    Bus, ConstraintExpression, DeficitSegment, DiversionChannel, EntityId, GenericConstraint,
-    HydroStorage, InitialConditions, LinearTerm, ResolvedGenericConstraintBounds, System,
-    SystemBuilder, VariableRef,
+    BlockBoundsCountsSpec, Bus, ConstraintExpression, DeficitSegment, DiversionChannel, EntityId,
+    GenericConstraint, HydroStorage, InitialConditions, LinearTerm, ResolvedBlockBounds,
+    ResolvedBounds, ResolvedGenericConstraintBounds, System, SystemBuilder, VariableRef,
 };
 use novomodelo_io::config::{
     Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig, InflowNonNegativityMethod,
@@ -40,13 +40,13 @@ use novomodelo_sddp::hydro_models::{
 };
 use novomodelo_sddp::indexer::{BlockGrid, BlockIdx, HydroCell, HydroCellIndex, HydroSys};
 use novomodelo_sddp::lp::StageGeometry;
-use novomodelo_sddp::{StageTemplates, StudySetup};
+use novomodelo_sddp::{SimulationHydroResult, StageTemplates, StudySetup};
 use novomodelo_solver::StageTemplate;
 
 mod common;
 
 use common::builders::{BusSpec, HydroSpec, StageSpec, make_bus, make_hydro, make_stage};
-use common::{build_setup_in_code, build_setup_in_code_with_models};
+use common::{build_setup_in_code, build_setup_in_code_with_models, run_simulation};
 
 const BUS_ID: i32 = 1;
 const UPSTREAM_ID: i32 = 1;
@@ -68,8 +68,15 @@ const PREFILLING_UPSTREAM_B_ID: i32 = 4;
 const PREFILLING_UPSTREAM_B_POS: usize = 3;
 const DIVERSION_SOURCE_ID: i32 = 5;
 const DIVERSION_SOURCE_MAX_FLOW_M3S: f64 = 50.0;
+/// Covers [`DIVERTED_M3S`] over both stages: `30 m³/s · 1488 h · 0.0036 = 160.7 hm³`.
+const DIVERSION_SOURCE_INITIAL_STORAGE_HM3: f64 = 200.0;
 const DIVERSION_SOURCE_POS_NO_CHAIN: usize = 3;
 const DIVERSION_SOURCE_POS_CHAIN: usize = 4;
+/// Spillage floor \[m³/s\] of hydro 1 per (stage, block), under the [`FORCED_RELEASE_M3S`]
+/// inflow its empty reservoir receives; distinct values tell the stages and blocks apart.
+const UPSTREAM_MIN_SPILLAGE_M3S: [[f64; 2]; N_STAGES] = [[90.0, 40.0], [80.0, 10.0]];
+/// Diversion \[m³/s\] of the diversion source at both stages of the simulated pre-filling cascade.
+const DIVERTED_M3S: f64 = 30.0;
 const PREFILLING_ENTRY_STAGE_ID: i32 = 2;
 const EXITED_PLANT_ID: i32 = 3;
 const EXITED_PLANT_POS: usize = 2;
@@ -176,6 +183,21 @@ fn build_system_with_upstream_max_generation(
     block_mode: BlockMode,
     upstream_max_generation_mw: f64,
 ) -> System {
+    build_system_with_bounds(travel_time_hours, block_mode, |bounds| {
+        for stage in 0..N_STAGES {
+            bounds
+                .hydro_block_base_mut(UPSTREAM_POS, stage)
+                .max_generation_mw = upstream_max_generation_mw;
+        }
+    })
+}
+
+/// [`build_system`]'s cascade with `adjust` applied to its resolved bounds.
+fn build_system_with_bounds(
+    travel_time_hours: Option<f64>,
+    block_mode: BlockMode,
+    adjust: impl FnOnce(&mut ResolvedBounds),
+) -> System {
     let bus = standard_bus();
 
     let downstream = make_hydro(
@@ -246,13 +268,7 @@ fn build_system_with_upstream_max_generation(
                     ..InitialConditions::default()
                 })
         },
-        |_, bounds, _| {
-            for stage in 0..n_stages {
-                bounds
-                    .hydro_block_base_mut(UPSTREAM_POS, stage)
-                    .max_generation_mw = upstream_max_generation_mw;
-            }
-        },
+        |_, bounds, _| adjust(bounds),
     );
 
     assert_eq!(
@@ -411,6 +427,27 @@ fn build_prefilling_system(
     travel_time_hours: Option<f64>,
     block_mode: BlockMode,
 ) -> System {
+    let diversion_pos = if chain {
+        DIVERSION_SOURCE_POS_CHAIN
+    } else {
+        DIVERSION_SOURCE_POS_NO_CHAIN
+    };
+    build_prefilling_system_with_bounds(chain, travel_time_hours, block_mode, |bounds| {
+        for stage in 0..N_STAGES {
+            bounds
+                .hydro_block_base_mut(diversion_pos, stage)
+                .max_diversion_m3s = Some(0.0);
+        }
+    })
+}
+
+/// [`build_prefilling_system`]'s cascade with `adjust` applied to its resolved bounds.
+fn build_prefilling_system_with_bounds(
+    chain: bool,
+    travel_time_hours: Option<f64>,
+    block_mode: BlockMode,
+    adjust: impl FnOnce(&mut ResolvedBounds),
+) -> System {
     let bus = standard_bus();
 
     let w = make_hydro(
@@ -488,7 +525,11 @@ fn build_prefilling_system(
         .iter()
         .map(|h| HydroStorage {
             hydro_id: h.id,
-            value_hm3: 0.0,
+            value_hm3: if h.id == EntityId(DIVERSION_SOURCE_ID) {
+                DIVERSION_SOURCE_INITIAL_STORAGE_HM3
+            } else {
+                0.0
+            },
         })
         .collect();
 
@@ -506,13 +547,7 @@ fn build_prefilling_system(
                     ..InitialConditions::default()
                 })
         },
-        |_, bounds, _| {
-            for stage in 0..n_stages {
-                bounds
-                    .hydro_block_base_mut(diversion_pos, stage)
-                    .max_diversion_m3s = Some(0.0);
-            }
-        },
+        |_, bounds, _| adjust(bounds),
     );
 
     assert_eq!(
@@ -1465,6 +1500,175 @@ fn hydro_inflow_counts_the_truncation_correction_only_under_truncation_methods()
                         &columns,
                     );
                 }
+            }
+        }
+    }
+}
+
+/// Hold hydro 1's spillage above [`UPSTREAM_MIN_SPILLAGE_M3S`].
+fn force_upstream_spillage(bounds: &mut ResolvedBounds, n_hydros: usize) {
+    let mut overlay = ResolvedBlockBounds::new(&BlockBoundsCountsSpec {
+        n_hydros,
+        n_thermals: 0,
+        n_lines: 0,
+        n_pumping: 0,
+        n_contracts: 0,
+        n_stages: N_STAGES,
+        max_blocks: BLOCK_HOURS.len(),
+    });
+    for (stage, by_block) in UPSTREAM_MIN_SPILLAGE_M3S.iter().enumerate() {
+        for (blk, &floor) in by_block.iter().enumerate() {
+            overlay
+                .hydro_override_mut(UPSTREAM_POS, stage, blk)
+                .expect("the overlay covers every hydro, stage and block")
+                .min_spillage_m3s = Some(floor);
+        }
+    }
+    bounds.set_block_overlay(overlay);
+}
+
+/// Train `system`, simulate its one scenario and return the hydro rows of each stage.
+fn simulated_hydros(system: System) -> Vec<Vec<SimulationHydroResult>> {
+    let mut setup = build_setup_in_code(system, &config());
+    let mut scenarios = run_simulation(&mut setup, 1);
+    assert_eq!(scenarios.len(), 1, "the study simulates one scenario");
+    scenarios
+        .remove(0)
+        .stages
+        .into_iter()
+        .map(|stage| stage.hydros)
+        .collect()
+}
+
+fn block_row(rows: &[SimulationHydroResult], hydro_id: i32, blk: usize) -> &SimulationHydroResult {
+    rows.iter()
+        .find(|r| r.hydro_id == hydro_id && r.block_id.is_some_and(|b| b as usize == blk))
+        .unwrap_or_else(|| panic!("hydro {hydro_id} has a row for block {blk}"))
+}
+
+/// Hydro 1's total outflow \[m³/s\] per block, checked against the floor that forces it.
+fn upstream_outflow(stage: usize, rows: &[SimulationHydroResult]) -> [f64; 2] {
+    let outflow = [0, 1].map(|blk| {
+        let row = block_row(rows, UPSTREAM_ID, blk);
+        row.turbined_m3s + row.spillage_m3s
+    });
+    for (blk, q) in outflow.iter().enumerate() {
+        assert!(
+            *q >= UPSTREAM_MIN_SPILLAGE_M3S[stage][blk] - 1e-6,
+            "stage {stage} block {blk}: the upstream plant releases {q} m3/s"
+        );
+    }
+    outflow
+}
+
+/// derived: downstream inflow \[m³/s\] of a chronological stage. Water released over
+/// `[a, b)` arrives over `[a, b) + TRAVEL_TIME_HOURS`, so a block receives every release
+/// times the hours of its arrival window inside the block, over the block's hours.
+/// `releases` holds the (start hour, hours, m³/s) of each upstream block on the study clock.
+fn chronological_arrival(
+    releases: &[(f64, f64, f64)],
+    block_start_hours: f64,
+    block_hours: f64,
+) -> f64 {
+    releases
+        .iter()
+        .map(|&(start, hours, q)| {
+            let arrival = start + TRAVEL_TIME_HOURS;
+            let overlap = (arrival + hours).min(block_start_hours + block_hours)
+                - arrival.max(block_start_hours);
+            q * overlap.max(0.0) / block_hours
+        })
+        .sum()
+}
+
+/// derived: downstream inflow \[m³/s\] of a parallel stage. With `H` the stage hours and
+/// `k₀ = (H − TRAVEL_TIME_HOURS)/H`, block `b` receives `k₀·q_b` of its own stage and the
+/// share `1 − k₀` of the previous stage's mean release.
+fn parallel_arrival(previous: Option<[f64; 2]>, current_block: f64) -> f64 {
+    let stage_hours: f64 = BLOCK_HOURS.iter().sum();
+    let same_stage = (stage_hours - TRAVEL_TIME_HOURS) / stage_hours;
+    let previous_mean = previous.map_or(0.0, |q| {
+        (q[0] * BLOCK_HOURS[0] + q[1] * BLOCK_HOURS[1]) / stage_hours
+    });
+    same_stage * current_block + (1.0 - same_stage) * previous_mean
+}
+
+#[test]
+fn simulated_inflow_matches_the_closed_form_in_both_block_modes() {
+    let stage_hours: f64 = BLOCK_HOURS.iter().sum();
+    for mode in [BlockMode::Parallel, BlockMode::Chronological] {
+        let system = build_system_with_bounds(Some(TRAVEL_TIME_HOURS), mode, |bounds| {
+            force_upstream_spillage(bounds, 2);
+        });
+        let stages = simulated_hydros(system);
+        assert_eq!(stages.len(), N_STAGES);
+
+        let mut releases = Vec::new();
+        let mut previous = None;
+        let mut largest_upstream_term = 0.0_f64;
+        for (t, rows) in stages.iter().enumerate() {
+            let outflow = upstream_outflow(t, rows);
+            let stage_start = if t == 0 { 0.0 } else { stage_hours };
+            let block_starts = [stage_start, stage_start + BLOCK_HOURS[0]];
+            for b in 0..BLOCK_HOURS.len() {
+                releases.push((block_starts[b], BLOCK_HOURS[b], outflow[b]));
+            }
+            for b in 0..BLOCK_HOURS.len() {
+                let expected = match mode {
+                    BlockMode::Parallel => parallel_arrival(previous, outflow[b]),
+                    BlockMode::Chronological => {
+                        chronological_arrival(&releases, block_starts[b], BLOCK_HOURS[b])
+                    }
+                };
+                let row = block_row(rows, DOWNSTREAM_ID, b);
+                assert!(
+                    (row.inflow_m3s - expected).abs() <= 1e-9 * expected.abs().max(1.0),
+                    "{mode:?} stage {t} block {b}: inflow_m3s={} but the upstream \
+                     releases give {expected}",
+                    row.inflow_m3s
+                );
+                assert!(
+                    row.incremental_inflow_m3s == 0.0,
+                    "{mode:?} stage {t} block {b}: the downstream plant has no inflow of its own"
+                );
+                largest_upstream_term = largest_upstream_term.max(expected);
+            }
+            previous = Some(outflow);
+        }
+        assert!(
+            largest_upstream_term > 1.0,
+            "{mode:?}: power guard: the largest upstream term is {largest_upstream_term} m3/s"
+        );
+    }
+}
+
+/// derived: the pre-filling plant stores nothing, so the downstream plant receives, in the same
+/// block, its inflow, the release of the plant above it and the diversion that reaches it:
+/// `FORCED_RELEASE_M3S + q_W + DIVERTED_M3S`.
+#[test]
+fn simulated_inflow_counts_a_prefilling_upstream_plants_water() {
+    for mode in [BlockMode::Parallel, BlockMode::Chronological] {
+        let system =
+            build_prefilling_system_with_bounds(false, Some(TRAVEL_TIME_HOURS), mode, |bounds| {
+                force_upstream_spillage(bounds, 4);
+                for stage in 0..N_STAGES {
+                    let source = bounds.hydro_block_base_mut(DIVERSION_SOURCE_POS_NO_CHAIN, stage);
+                    source.min_diversion_m3s = Some(DIVERTED_M3S);
+                    source.max_diversion_m3s = Some(DIVERTED_M3S);
+                }
+            });
+        let stages = simulated_hydros(system);
+        assert_eq!(stages.len(), N_STAGES);
+        for (t, rows) in stages.iter().enumerate() {
+            for (b, q) in upstream_outflow(t, rows).into_iter().enumerate() {
+                let expected = FORCED_RELEASE_M3S + q + DIVERTED_M3S;
+                let row = block_row(rows, DOWNSTREAM_ID, b);
+                assert!(
+                    (row.inflow_m3s - expected).abs() <= 1e-9 * expected,
+                    "{mode:?} stage {t} block {b}: inflow_m3s={} but the water passed \
+                     through gives {expected}",
+                    row.inflow_m3s
+                );
             }
         }
     }

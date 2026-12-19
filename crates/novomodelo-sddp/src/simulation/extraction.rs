@@ -471,9 +471,10 @@ fn stage_release_rate_m3s(
 /// [`stage_release_rate_m3s`] — followed by the stitched pre-study windows
 /// sliced from `past_defluences` that overlap the same trailing span
 /// (nonempty only when `travel_time_hours` exceeds the study horizon).
-/// `stage_results` and `study_stage_dates` are parallel, one entry per
-/// in-study stage. Empty when `declared_arcs` is empty (no declared
-/// travel-time arc), keeping the `transit_seed` partition absent.
+/// `stage_results`, `study_stage_dates` and `block_hours_per_stage` are
+/// parallel, one entry per in-study stage. Empty when `declared_arcs` is
+/// empty (no declared travel-time arc), keeping the `transit_seed` partition
+/// absent.
 pub(crate) fn build_transit_seed(
     stage_results: &[SimulationStageResult],
     study_stage_dates: &[(NaiveDate, NaiveDate)],
@@ -489,23 +490,27 @@ pub(crate) fn build_transit_seed(
         study_stage_dates.len(),
         "stage_results and study_stage_dates must be parallel, one entry per in-study stage"
     );
+    debug_assert_eq!(
+        stage_results.len(),
+        block_hours_per_stage.len(),
+        "stage_results and block_hours_per_stage must be parallel, one entry per in-study stage"
+    );
     let Some(&(_, study_end)) = study_stage_dates.last() else {
         return Vec::new();
     };
 
     let mut windows = Vec::new();
     for arc in declared_arcs {
-        for (stage_result, &(start_date, end_date)) in stage_results.iter().zip(study_stage_dates) {
+        for ((stage_result, &(start_date, end_date)), block_hours) in stage_results
+            .iter()
+            .zip(study_stage_dates)
+            .zip(block_hours_per_stage)
+        {
             if hours_before(study_end, end_date) >= arc.travel_time_hours {
                 continue;
             }
-            let value_m3s = stage_release_rate_m3s(
-                stage_result,
-                arc.upstream_hydro_id,
-                block_hours_per_stage
-                    .get(stage_result.stage_id as usize)
-                    .map_or(&[][..], Vec::as_slice),
-            );
+            let value_m3s =
+                stage_release_rate_m3s(stage_result, arc.upstream_hydro_id, block_hours);
             windows.push(SimulationTransitSeedResult {
                 hydro_id: arc.upstream_hydro_id,
                 start_date,
@@ -956,6 +961,20 @@ impl HydroStageContext {
     }
 }
 
+/// Total inflow \[m³/s\] of one `(hydro, block)` slot of `StageGeometry::hydro_inflow_terms`.
+/// `view.primal` is already unscaled, so no `col_scale` factor enters.
+fn total_inflow_m3s(view: &SolutionView<'_>, spec: &StageExtractionSpec<'_>, slot: usize) -> f64 {
+    let (realized_inflows, columns) = spec.geometry.hydro_inflow_terms.slot(slot);
+    let mut total = 0.0;
+    for &(h, coefficient) in realized_inflows {
+        total += coefficient * spec.inflow_m3s_per_hydro[h];
+    }
+    for &(col, coefficient) in columns {
+        total += coefficient * view.primal[col];
+    }
+    total
+}
+
 /// Extract per-block hydro results for one hydro plant (turbined/spillage branch).
 fn extract_hydro_per_block<'a>(
     view: &'a SolutionView<'a>,
@@ -1093,7 +1112,7 @@ fn extract_hydro_per_block<'a>(
             diverted_inflow_m3s: Some(diverted_inflow),
             diverted_outflow_m3s: Some(diverted_outflow),
             incremental_inflow_m3s: ctx.incremental_inflow,
-            inflow_m3s: ctx.incremental_inflow,
+            inflow_m3s: total_inflow_m3s(view, spec, h * n_blks + b),
             storage_initial_hm3: storage_initial,
             storage_final_hm3: storage_final,
             generation_mw,
@@ -2757,6 +2776,27 @@ mod transit_seed_tests {
             (rate - 18.75).abs() < 1e-9,
             "expected duration-weighted mean (100*15 + 300*20)/400 = 18.75, got {rate}"
         );
+    }
+
+    #[test]
+    fn transit_seed_reads_block_hours_by_study_position_on_renumbered_stages() {
+        let dates = three_stage_dates();
+        let mut stages = vec![
+            stage_with_hydro(10, HYDRO_ID, 10.0),
+            stage_with_hydro(11, HYDRO_ID, 10.0),
+        ];
+        stages[0].hydros.push(hydro_row(10, 1, HYDRO_ID, 30.0, 0.0));
+        stages[1].hydros.push(hydro_row(11, 1, HYDRO_ID, 30.0, 0.0));
+        let arcs = [TransitSeedArc {
+            upstream_hydro_id: HYDRO_ID,
+            travel_time_hours: 2000.0,
+        }];
+        let block_hours = vec![vec![100.0, 300.0], vec![300.0, 100.0]];
+
+        let windows = build_transit_seed(&stages, &dates[..2], &arcs, &[], &block_hours);
+
+        let values: Vec<f64> = windows.iter().map(|w| w.value_m3s).collect();
+        assert_eq!(values, vec![25.0, 15.0]);
     }
 }
 

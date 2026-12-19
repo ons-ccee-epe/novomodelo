@@ -1953,6 +1953,7 @@ mod dcs_simulation {
             turbine_below_slack: 9..10,
             generation_below_slack: 10..11,
             water_balance: BlockRowFamily::one_per_entity(0..1),
+            hydro_inflow_terms: test_support::hydro_only_bus_geometry().hydro_inflow_terms,
             ..test_support::equipment_free_geometry(&[1])[0].clone()
         }];
         let templates = vec![core];

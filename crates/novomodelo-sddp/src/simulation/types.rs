@@ -129,8 +129,7 @@ pub struct SimulationHydroResult {
     pub diverted_outflow_m3s: Option<f64>,
     /// Incremental (local) inflow in m³/s: the raw PAR value, which may be negative.
     pub incremental_inflow_m3s: f64,
-    /// Incremental (local) natural inflow in m³/s; the same value as
-    /// [`Self::incremental_inflow_m3s`].
+    /// Total inflow of the plant in the block in m³/s.
     pub inflow_m3s: f64,
     /// Reservoir storage at the start of the block in hm³.
     pub storage_initial_hm3: f64,

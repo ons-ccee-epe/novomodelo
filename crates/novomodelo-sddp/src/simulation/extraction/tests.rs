@@ -14,17 +14,23 @@ use super::{
     extract_pumping_stations, extract_stage_result, extract_stage_result_with_lookups,
     extract_stub_collections, extract_transit_buckets,
 };
-use novomodelo_core::{BlockMode, ContractType, PenaltyBasis, SlackConfig};
+use novomodelo_core::{
+    Block, BlockMode, CascadeTopology, ContractType, EntityId, PenaltyBasis, SlackConfig,
+    SystemBuilder,
+};
 
 use crate::energy_conversion::{EnergyConversion, EnergyConversionSet};
 use crate::horizon_mode::HorizonMode;
+use crate::hydro_models::{
+    EvaporationModel, EvaporationModelSet, ProductionModelSet, ResolvedProductionModel,
+};
 use crate::lead_time::{AnticipatedResolution, PointResolution};
 use crate::lp::builder::{
-    GenericConstraintRowEntry, PerSolveRow, StageGeometry, evaporation_slot_count,
+    GenericConstraintRowEntry, PerSolveRow, StageGeometry, StageLayout, evaporation_slot_count,
 };
 use crate::lp::indexer::{
     AnticipatedPlants, BlockIdx, BlockRowFamily, FillingTargetLocal, FloorLocal, FphaCellLocal,
-    FphaLocal, HydroCellIndex, HydroSys, StateSpace, StudyDimensions,
+    FphaLocal, HydroCell, HydroCellIndex, HydroSys, StateSpace, StudyDimensions,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::setup::{ExtendedStageDates, NodeId, StageInterval};
@@ -34,6 +40,8 @@ use crate::simulation::types::{
 };
 use crate::test_support;
 use crate::test_support::anticipated_plants_at;
+use crate::test_support::builders::{BusSpec, StageSpec, make_bus, make_stage};
+use crate::test_support::ctx_fixture::CtxFixture;
 
 fn col_count(geometry: &StageGeometry) -> usize {
     geometry.fpha_slack.end
@@ -496,6 +504,20 @@ fn make_primal_2_1(storage: [f64; 2], storage_in: [f64; 2], theta: f64) -> Vec<f
     vec![storage[0], storage[1], storage_in[0], storage_in[1], theta]
 }
 
+/// An equipment-free geometry whose inflow term table gives each of `hydro_count` hydros its
+/// own inflow, for a hand-built layout that emits hydro rows.
+fn geometry_with_own_inflow_terms(hydro_count: usize, n_blks: usize) -> StageGeometry {
+    let dims = test_support::GeometryDims {
+        hydro_count,
+        n_blks,
+        ..test_support::GeometryDims::default()
+    };
+    StageGeometry {
+        hydro_inflow_terms: test_support::geometry(&dims, vec![], &[], vec![]).hydro_inflow_terms,
+        ..test_support::equipment_free_geometry(&[n_blks]).remove(0)
+    }
+}
+
 /// Row-vector length covering every row family `extract_stage_result` reads
 /// unconditionally: water-balance duals and load-balance duals/`row_lower`.
 fn geometry_row_capacity(geom: &StageGeometry) -> usize {
@@ -721,50 +743,110 @@ fn extract_hydro_storage_values_from_primal() {
     assert_eq!(result.hydros[1].storage_final_hm3, 200.0);
 }
 
+/// derived: on the cascade A -> B, where A is `PreFilling` and its arc keeps a share of 0.6
+/// in the stage, B's slot holds its own inflow, A's inflow and 0.6 of A's two release columns:
+/// `inflow_B = z_B + z_A + 0.6·q_A + 0.6·s_A` per block, summed in that order, and
+/// `inflow_A = z_A`.
 #[test]
-fn hydro_rows_report_the_incremental_inflow_as_inflow_m3s() {
-    let dims = test_support::GeometryDims {
-        hydro_count: 2,
-        max_par_order: 1,
-        n_thermals: 1,
-        n_lines: 1,
-        n_buses: 1,
-        n_blks: 1,
-        has_inflow_penalty: false,
-        max_deficit_segments: 1,
-        n_anticipated: 0,
-        lead_stages: 0,
-        anticipated_plants: AnticipatedPlants::default(),
-    };
-    let indexer = test_support::geometry(&dims, vec![], &[], vec![]);
-    let study_dims = test_support::study_dims();
-    let state = test_support::state_layout(2, 1);
-    let mut primal = make_primal_2_1([100.0, 200.0], [90.0, 180.0], 999.5);
-    primal.resize(col_count(&indexer), 0.0);
-    let objective_coeffs = vec![0.0; primal.len()];
-    let dual = vec![0.0; geometry_row_capacity(&indexer)];
-    let row_lower = vec![0.0; geometry_row_capacity(&indexer)];
-    let ec = zero_energy_conversion(2, 1);
-    let inflow_m3s_per_hydro = [37.5, 81.25];
+fn hydro_rows_report_the_total_inflow_of_the_term_table() {
+    const N_BLKS: usize = 2;
+    const SAME_STAGE_SHARE: f64 = 0.6;
+    const INFLOW_M3S: [f64; 2] = [0.1, 0.7];
+    const TURBINED_A_M3S: [f64; N_BLKS] = [13.7, 7.3];
+    const SPILLED_A_M3S: [f64; N_BLKS] = [2.9, 19.9];
 
+    let mut plant_a = test_support::geometry_hydro(0);
+    plant_a.downstream_id = Some(EntityId(1));
+    plant_a.exit_stage_id = Some(0);
+    let stage = make_stage(
+        0,
+        StageSpec {
+            blocks: (0..N_BLKS)
+                .map(|index| Block {
+                    index,
+                    name: format!("B{index}"),
+                    duration_hours: 372.0,
+                })
+                .collect(),
+            ..StageSpec::default()
+        },
+    );
+    let system = SystemBuilder::new()
+        .buses(vec![
+            make_bus(EntityId(0), BusSpec::default()),
+            make_bus(EntityId(1), BusSpec::default()),
+        ])
+        .hydros(vec![plant_a, test_support::geometry_hydro(1)])
+        .stages(vec![stage.clone()])
+        .build()
+        .expect("the two-plant cascade is valid");
+    let (bounds, _) = test_support::resolved_tables(&system);
+    let mut fixture = CtxFixture {
+        hydros: system.hydros().to_vec(),
+        buses: system.buses().to_vec(),
+        cascade: CascadeTopology::build(system.hydros()),
+        hydro_cell_index: HydroCellIndex::build(system.hydros()),
+        bounds,
+        production_models: ProductionModelSet::new(
+            vec![vec![ResolvedProductionModel::ConstantProductivity { productivity: 1.0 }]; 2],
+            system.hydros(),
+            1,
+        ),
+        evaporation_models: EvaporationModelSet::new(vec![EvaporationModel::None; 2]),
+        ..CtxFixture::default()
+    };
+    fixture.topology.arc_stage_weights =
+        HashMap::from([(0, vec![vec![SAME_STAGE_SHARE, 1.0 - SAME_STAGE_SHARE]])]);
+    let ctx = fixture.ctx();
+    let geometry = StageLayout::new(&ctx, &stage, 0).geometry;
+
+    let mut primal = vec![0.0; col_count(&geometry)];
+    for blk in 0..N_BLKS {
+        let turbine = geometry.turbine_col(HydroCell::new(0), BlockIdx::new(blk));
+        let spillage = geometry.spillage_col(HydroSys::new(0), BlockIdx::new(blk));
+        primal[turbine] = TURBINED_A_M3S[blk];
+        primal[spillage] = SPILLED_A_M3S[blk];
+        let (inflow_pairs, column_pairs) = geometry.hydro_inflow_terms.slot(N_BLKS + blk);
+        assert_eq!(inflow_pairs, [(1, 1.0), (0, 1.0)], "block {blk}");
+        assert_eq!(
+            column_pairs,
+            [(turbine, SAME_STAGE_SHARE), (spillage, SAME_STAGE_SHARE)],
+            "block {blk}"
+        );
+    }
+
+    let dual = vec![0.0; geometry_row_capacity(&geometry)];
+    let ec = zero_energy_conversion(2, 1);
+    let entity_counts = EntityCounts {
+        hydro_ids: vec![0, 1],
+        hydro_commissioning: vec![HydroCommissioning::default(); 2],
+        hydro_productivities: vec![1.0, 1.0],
+        thermal_ids: vec![],
+        thermal_windows: vec![],
+        line_ids: vec![],
+        bus_ids: vec![0, 1],
+        pumping_station_ids: vec![],
+        contract_ids: vec![],
+        non_controllable_ids: vec![],
+    };
     let result = extract_stage_result(
         &SolutionView {
             primal: &primal,
             dual: &dual,
-            objective: 1500.0,
+            objective: 0.0,
             reduced_costs: &[],
-            objective_coeffs: &objective_coeffs,
-            row_lower: &row_lower,
+            objective_coeffs: &vec![0.0; primal.len()],
+            row_lower: &dual,
         },
         &StageExtractionSpec {
-            study_dims: &study_dims,
-            geometry: &indexer,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            state: &state,
-            entity_counts: &make_entity_counts_2_hydros(),
-            inflow_m3s_per_hydro: &inflow_m3s_per_hydro,
-            incoming_lags: &zero_lags(&state),
-            block_hours: &[100.0],
+            study_dims: ctx.study_dims,
+            geometry: &geometry,
+            hydro_cell_index: ctx.hydro_cell_index,
+            state: ctx.state,
+            entity_counts: &entity_counts,
+            inflow_m3s_per_hydro: &INFLOW_M3S,
+            incoming_lags: &zero_lags(ctx.state),
+            block_hours: &[372.0; N_BLKS],
             generic_constraint_entries: &[],
             ncs_col_upper: &[],
             pumping_consumption_mw_per_m3s: &[],
@@ -777,7 +859,7 @@ fn hydro_rows_report_the_incremental_inflow_as_inflow_m3s() {
             row_scale: &[],
             template_row_upper: &[],
             cumulative_discount_factor: 1.0,
-            cost_scale_factor: 1_000_000.0,
+            cost_scale_factor: 1.0,
             energy_conversion: &ec,
             hydro_min_storage_hm3: &[0.0; 2],
             stage_index: 0,
@@ -788,15 +870,36 @@ fn hydro_rows_report_the_incremental_inflow_as_inflow_m3s() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 2);
-    for (hydro, &inflow) in result.hydros.iter().zip(&inflow_m3s_per_hydro) {
+    assert_eq!(result.hydros.len(), 2 * N_BLKS);
+    for (i, row) in result.hydros.iter().enumerate() {
+        let (h, blk) = (i / N_BLKS, i % N_BLKS);
+        let releases = [
+            SAME_STAGE_SHARE * TURBINED_A_M3S[blk],
+            SAME_STAGE_SHARE * SPILLED_A_M3S[blk],
+        ];
+        let total = if h == 0 {
+            INFLOW_M3S[0]
+        } else {
+            let columns_first = releases[0] + releases[1] + INFLOW_M3S[1] + INFLOW_M3S[0];
+            let total = INFLOW_M3S[1] + INFLOW_M3S[0] + releases[0] + releases[1];
+            assert_ne!(
+                total.to_bits(),
+                columns_first.to_bits(),
+                "block {blk}: the values must make the order of the sum visible"
+            );
+            total
+        };
         assert_eq!(
-            hydro.inflow_m3s.to_bits(),
-            hydro.incremental_inflow_m3s.to_bits(),
-            "hydro {}: inflow_m3s must be the incremental inflow",
-            hydro.hydro_id
+            row.inflow_m3s.to_bits(),
+            total.to_bits(),
+            "hydro {h} block {blk}: inflow_m3s is {}, the term table gives {total}",
+            row.inflow_m3s
         );
-        assert_eq!(hydro.incremental_inflow_m3s.to_bits(), inflow.to_bits());
+        assert_eq!(
+            row.incremental_inflow_m3s.to_bits(),
+            INFLOW_M3S[h].to_bits(),
+            "hydro {h} block {blk}: incremental_inflow_m3s"
+        );
     }
 }
 
@@ -6385,7 +6488,7 @@ fn single_hydro_block_geometry(block_mode: BlockMode, k: usize) -> StageGeometry
         turbine_below_slack: ws_end + 2 * k..ws_end + 3 * k,
         generation_below_slack: ws_end + 3 * k..ws_end + 4 * k,
         fpha_slack: ws_end + 4 * k..ws_end + 4 * k,
-        ..test_support::equipment_free_geometry(&[k]).remove(0)
+        ..geometry_with_own_inflow_terms(1, k)
     }
 }
 
@@ -7222,7 +7325,7 @@ fn split_plant_multi_bus_extraction_fixture() -> (StateSpace, StageGeometry, Hyd
         turbine_below_slack: 33..39,
         generation_below_slack: 39..45,
         fpha_slack: 45..49,
-        ..test_support::equipment_free_geometry(&[2]).remove(0)
+        ..geometry_with_own_inflow_terms(2, 2)
     };
     (state, geometry, hydro_cell_index)
 }
@@ -7691,7 +7794,7 @@ fn split_middle_plant_fixture() -> (StateSpace, StageGeometry, HydroCellIndex, V
         outflow_above_slack: 36..42,
         turbine_below_slack: 42..50,
         generation_below_slack: 50..58,
-        ..test_support::equipment_free_geometry(&[2]).remove(0)
+        ..geometry_with_own_inflow_terms(3, 2)
     };
     // theta = 3*(3+0) = 9, equipment starts at 10 (state_layout(3, 0)).
     let mut primal = vec![0.0_f64; 58];
@@ -7968,7 +8071,7 @@ fn order_sensitive_split_plant_fixture() -> (StateSpace, StageGeometry, HydroCel
         turbine_below_slack: 21..25,
         generation_below_slack: 25..29,
         fpha_slack: 29..29,
-        ..test_support::equipment_free_geometry(&[1]).remove(0)
+        ..geometry_with_own_inflow_terms(2, 1)
     };
     // theta = 2*(3+0) = 6, equipment starts at 7 (state_layout(2, 0)).
     let mut primal = vec![0.0_f64; 29];

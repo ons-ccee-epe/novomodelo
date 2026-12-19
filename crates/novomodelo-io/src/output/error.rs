@@ -35,7 +35,7 @@ pub enum OutputError {
         source: Error,
     },
 
-    /// Arrow/Parquet encoding failure.
+    /// A batch that could not be built, or a failure to encode or decode a file.
     #[error("serialization error for entity {entity}: {message}")]
     SerializationError {
         /// Name of the entity collection (e.g., `"hydros"`).

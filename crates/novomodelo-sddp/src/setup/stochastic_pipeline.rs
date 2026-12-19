@@ -1911,8 +1911,12 @@ mod tests {
     /// `branching_factor = 1` study stages declare.
     fn write_ring_noise_openings(case_dir: &Path) {
         let path = case_dir.join("scenarios").join("noise_openings.parquet");
-        novomodelo_io::output::stochastic::write_noise_openings(&path, &ring_user_tree())
-            .expect("write noise_openings");
+        novomodelo_io::output::stochastic::write_noise_openings(
+            &path,
+            &ring_user_tree(),
+            &StageIdResolver::from_study_stage_ids(&[0, 1, 2, 3, 4]),
+        )
+        .expect("write noise_openings");
     }
 
     fn ring_user_tree() -> OpeningTree {

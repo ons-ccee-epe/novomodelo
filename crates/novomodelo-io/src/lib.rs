@@ -169,6 +169,11 @@ pub use warning_codes::WARNING_CODES;
 use novomodelo_core::{ScalarParameter, System};
 use std::path::Path;
 
+/// m³/s → hm³ per hour: `3600 s/h ÷ 1e6 m³/hm³`. A volume is
+/// `flow_m3s * (hours * M3S_TO_HM3)`, the order the solver uses, so both
+/// sides hold the same bits. Kept as a copy there, not a shared dependency.
+pub(crate) const M3S_TO_HM3: f64 = 3_600.0 / 1_000_000.0;
+
 /// Auxiliary rows produced by the load pipeline alongside [`System`].
 ///
 /// `CaseArtifacts` is the single-source delivery of the already-parsed-and-validated

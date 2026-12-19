@@ -24,6 +24,7 @@ use crate::indexer::{
 use crate::inflow_method::InflowNonNegativityMethod;
 use crate::time_value::TimeValue;
 
+use super::generic_constraints::HydroInflowTerms;
 use super::hydro_state::{
     GroupBoundLookup, MaxCap, MinFloor, PlantFloor, cell_has_capacity, effective_withdrawals,
     has_filling_target, has_soft_storage_floor, hydro_phase, is_suspended, plant_cap_rhs,
@@ -1328,6 +1329,7 @@ impl StageGeometry {
             anticipated_slot_definition: 0..0,
             generic_constraint: 0..0,
             per_solve_rows: Vec::new(),
+            hydro_inflow_terms: HydroInflowTerms::default(),
             n_blks,
             storage_internal_start: 0,
             block_mode,
@@ -1552,6 +1554,8 @@ impl<'a> StageLayout<'a> {
         };
         layout.geometry.sparse_row_entities =
             layout.sparse_row_entities(&ctx.study_dims.anticipated_plants);
+        layout.geometry.hydro_inflow_terms =
+            HydroInflowTerms::build(ctx, &layout, stage.id, stage_idx);
         layout
     }
 
@@ -2161,6 +2165,8 @@ pub struct StageGeometry {
     /// Generic-constraint rows whose bounds each solve writes, in ascending
     /// `row` order.
     pub per_solve_rows: Vec<PerSolveRow>,
+    /// Terms of each hydro's total inflow, one slot per hydro per block.
+    pub hydro_inflow_terms: HydroInflowTerms,
     /// Number of operating blocks (K) at this stage — the block-major stride for
     /// every equipment family.
     pub n_blks: usize,
