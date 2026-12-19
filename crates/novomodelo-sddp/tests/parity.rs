@@ -3352,6 +3352,7 @@ mod moment_matched_opening_tree {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use novomodelo_io::StageIdResolver;
     use novomodelo_io::output::write_noise_openings;
     use novomodelo_io::scenarios::CorrelationOrigin;
     use novomodelo_sddp::{PrepareStochasticResult, prepare_stochastic};
@@ -3477,6 +3478,7 @@ mod moment_matched_opening_tree {
         write_noise_openings(
             &case.path().join("scenarios").join("noise_openings.parquet"),
             matched_tree,
+            &StageIdResolver::from_study_stage_ids(&study_stage_ids),
         )
         .expect("noise_openings.parquet must be writable");
         set_openings(case.path(), &json!({"source": "file"}));

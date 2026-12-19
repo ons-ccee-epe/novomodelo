@@ -367,6 +367,13 @@ impl System {
         &self.stages
     }
 
+    /// Returns the study stages (`id >= 0`), the suffix of [`Self::stages`].
+    #[must_use]
+    pub fn study_stages(&self) -> &[Stage] {
+        let first = self.stages.partition_point(|s| s.id < 0);
+        &self.stages[first..]
+    }
+
     /// Returns the number of stages (study and pre-study) in the system.
     #[must_use]
     pub fn n_stages(&self) -> usize {
@@ -1840,6 +1847,36 @@ mod tests {
                 bound_upper: None,
             }
         );
+    }
+
+    #[test]
+    fn study_stages_is_the_suffix_of_stages_with_non_negative_ids() {
+        let system_of = |ids: &[i32]| {
+            let stages = ids
+                .iter()
+                .map(|&id| {
+                    make_stage(StageSpec {
+                        id,
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            SystemBuilder::new()
+                .stages(stages)
+                .build()
+                .expect("valid system")
+        };
+
+        let mixed = system_of(&[5, -1, 0, -2]);
+        assert_eq!(mixed.study_stages(), &mixed.stages()[2..]);
+        let ids: Vec<i32> = mixed.study_stages().iter().map(|s| s.id).collect();
+        assert_eq!(ids, [0, 5]);
+
+        let study_only = system_of(&[3, 1, 2]);
+        assert_eq!(study_only.study_stages(), study_only.stages());
+
+        assert!(system_of(&[-2, -1]).study_stages().is_empty());
+        assert!(system_of(&[]).study_stages().is_empty());
     }
 
     #[test]

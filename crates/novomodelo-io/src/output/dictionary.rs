@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use arrow::array::{Float64Builder, Int8Builder, Int32Builder, RecordBatch};
 use arrow::datatypes::{DataType, Field};
-use novomodelo_core::System;
+use novomodelo_core::{Stage, System};
 
 use crate::output::atomic::{ensure_parent_dir, write_bytes_atomic, write_parquet_atomic};
 use crate::output::error::OutputError;
@@ -60,7 +60,8 @@ const BOUND_FLOW_MAX: i8 = 9;
 ///
 /// - [`OutputError::IoError`] for file write failures.
 /// - [`OutputError::SerializationError`] for Arrow `RecordBatch` construction
-///   failures in `bounds.parquet`.
+///   failures in `bounds.parquet`, or a bounds table longer than the study
+///   stages.
 /// - [`OutputError::ManifestError`] for JSON serialization failures.
 pub fn write_dictionaries(path: &Path, system: &System) -> Result<(), OutputError> {
     write_codes_json(path)?;
@@ -414,8 +415,8 @@ fn unit_for(schema: &str, column: &str) -> &'static str {
 }
 
 const DESCRIPTIONS: &[(&str, &str, &str)] = &[
-    ("paths", "stage_id", "Stage index"),
-    ("costs", "stage_id", "Stage index"),
+    ("paths", "stage_id", "Declared study stage id"),
+    ("costs", "stage_id", "Declared study stage id"),
     ("costs", "block_id", "Block index within stage (nullable)"),
     ("costs", "total_cost", "Total stage cost"),
     ("costs", "immediate_cost", "Immediate (operation) cost"),
@@ -515,7 +516,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Total exchange regularization cost",
     ),
     ("costs", "pumping_cost", "Total pumping cost"),
-    ("hydros", "stage_id", "Stage index"),
+    ("hydros", "stage_id", "Declared study stage id"),
     ("hydros", "block_id", "Block index within stage (nullable)"),
     ("hydros", "hydro_id", "Hydro plant identifier"),
     ("hydros", "turbined_m3s", "Turbined flow"),
@@ -684,7 +685,11 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "net_head_m",
         "Net head: forebay level at the block-average storage minus the tailrace level and hydraulic losses, floored at 0; null unless the hydro uses computed FPHA at the stage.",
     ),
-    ("hydro_bus_generation", "stage_id", "Stage index"),
+    (
+        "hydro_bus_generation",
+        "stage_id",
+        "Declared study stage id",
+    ),
     (
         "hydro_bus_generation",
         "block_id",
@@ -699,7 +704,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "generation_mwh",
         "Hydro energy generated",
     ),
-    ("thermals", "stage_id", "Stage index"),
+    ("thermals", "stage_id", "Declared study stage id"),
     (
         "thermals",
         "block_id",
@@ -725,7 +730,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Anticipated dispatch decision (nullable)",
     ),
     ("thermals", "operative_state_code", "Operative state code"),
-    ("exchanges", "stage_id", "Stage index"),
+    ("exchanges", "stage_id", "Declared study stage id"),
     (
         "exchanges",
         "block_id",
@@ -744,7 +749,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ("exchanges", "losses_mwh", "Transmission energy losses"),
     ("exchanges", "exchange_cost", "Exchange regularization cost"),
     ("exchanges", "operative_state_code", "Operative state code"),
-    ("buses", "stage_id", "Stage index"),
+    ("buses", "stage_id", "Declared study stage id"),
     ("buses", "block_id", "Block index within stage (nullable)"),
     ("buses", "bus_id", "Bus identifier"),
     ("buses", "load_mw", "Load demand"),
@@ -758,7 +763,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "spot_price",
         "Bus spot price: the energy-balance dual, excluding load-dependent generic-constraint terms",
     ),
-    ("pumping_stations", "stage_id", "Stage index"),
+    ("pumping_stations", "stage_id", "Declared study stage id"),
     (
         "pumping_stations",
         "block_id",
@@ -791,7 +796,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "operative_state_code",
         "Operative state code",
     ),
-    ("contracts", "stage_id", "Stage index"),
+    ("contracts", "stage_id", "Declared study stage id"),
     (
         "contracts",
         "block_id",
@@ -803,7 +808,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ("contracts", "price_per_mwh", "Effective contract price"),
     ("contracts", "total_cost", "Total contract cost"),
     ("contracts", "operative_state_code", "Operative state code"),
-    ("non_controllables", "stage_id", "Stage index"),
+    ("non_controllables", "stage_id", "Declared study stage id"),
     (
         "non_controllables",
         "block_id",
@@ -841,7 +846,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "operative_state_code",
         "Operative state code",
     ),
-    ("inflow_lags", "stage_id", "Stage index"),
+    ("inflow_lags", "stage_id", "Declared study stage id"),
     ("inflow_lags", "hydro_id", "Hydro plant identifier"),
     (
         "inflow_lags",
@@ -853,7 +858,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "inflow_m3s",
         "Inflow at this lag: the seed derived from history (0 without one) at the first stage, built afterwards from the raw simulated PAR values of earlier stages (aggregated over the lag's period when the period spans several stages)",
     ),
-    ("in_transit", "stage_id", "Stage index"),
+    ("in_transit", "stage_id", "Declared study stage id"),
     (
         "in_transit",
         "hydro_id",
@@ -900,7 +905,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "value_m3s",
         "Mean release rate over the window",
     ),
-    ("generic_violations", "stage_id", "Stage index"),
+    ("generic_violations", "stage_id", "Declared study stage id"),
     (
         "generic_violations",
         "block_id",
@@ -921,7 +926,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "slack_cost",
         "Constraint slack penalty cost",
     ),
-    ("generic_activation", "stage_id", "Stage index"),
+    ("generic_activation", "stage_id", "Declared study stage id"),
     (
         "generic_activation",
         "block_id",
@@ -1338,7 +1343,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "anticipated_lanes",
         "stage_id",
-        "Stage of the lane's in-study decider",
+        "Declared study stage id of the lane's in-study decider",
     ),
     (
         "anticipated_lanes",
@@ -1664,7 +1669,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "relative",
         "Absolute deviation relative to the grid's peak exact production (dimensionless)",
     ),
-    ("noise_openings", "stage_id", "Stage index (0-based)"),
+    ("noise_openings", "stage_id", "Declared study stage id"),
     (
         "noise_openings",
         "opening_index",
@@ -1808,6 +1813,7 @@ fn description_for(schema: &str, column: &str) -> &'static str {
 )]
 fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError> {
     let schema = Arc::new(bounds_schema());
+    let study_stages = system.study_stages();
     let n_stages = system.bounds().n_stages();
 
     let n_groups: usize = system.hydros().iter().map(|h| h.unit_groups.len()).sum();
@@ -1883,7 +1889,8 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
     for (hydro_idx, hydro) in system.hydros().iter().enumerate() {
         let entity_id = hydro.id.0;
         for stage_idx in 0..n_stages {
-            let stage_id = system.stages()[stage_idx].id;
+            let stage = study_stage_at(study_stages, stage_idx)?;
+            let stage_id = stage.id;
             let b = system.bounds().hydro_bounds(hydro_idx, stage_idx);
             let bb = system.bounds().hydro_block_base(hydro_idx, stage_idx);
 
@@ -1947,7 +1954,7 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
             );
 
             if has_overlay {
-                for blk in 0..system.stages()[stage_idx].blocks.len() {
+                for blk in 0..stage.blocks.len() {
                     let block_id = blk as i32;
                     let o = overlay.hydro_override(hydro_idx, stage_idx, blk);
                     if let Some(v) = o.min_turbined_m3s {
@@ -2018,7 +2025,8 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
     for (thermal_idx, thermal) in system.thermals().iter().enumerate() {
         let entity_id = thermal.id.0;
         for stage_idx in 0..n_stages {
-            let stage_id = system.stages()[stage_idx].id;
+            let stage = study_stage_at(study_stages, stage_idx)?;
+            let stage_id = stage.id;
             let b = system.bounds().thermal_block_base(thermal_idx, stage_idx);
 
             append_bound!(
@@ -2037,7 +2045,7 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
             );
 
             if has_overlay {
-                for blk in 0..system.stages()[stage_idx].blocks.len() {
+                for blk in 0..stage.blocks.len() {
                     let block_id = blk as i32;
                     let o = overlay.thermal_override(thermal_idx, stage_idx, blk);
                     if let Some(v) = o.min_generation_mw {
@@ -2068,7 +2076,8 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
     for (line_idx, line) in system.lines().iter().enumerate() {
         let entity_id = line.id.0;
         for stage_idx in 0..n_stages {
-            let stage_id = system.stages()[stage_idx].id;
+            let stage = study_stage_at(study_stages, stage_idx)?;
+            let stage_id = stage.id;
             let b = system.bounds().line_block_base(line_idx, stage_idx);
 
             append_bound!(
@@ -2087,7 +2096,7 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
             );
 
             if has_overlay {
-                for blk in 0..system.stages()[stage_idx].blocks.len() {
+                for blk in 0..stage.blocks.len() {
                     let block_id = blk as i32;
                     let o = overlay.line_override(line_idx, stage_idx, blk);
                     if let Some(v) = o.direct_mw {
@@ -2108,7 +2117,8 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
     for (pumping_idx, pumping) in system.pumping_stations().iter().enumerate() {
         let entity_id = pumping.id.0;
         for stage_idx in 0..n_stages {
-            let stage_id = system.stages()[stage_idx].id;
+            let stage = study_stage_at(study_stages, stage_idx)?;
+            let stage_id = stage.id;
             let b = system.bounds().pumping_block_base(pumping_idx, stage_idx);
 
             append_bound!(
@@ -2127,7 +2137,7 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
             );
 
             if has_overlay {
-                for blk in 0..system.stages()[stage_idx].blocks.len() {
+                for blk in 0..stage.blocks.len() {
                     let block_id = blk as i32;
                     let o = overlay.pumping_override(pumping_idx, stage_idx, blk);
                     if let Some(v) = o.min_flow_m3s {
@@ -2158,7 +2168,8 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
     for (contract_idx, contract) in system.contracts().iter().enumerate() {
         let entity_id = contract.id.0;
         for stage_idx in 0..n_stages {
-            let stage_id = system.stages()[stage_idx].id;
+            let stage = study_stage_at(study_stages, stage_idx)?;
+            let stage_id = stage.id;
             let b = system.bounds().contract_block_base(contract_idx, stage_idx);
 
             append_bound!(
@@ -2177,7 +2188,7 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
             );
 
             if has_overlay {
-                for blk in 0..system.stages()[stage_idx].blocks.len() {
+                for blk in 0..stage.blocks.len() {
                     let block_id = blk as i32;
                     let o = overlay.contract_override(contract_idx, stage_idx, blk);
                     if let Some(v) = o.min_mw {
@@ -2213,7 +2224,8 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
         for (group_pos, group) in hydro.unit_groups.iter().enumerate() {
             let entity_id = group.id.0;
             for stage_idx in 0..n_stages {
-                let stage_id = system.stages()[stage_idx].id;
+                let stage = study_stage_at(study_stages, stage_idx)?;
+                let stage_id = stage.id;
                 let stage_override = group_overlay.stage_override(hydro_idx, group_pos, stage_idx);
 
                 append_group_bound!(
@@ -2254,7 +2266,7 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
                 );
 
                 if has_group_overlay {
-                    for blk in 0..system.stages()[stage_idx].blocks.len() {
+                    for blk in 0..stage.blocks.len() {
                         let block_id = blk as i32;
                         let block_override =
                             group_overlay.block_override(hydro_idx, group_pos, stage_idx, blk);
@@ -2320,6 +2332,19 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
 
     let parquet_path = path.join("bounds.parquet");
     write_parquet_atomic(&parquet_path, &batch)
+}
+
+fn study_stage_at(study_stages: &[Stage], stage_idx: usize) -> Result<&Stage, OutputError> {
+    study_stages.get(stage_idx).ok_or_else(|| {
+        OutputError::serialization(
+            "bounds",
+            format!(
+                "the bounds table has a row at study position {stage_idx} but the system \
+                 declares {} study stages",
+                study_stages.len()
+            ),
+        )
+    })
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -2751,6 +2776,91 @@ mod tests {
         contract.min_mw = Some(5.0);
         contract.max_mw = Some(50.0);
         overlay
+    }
+
+    /// Stages -1 (no blocks), 0 (three blocks) and 1 (two blocks) with bounds
+    /// sized for `n_bound_stages` study stages; the first of two hydros
+    /// declares two unit groups.
+    fn make_system_with_pre_study_stage(
+        n_bound_stages: usize,
+        overlay: ResolvedBlockBounds,
+        group_overlay: ResolvedHydroUnitGroupBounds,
+    ) -> System {
+        let mut h1 = make_hydro(1, "Hydro1", 1);
+        h1.unit_groups = vec![
+            make_unit_group(11, 1, 1.0, 20.0, 2.0, 25.0),
+            make_unit_group(12, 1, 3.0, 15.0, 4.0, 18.0),
+        ];
+        let mut bounds = ResolvedBounds::new(
+            &BoundsCountsSpec {
+                n_hydros: 2,
+                n_thermals: 1,
+                n_lines: 1,
+                n_pumping: 1,
+                n_contracts: 1,
+                n_stages: n_bound_stages,
+            },
+            &BoundsDefaults {
+                hydro: hydro_stage_bounds(0.0, 100.0),
+                hydro_block: hydro_block_bounds_default(),
+                thermal_block: ThermalBlockBounds {
+                    min_generation_mw: 0.0,
+                    max_generation_mw: 100.0,
+                    cost_per_mwh: 0.0,
+                },
+                line_block: LineBlockBounds {
+                    direct_mw: 500.0,
+                    reverse_mw: 500.0,
+                },
+                pumping_block: PumpingBlockBounds {
+                    min_flow_m3s: 0.0,
+                    max_flow_m3s: 80.0,
+                },
+                contract_block: ContractBlockBounds {
+                    min_mw: 0.0,
+                    max_mw: 200.0,
+                    price_per_mwh: 50.0,
+                },
+            },
+        );
+        bounds.set_block_overlay(overlay);
+        bounds.set_group_overlay(group_overlay);
+
+        SystemBuilder::new()
+            .buses(vec![make_bus(1)])
+            .hydros(vec![h1, make_hydro(2, "Hydro2", 1)])
+            .thermals(vec![make_thermal(1, "Thermal1", 1)])
+            .lines(vec![make_line(1, 1)])
+            .pumping_stations(vec![make_pumping_station(1, 1, 1, 2)])
+            .contracts(vec![make_contract(1, 1)])
+            .stages(vec![
+                make_stage_with_blocks(-1, 0),
+                make_stage_with_blocks(0, 3),
+                make_stage_with_blocks(1, 2),
+            ])
+            .bounds(bounds)
+            .build()
+            .expect("valid system")
+    }
+
+    fn pre_study_block_overlay() -> ResolvedBlockBounds {
+        ResolvedBlockBounds::new(&BlockBoundsCountsSpec {
+            n_hydros: 2,
+            n_thermals: 1,
+            n_lines: 1,
+            n_pumping: 1,
+            n_contracts: 1,
+            n_stages: 2,
+            max_blocks: 3,
+        })
+    }
+
+    fn pre_study_group_overlay() -> ResolvedHydroUnitGroupBounds {
+        ResolvedHydroUnitGroupBounds::new(&HydroUnitGroupBoundsCountsSpec {
+            groups_per_plant: &[2, 1],
+            n_stages: 2,
+            max_blocks: 3,
+        })
     }
 
     // ── codes.json ────────────────────────────────────────────────────────────
@@ -4091,6 +4201,139 @@ mod tests {
             bound_of(5, BOUND_GENERATION_MAX).to_bits(),
             20.0_f64.to_bits()
         );
+    }
+
+    #[test]
+    fn bounds_rows_carry_study_stage_ids_after_a_pre_study_stage() {
+        let system = make_system_with_pre_study_stage(
+            2,
+            ResolvedBlockBounds::empty(),
+            ResolvedHydroUnitGroupBounds::empty(),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+
+        write_bounds_parquet(tmp.path(), &system).expect("write_bounds_parquet must succeed");
+
+        let (batch, entity_type_col, _) =
+            read_bounds_parquet_columns(&tmp.path().join("bounds.parquet"));
+        let stage_id_col = batch
+            .column_by_name("stage_id")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<arrow::array::Int32Array>()
+            .unwrap();
+        let mut stage_ids_by_entity: std::collections::BTreeMap<
+            i8,
+            std::collections::BTreeSet<i32>,
+        > = std::collections::BTreeMap::new();
+        for row in 0..batch.num_rows() {
+            stage_ids_by_entity
+                .entry(entity_type_col.value(row))
+                .or_default()
+                .insert(stage_id_col.value(row));
+        }
+
+        assert_eq!(stage_ids_by_entity.len(), 6, "six entity families");
+        for (entity_type, stage_ids) in &stage_ids_by_entity {
+            assert_eq!(
+                stage_ids.iter().copied().collect::<Vec<_>>(),
+                vec![0, 1],
+                "entity_type_code {entity_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn bounds_block_rows_follow_the_first_study_stages_block_count() {
+        let mut overlay = pre_study_block_overlay();
+        overlay
+            .hydro_override_mut(0, 0, 2)
+            .unwrap()
+            .max_turbined_m3s = Some(11.0);
+        overlay
+            .thermal_override_mut(0, 0, 2)
+            .unwrap()
+            .max_generation_mw = Some(22.0);
+        overlay.line_override_mut(0, 0, 2).unwrap().direct_mw = Some(33.0);
+        overlay.pumping_override_mut(0, 0, 2).unwrap().max_flow_m3s = Some(44.0);
+        overlay.contract_override_mut(0, 0, 2).unwrap().max_mw = Some(55.0);
+        let mut group_overlay = pre_study_group_overlay();
+        group_overlay
+            .block_override_mut(0, 0, 0, 2)
+            .unwrap()
+            .max_turbined_m3s = Some(66.0);
+        let system = make_system_with_pre_study_stage(2, overlay, group_overlay);
+        let tmp = tempfile::tempdir().unwrap();
+
+        write_bounds_parquet(tmp.path(), &system).expect("write_bounds_parquet must succeed");
+
+        let (batch, entity_type_col, _) =
+            read_bounds_parquet_columns(&tmp.path().join("bounds.parquet"));
+        let col = |name: &str| {
+            batch
+                .column_by_name(name)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::Int32Array>()
+                .unwrap()
+                .clone()
+        };
+        let stage_id_col = col("stage_id");
+        let block_id_col = col("block_id");
+        let bound_value_col = batch
+            .column_by_name("bound_value")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<arrow::array::Float64Array>()
+            .unwrap();
+
+        let mut block_rows: Vec<(i8, i32, i32, u64)> = (0..batch.num_rows())
+            .filter(|&i| !block_id_col.is_null(i))
+            .map(|i| {
+                (
+                    entity_type_col.value(i),
+                    stage_id_col.value(i),
+                    block_id_col.value(i),
+                    bound_value_col.value(i).to_bits(),
+                )
+            })
+            .collect();
+        block_rows.sort_unstable();
+        let mut expected: Vec<(i8, i32, i32, u64)> = [
+            (OUTPUT_ENTITY_HYDRO, 11.0_f64),
+            (OUTPUT_ENTITY_THERMAL, 22.0),
+            (OUTPUT_ENTITY_LINE, 33.0),
+            (OUTPUT_ENTITY_PUMPING_STATION, 44.0),
+            (OUTPUT_ENTITY_CONTRACT, 55.0),
+            (OUTPUT_ENTITY_HYDRO_UNIT_GROUP, 66.0),
+        ]
+        .into_iter()
+        .map(|(entity_type, value)| (entity_type, 0, 2, value.to_bits()))
+        .collect();
+        expected.sort_unstable();
+
+        assert_eq!(block_rows, expected);
+    }
+
+    #[test]
+    fn bounds_parquet_refuses_a_bounds_table_longer_than_the_study_stages() {
+        let system = make_system_with_pre_study_stage(
+            3,
+            ResolvedBlockBounds::empty(),
+            ResolvedHydroUnitGroupBounds::empty(),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+
+        let err = write_bounds_parquet(tmp.path(), &system)
+            .expect_err("a third bounds stage has no study stage");
+
+        let OutputError::SerializationError { entity, message } = err else {
+            panic!("expected SerializationError, got {err:?}");
+        };
+        assert_eq!(entity, "bounds");
+        assert!(message.contains("study position 2"), "{message}");
+        assert!(message.contains("2 study stages"), "{message}");
+        assert!(!tmp.path().join("bounds.parquet").exists());
     }
 
     #[test]

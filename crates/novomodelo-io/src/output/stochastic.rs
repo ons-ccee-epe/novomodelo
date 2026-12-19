@@ -6,7 +6,7 @@
 //!
 //! | Column          | Type    | Description                                  |
 //! |-----------------|---------|----------------------------------------------|
-//! | `stage_id`      | INT32   | Stage index (0-based)                        |
+//! | `stage_id`      | INT32   | Declared study-stage id (not a 0-based index)|
 //! | `opening_index` | UINT32  | Opening index within the stage (0-based)     |
 //! | `entity_index`  | UINT32  | Entity index within the noise vector (0-based)|
 //! | `value`         | DOUBLE  | Noise realisation value                      |
@@ -94,6 +94,7 @@ use novomodelo_core::scenario::{CorrelationModel, CorrelationScheduleEntry};
 use novomodelo_stochastic::OpeningTree;
 use serde::Serialize;
 
+use crate::StageIdResolver;
 use crate::output::atomic::{ensure_parent_dir, write_batch_atomic, write_bytes_atomic};
 use crate::output::error::OutputError;
 use crate::output::schemas::{
@@ -112,11 +113,13 @@ use crate::scenarios::{
 /// # Errors
 ///
 /// - [`OutputError::IoError`] — directory creation, file open, or rename fails.
-/// - [`OutputError::SerializationError`] — Arrow/Parquet construction fails.
+/// - [`OutputError::SerializationError`] — Arrow/Parquet construction fails, or
+///   `resolver` and `tree` differ in their number of stages.
 ///
 /// # Examples
 ///
 /// ```no_run
+/// use novomodelo_io::StageIdResolver;
 /// use novomodelo_io::output::stochastic::write_noise_openings;
 /// use novomodelo_stochastic::OpeningTree;
 /// use std::path::Path;
@@ -127,12 +130,17 @@ use crate::scenarios::{
 ///     vec![1, 1],
 ///     2,
 /// );
-/// write_noise_openings(Path::new("/tmp/out/noise_openings.parquet"), &tree)?;
+/// let resolver = StageIdResolver::from_study_stage_ids(&[0, 1]);
+/// write_noise_openings(Path::new("/tmp/out/noise_openings.parquet"), &tree, &resolver)?;
 /// # Ok(())
 /// # }
 /// ```
-pub fn write_noise_openings(path: &Path, tree: &OpeningTree) -> Result<(), OutputError> {
-    let batch = build_noise_openings_batch(tree)?;
+pub fn write_noise_openings(
+    path: &Path,
+    tree: &OpeningTree,
+    resolver: &StageIdResolver,
+) -> Result<(), OutputError> {
+    let batch = build_noise_openings_batch(tree, resolver)?;
     write_batch_atomic(path, &batch)
 }
 
@@ -440,8 +448,23 @@ pub fn write_load_seasonal_stats(
     write_batch_atomic(path, &batch)
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-fn build_noise_openings_batch(tree: &OpeningTree) -> Result<RecordBatch, OutputError> {
+#[allow(clippy::cast_possible_truncation)]
+fn build_noise_openings_batch(
+    tree: &OpeningTree,
+    resolver: &StageIdResolver,
+) -> Result<RecordBatch, OutputError> {
+    let stage_ids = resolver.study_stage_ids();
+    if stage_ids.len() != tree.n_stages() {
+        return Err(OutputError::serialization(
+            "noise_openings",
+            format!(
+                "the opening tree has {} stages but the study declares {}",
+                tree.n_stages(),
+                stage_ids.len()
+            ),
+        ));
+    }
+
     let n_rows: usize = (0..tree.n_stages())
         .map(|s| tree.n_openings(s))
         .sum::<usize>()
@@ -452,13 +475,12 @@ fn build_noise_openings_batch(tree: &OpeningTree) -> Result<RecordBatch, OutputE
     let mut entity_index_col = UInt32Builder::with_capacity(n_rows);
     let mut value_col = Float64Builder::with_capacity(n_rows);
 
-    for stage in 0..tree.n_stages() {
-        let stage_i32 = stage as i32;
+    for (stage, &stage_id) in stage_ids.iter().enumerate() {
         for opening_idx in 0..tree.n_openings(stage) {
             let opening_u32 = opening_idx as u32;
             let noise = tree.opening(stage, opening_idx);
             for (entity_idx, &v) in noise.iter().enumerate() {
-                stage_id_col.append_value(stage_i32);
+                stage_id_col.append_value(stage_id);
                 opening_index_col.append_value(opening_u32);
                 entity_index_col.append_value(entity_idx as u32);
                 value_col.append_value(v);
@@ -715,19 +737,20 @@ mod tests {
 
     #[test]
     fn write_then_read_round_trips() {
-        use crate::StageIdResolver;
-        use crate::scenarios::{NoiseOpeningRow, assemble_opening_tree, parse_noise_openings};
+        use crate::scenarios::{
+            NoiseOpeningRow, assemble_opening_tree, parse_noise_openings, validate_noise_openings,
+        };
 
         let tree = make_tree_2s_2d();
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         let path = tmp.path().join("noise_openings.parquet");
 
-        write_noise_openings(&path, &tree).expect("write must succeed");
+        let resolver = StageIdResolver::from_study_stage_ids(&[3, 7]);
+        write_noise_openings(&path, &tree, &resolver).expect("write must succeed");
         assert!(path.exists(), "file must exist after write");
 
         let rows: Vec<NoiseOpeningRow> = parse_noise_openings(&path).expect("parse must succeed");
-        let study_stage_ids: Vec<i32> = (0..i32::try_from(tree.n_stages()).unwrap()).collect();
-        let resolver = StageIdResolver::from_study_stage_ids(&study_stage_ids);
+        validate_noise_openings(&rows, 2, &[2, 3], &resolver).expect("validate must succeed");
         let recovered = assemble_opening_tree(rows, tree.dim(), &resolver);
 
         assert_eq!(
@@ -762,7 +785,12 @@ mod tests {
             !path.parent().unwrap().exists(),
             "parent must not exist yet"
         );
-        write_noise_openings(&path, &tree).expect("write must succeed even with missing parent");
+        write_noise_openings(
+            &path,
+            &tree,
+            &StageIdResolver::from_study_stage_ids(&[0, 1]),
+        )
+        .expect("write must succeed even with missing parent");
         assert!(path.exists(), "file must exist");
         assert!(
             path.parent().unwrap().is_dir(),
@@ -782,7 +810,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         let path = tmp.path().join("noise_openings.parquet");
 
-        write_noise_openings(&path, &tree).expect("write must succeed");
+        write_noise_openings(
+            &path,
+            &tree,
+            &StageIdResolver::from_study_stage_ids(&[0, 1]),
+        )
+        .expect("write must succeed");
 
         let file = std::fs::File::open(&path).expect("file must open");
         let builder =
@@ -823,7 +856,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         let path = tmp.path().join("noise_openings.parquet");
 
-        write_noise_openings(&path, &tree).expect("write must succeed");
+        write_noise_openings(
+            &path,
+            &tree,
+            &StageIdResolver::from_study_stage_ids(&[0, 1]),
+        )
+        .expect("write must succeed");
 
         let file = std::fs::File::open(&path).expect("file must open");
         let reader = ParquetRecordBatchReaderBuilder::try_new(file)
@@ -851,7 +889,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         let path = tmp.path().join("noise_openings.parquet");
 
-        write_noise_openings(&path, &tree).expect("write must succeed");
+        write_noise_openings(
+            &path,
+            &tree,
+            &StageIdResolver::from_study_stage_ids(&[0, 1]),
+        )
+        .expect("write must succeed");
 
         let tmp_path = path.with_extension("parquet.tmp");
         assert!(
@@ -873,7 +916,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         let path = tmp.path().join("noise_openings.parquet");
 
-        write_noise_openings(&path, &tree).expect("write must succeed");
+        write_noise_openings(
+            &path,
+            &tree,
+            &StageIdResolver::from_study_stage_ids(&[3, 7]),
+        )
+        .expect("write must succeed");
 
         let batch = read_first_batch(&path);
 
@@ -902,35 +950,55 @@ mod tests {
             .downcast_ref::<Float64Array>()
             .unwrap();
 
-        // Row 0: stage=0, opening=0, entity=0, value=1.0
-        assert_eq!(stage_col.value(0), 0);
+        // Row 0: stage=3, opening=0, entity=0, value=1.0
+        assert_eq!(stage_col.value(0), 3);
         assert_eq!(opening_col.value(0), 0);
         assert_eq!(entity_col.value(0), 0);
         assert_eq!(value_col.value(0), 1.0);
 
-        // Row 1: stage=0, opening=0, entity=1, value=2.0
-        assert_eq!(stage_col.value(1), 0);
+        // Row 1: stage=3, opening=0, entity=1, value=2.0
+        assert_eq!(stage_col.value(1), 3);
         assert_eq!(opening_col.value(1), 0);
         assert_eq!(entity_col.value(1), 1);
         assert_eq!(value_col.value(1), 2.0);
 
-        // Row 2: stage=0, opening=1, entity=0, value=3.0
-        assert_eq!(stage_col.value(2), 0);
+        // Row 2: stage=3, opening=1, entity=0, value=3.0
+        assert_eq!(stage_col.value(2), 3);
         assert_eq!(opening_col.value(2), 1);
         assert_eq!(entity_col.value(2), 0);
         assert_eq!(value_col.value(2), 3.0);
 
-        // Row 4: stage=1, opening=0, entity=0, value=5.0
-        assert_eq!(stage_col.value(4), 1);
+        // Row 4: stage=7, opening=0, entity=0, value=5.0
+        assert_eq!(stage_col.value(4), 7);
         assert_eq!(opening_col.value(4), 0);
         assert_eq!(entity_col.value(4), 0);
         assert_eq!(value_col.value(4), 5.0);
 
-        // Last row (9): stage=1, opening=2, entity=1, value=10.0
-        assert_eq!(stage_col.value(9), 1);
+        // Last row (9): stage=7, opening=2, entity=1, value=10.0
+        assert_eq!(stage_col.value(9), 7);
         assert_eq!(opening_col.value(9), 2);
         assert_eq!(entity_col.value(9), 1);
         assert_eq!(value_col.value(9), 10.0);
+    }
+
+    #[test]
+    fn write_refuses_a_stage_resolver_of_another_length() {
+        let tree = make_tree_2s_2d();
+        let tmp = tempfile::tempdir().expect("tempdir must succeed");
+        let path = tmp.path().join("noise_openings.parquet");
+
+        let err = write_noise_openings(&path, &tree, &StageIdResolver::from_study_stage_ids(&[3]))
+            .expect_err("a resolver of one stage must be refused for a two-stage tree");
+
+        let OutputError::SerializationError { entity, message } = &err else {
+            unreachable!("expected SerializationError, got {err:?}");
+        };
+        assert_eq!(entity, "noise_openings");
+        assert!(
+            message.contains('2') && message.contains('1'),
+            "message must name both counts: {message}"
+        );
+        assert!(!path.exists(), "no file must be written");
     }
 
     // -------------------------------------------------------------------------
@@ -945,7 +1013,8 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         let path = tmp.path().join("noise_openings.parquet");
 
-        write_noise_openings(&path, &tree).expect("write must succeed for empty tree");
+        write_noise_openings(&path, &tree, &StageIdResolver::from_study_stage_ids(&[]))
+            .expect("write must succeed for empty tree");
 
         let file = std::fs::File::open(&path).expect("file must open");
         let reader = ParquetRecordBatchReaderBuilder::try_new(file)

@@ -11,6 +11,7 @@ use novomodelo_stochastic::par::{
     AnnualParams, ClosureRejection, check_stationarity, check_stationarity_annual,
 };
 
+use crate::M3S_TO_HM3;
 use crate::StageIdResolver;
 use crate::config::HistoricalYearRange;
 use crate::extensions::{FphaColumnLayout, FphaHyperplaneRow};
@@ -1903,11 +1904,6 @@ pub(super) fn check_estimation_history_years(data: &ParsedData, ctx: &mut Valida
 }
 
 // ── Filling-schedule sufficiency ──────────────────────────────────────────────
-
-/// m³/s → hm³ per stage-hour: `3600 s/h ÷ 1e6 m³/hm³`. Duplicated from the
-/// solver-side copy on purpose — a shared dependency would break novomodelo-io's
-/// infrastructure-genericity rule; this is redundancy-with-purpose, not drift.
-const M3S_TO_HM3: f64 = 3_600.0 / 1_000_000.0;
 
 /// Checks that each filling hydro's minimum accumulation schedule can reach its
 /// dead volume before the entry stage:
