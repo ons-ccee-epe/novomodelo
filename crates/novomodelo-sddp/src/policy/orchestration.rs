@@ -25,7 +25,7 @@ use novomodelo_io::output::{
 use novomodelo_io::scenarios::LoadSeasonalStatsRow;
 use novomodelo_io::scenarios::estimation::EstimationReport;
 use novomodelo_io::scenarios::resolve_model_stage_seasons;
-use novomodelo_io::{EntitySlot, SOFTWARE_NAME, SOFTWARE_VERSION};
+use novomodelo_io::{EntitySlot, SOFTWARE_NAME, SOFTWARE_VERSION, StageIdResolver};
 use novomodelo_stochastic::StochasticContext;
 
 use crate::TrainingResult;
@@ -599,9 +599,11 @@ pub fn export_stochastic_artifacts(
 ) {
     let stochastic_dir = output_dir.join("stochastic");
 
+    let study_stage_ids: Vec<i32> = system.study_stages().iter().map(|s| s.id).collect();
     if let Err(e) = write_noise_openings(
         &stochastic_dir.join("noise_openings.parquet"),
         stochastic.opening_tree(),
+        &StageIdResolver::from_study_stage_ids(&study_stage_ids),
     ) {
         on_warning(&format!("noise_openings: {e}"));
     }
@@ -702,6 +704,7 @@ mod tests {
     use novomodelo_core::{
         EntityId, HorizonGraph, SeasonDefinition, SeasonMap, Stage, SystemBuilder,
     };
+    use novomodelo_io::StageIdResolver;
     use novomodelo_io::output::policy::SEASON_CYCLE_CODE_ABSENT;
     use novomodelo_stochastic::test_support::{deficit_bus, saa_stage, sized_hydro};
     use novomodelo_stochastic::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
@@ -1465,6 +1468,45 @@ mod tests {
         ] {
             assert!(exported.join(file).is_file(), "{file}");
         }
+    }
+
+    #[test]
+    fn exported_noise_openings_read_back_on_renumbered_study_stages() {
+        use novomodelo_io::scenarios::{
+            assemble_opening_tree, parse_noise_openings, validate_noise_openings,
+        };
+
+        let system = SystemBuilder::new()
+            .buses(vec![deficit_bus(0)])
+            .hydros(vec![sized_hydro(1)])
+            .stages(vec![saa_stage(0, 3, 2), saa_stage(1, 7, 3)])
+            .inflow_models(vec![inflow_model(1, 3, vec![]), inflow_model(1, 7, vec![])])
+            .build()
+            .expect("test system must be valid");
+        let stochastic = stochastic_context(&system, SamplingScheme::InSample);
+        let output = export_to(&system, &stochastic);
+
+        let rows = parse_noise_openings(
+            &output
+                .path()
+                .join("stochastic")
+                .join("noise_openings.parquet"),
+        )
+        .expect("the exported file parses");
+        let mut stage_ids: Vec<i32> = rows.iter().map(|row| row.stage_id).collect();
+        stage_ids.dedup();
+        assert_eq!(stage_ids, [3, 7]);
+
+        let resolver = StageIdResolver::from_study_stage_ids(&[3, 7]);
+        let tree = stochastic.opening_tree();
+        validate_noise_openings(&rows, tree.dim(), &[2, 3], &resolver)
+            .expect("the exported file validates as an input");
+        let read_back = assemble_opening_tree(rows, tree.dim(), &resolver);
+        assert_eq!(
+            read_back.openings_per_stage_slice(),
+            tree.openings_per_stage_slice()
+        );
+        assert_eq!(read_back.data(), tree.data());
     }
 
     const LOAD_FILE: &str = "load_seasonal_stats.parquet";

@@ -582,8 +582,8 @@ impl Stochastic {
         reshape_f64(py, flat, (n_rows, PAR_COEFFICIENT_COLUMNS))
     }
 
-    /// Return the opening tree at 0-based `stage` as a `(n_openings, dim)`
-    /// `float64` array.
+    /// Return the opening tree of the study stage whose declared id is `stage`
+    /// as a `(n_openings, dim)` `float64` array.
     ///
     /// Row `k` is the noise vector of opening `k` at `stage`, with `dim` the
     /// number of distinct `entity_index` values within the stage. Values are
@@ -657,10 +657,15 @@ fn reshape_f64(py: Python<'_>, flat: Vec<f64>, shape: (usize, usize)) -> PyResul
 /// Human-readable description of the stage values present in `rows`, for the
 /// `IndexError` raised by [`Stochastic::opening_tree`] on an absent stage.
 fn stage_range_message(rows: &OpeningRows) -> String {
-    match (rows.stage_id.iter().min(), rows.stage_id.iter().max()) {
-        (Some(&lo), Some(&hi)) => format!("valid stages are {lo}..={hi}"),
-        _ => "the opening tree is empty".to_string(),
+    if rows.stage_id.is_empty() {
+        return "the opening tree is empty".to_string();
     }
+    let stages: Vec<String> = rows
+        .stage_id
+        .chunk_by(|a, b| a == b)
+        .map(|chunk| chunk[0].to_string())
+        .collect();
+    format!("valid stages are {}", stages.join(", "))
 }
 
 /// Load a run's fitted stochastic model for read-only introspection.
@@ -685,7 +690,7 @@ fn stage_range_message(rows: &OpeningRows) -> String {
 ///
 /// stoch = novomodelo.results.load_stochastic("output/")
 /// par = stoch.par_coefficients()        # (n_rows, 4) float64
-/// tree = stoch.opening_tree(0)          # (n_openings, dim) float64 at stage 0
+/// tree = stoch.opening_tree(0)          # (n_openings, dim) float64 of the stage with id 0
 /// ```
 #[pyfunction]
 #[allow(clippy::needless_pass_by_value)]
@@ -1629,4 +1634,31 @@ pub fn load_policy(
     result.set_item("stage_states", stage_states_list)?;
 
     Ok(result.unbind().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OpeningRows, stage_range_message};
+
+    #[test]
+    fn stage_range_message_lists_each_declared_stage_id() {
+        let rows = OpeningRows {
+            stage_id: vec![10, 10, 20, 30, 30],
+            opening_index: vec![0, 1, 0, 0, 1],
+            entity_index: vec![0; 5],
+            value: vec![0.0; 5],
+        };
+        assert_eq!(stage_range_message(&rows), "valid stages are 10, 20, 30");
+    }
+
+    #[test]
+    fn stage_range_message_of_an_empty_tree_says_so() {
+        let rows = OpeningRows {
+            stage_id: vec![],
+            opening_index: vec![],
+            entity_index: vec![],
+            value: vec![],
+        };
+        assert_eq!(stage_range_message(&rows), "the opening tree is empty");
+    }
 }

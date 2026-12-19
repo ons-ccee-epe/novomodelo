@@ -46,6 +46,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `stochastic/load_seasonal_stats.parquet` repeated the input statistics, or
   were empty or missing. They now hold the models the run used; export them
   again before reusing them in an `in_sample` study.
+- `stochastic/noise_openings.parquet` numbered its stages by position, so its
+  copy in `scenarios/` was refused in studies with study stage ids other than
+  0 to n-1. Its `stage_id` now holds the declared study stage id. Export it
+  again before reusing it.
+- `simulation/` and `training/forward_passes/`: `*_mwh` and `pumped_volume_hm3`
+  used another stage's block hours, or 1 h, in studies with `pre_study_stages`
+  or study stage ids other than 0 to n-1. Results change: re-run such studies.
+  `pumped_volume_hm3` also moves in its last digits in any study with pumping.
+- `training/dictionaries/bounds.parquet` gave study stages the ids of other
+  stages, and could leave out their per-block rows, in studies with
+  `pre_study_stages`. Results change: re-run such studies.
+- `novomodelo run` aborted in the simulation of a study with water travel time
+  and study stage ids other than 0 to n-1.
 
 ## [0.23.2] - 2026-12-08
 
