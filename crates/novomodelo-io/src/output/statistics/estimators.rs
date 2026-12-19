@@ -14,7 +14,7 @@ const FIRST_QUANTILE: usize = 2;
 const LAST_QUANTILE: usize = FIRST_QUANTILE + QUANTILES - 1;
 const MEAN: usize = 0;
 const STD: usize = 1;
-const COUNT: usize = 23;
+pub(crate) const COUNT: usize = 23;
 
 /// The exact quotient k/20, never `0.05 * k`.
 #[allow(clippy::cast_precision_loss)]
@@ -68,35 +68,14 @@ pub(crate) const STATISTICS: [Statistic; 24] = [
 /// A cumulative weight this far below k/20 of the total still reaches level k.
 pub(crate) const CENSUS_LEVEL_TOLERANCE: f64 = 1e-12;
 /// How far the census weights may sum from 1.
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "read by the scenario set and the metadata, not by the kernel"
-    )
-)]
 pub(crate) const CENSUS_WEIGHT_SUM_TOLERANCE: f64 = 1e-9;
 
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "read by the scenario set and the metadata, not by the kernel"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WeightRegime {
     Uniform,
     Census,
 }
 
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "read by the scenario set and the metadata, not by the kernel"
-    )
-)]
 impl WeightRegime {
     pub(crate) const fn std_estimator(self) -> &'static str {
         match self {
@@ -124,6 +103,11 @@ impl EstimatorScratch {
         Self {
             pairs: Vec::with_capacity(scenarios),
         }
+    }
+
+    /// Heap bytes of [`Self::with_capacity`] for `scenarios`.
+    pub(crate) const fn bytes(scenarios: usize) -> usize {
+        scenarios.saturating_mul(size_of::<(f64, f64)>())
     }
 }
 

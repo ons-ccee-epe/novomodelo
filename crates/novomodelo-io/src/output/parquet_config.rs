@@ -25,13 +25,6 @@ pub(crate) static WRITER_PROPERTIES: LazyLock<WriterProperties> = LazyLock::new(
         .build()
 });
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read only by the statistics module until its entry points are public"
-    )
-)]
 pub(crate) static STATISTICS_WRITER_PROPERTIES: LazyLock<WriterProperties> = LazyLock::new(|| {
     WriterProperties::builder()
         .set_compression(compression())

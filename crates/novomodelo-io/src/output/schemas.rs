@@ -71,13 +71,6 @@ fn statistic_identity_prefix(tree: StatisticsTree) -> Vec<Field> {
 /// is nullable because the statistics stage row carries a null `block_id`, and
 /// every measure is nullable because a statistic of an all-null or
 /// single-scenario series is null.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read only by the statistics module until its entry points are public"
-    )
-)]
 pub(crate) fn with_statistic_identity(family: &FamilyStatistics, tree: StatisticsTree) -> Schema {
     let raw = (family.schema)();
     debug_assert_eq!(raw.field(0).name(), "scenario_id");
@@ -108,13 +101,6 @@ pub(crate) fn with_statistic_identity(family: &FamilyStatistics, tree: Statistic
 
 /// Schema of a family's `by_bus/` or `system/` statistics table: the measures
 /// summed across entities, in raw order.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read only by the statistics module until its entry points are public"
-    )
-)]
 pub(crate) fn aggregated_statistics_schema(
     family: &FamilyStatistics,
     table: AggregatedTable,

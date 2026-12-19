@@ -127,16 +127,17 @@ pub use output::{
     MetadataSimulationSolveStats, MetadataTrainingSolveStats, OutputContext, OutputError,
     RowPoolStatistics, RowSelectionRecord, RunStatus, SOFTWARE_NAME, SOFTWARE_VERSION,
     SetupTimings, SimulationMetadata, SimulationOutput, SoftwareIdentity, SolverStatsRow,
+    StatisticsContext, StatisticsError, StatisticsErrorClass, StatisticsReport, StatisticsWarning,
     TrainingMetadata, TrainingOutput, TrainingParquetWriter, WorkerTimingRecord, get_hostname,
     now_iso8601, policy_checkpoint_remedy, read_simulation_metadata, read_training_metadata,
     remove_conditional_training_outputs, remove_simulation_outputs, remove_success_marker,
     simulation_family_subpaths, write_boundary_reconciliation, write_dictionaries,
-    write_evaporation_models, write_fixed_delivery, write_fpha_deviation_points,
-    write_fpha_hyperplanes, write_generic_constraint_echo, write_hydro_model_summary,
-    write_provenance_report, write_results, write_row_selection_records, write_scaling_report,
-    write_simulation_metadata, write_simulation_results, write_simulation_solver_stats,
-    write_skipped_simulation_results, write_solver_stats, write_success_marker,
-    write_training_metadata, write_training_results,
+    write_evaporation_models, write_fixed_delivery, write_forward_pass_statistics,
+    write_fpha_deviation_points, write_fpha_hyperplanes, write_generic_constraint_echo,
+    write_hydro_model_summary, write_provenance_report, write_results, write_row_selection_records,
+    write_scaling_report, write_simulation_metadata, write_simulation_results,
+    write_simulation_solver_stats, write_simulation_statistics, write_skipped_simulation_results,
+    write_solver_stats, write_success_marker, write_training_metadata, write_training_results,
 };
 pub use parquet_helpers::INPUT_PARQUET_CODECS;
 pub use parse_detail::{JsonErrorCategory, JsonSyntaxError, ParseDetail, TextPosition};

@@ -34,13 +34,6 @@ pub(crate) mod schemas;
 pub mod simulation_writer;
 pub mod software;
 pub mod solver_stats_writer;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no caller outside the module until its public entry points exist"
-    )
-)]
 mod statistics;
 pub mod stochastic;
 pub mod training_writer;
@@ -84,6 +77,10 @@ pub use simulation_writer::{
 };
 pub use software::{SOFTWARE_NAME, SOFTWARE_VERSION, SoftwareIdentity, policy_checkpoint_remedy};
 pub use solver_stats_writer::{SolverStatsRow, write_simulation_solver_stats, write_solver_stats};
+pub use statistics::{
+    StatisticsContext, StatisticsError, StatisticsErrorClass, StatisticsReport, StatisticsWarning,
+    write_forward_pass_statistics, write_simulation_statistics,
+};
 pub use stochastic::{
     FittingReductionEntry, FittingReport, HydroFittingEntry, write_correlation_json,
     write_fitting_report, write_inflow_annual_component, write_inflow_ar_coefficients,

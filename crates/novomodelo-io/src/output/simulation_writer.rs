@@ -71,7 +71,7 @@ use crate::M3S_TO_HM3;
 use crate::MetadataSimulationSolveStats;
 use crate::StageIdResolver;
 use crate::output::SimulationOutput;
-use crate::output::atomic::write_parquet_atomic;
+use crate::output::atomic::{write_batch_atomic, write_parquet_atomic};
 use crate::output::error::OutputError;
 use crate::output::results_writer::SIMULATION_METADATA_FILE;
 use crate::output::schemas::{
@@ -700,7 +700,7 @@ pub struct StageWritePayload {
 #[derive(Debug)]
 pub struct ScenarioWritePayload {
     /// 0-based scenario identifier. Determines the Hive partition
-    /// (`{entity}/scenario_id={scenario_id:04d}/data.parquet`) and is also written
+    /// (`{entity}/scenario_id=NNNN/data.parquet`) and is also written
     /// as a real `scenario_id` column on every entity row.
     pub scenario_id: u32,
 
@@ -812,6 +812,18 @@ impl SimulationBatchCore {
     }
 }
 
+pub(crate) fn simulation_family_file(
+    output_dir: &Path,
+    subpath: &str,
+    scenario_id: u32,
+) -> PathBuf {
+    output_dir
+        .join("simulation")
+        .join(subpath)
+        .join(format!("scenario_id={scenario_id:04}"))
+        .join("data.parquet")
+}
+
 impl SimulationParquetWriter {
     /// Create a new writer targeting `output_dir`.
     ///
@@ -840,31 +852,6 @@ impl SimulationParquetWriter {
         })
     }
 
-    /// Create the partition directory and write `batch` as `data.parquet` —
-    /// the single owner of the create-dir / write tail every entity type in
-    /// [`Self::write_scenario`] shares. `subpath` is the entity's directory
-    /// under `simulation/` (`"costs"`, `"violations/generic"`, ...).
-    ///
-    /// # Errors
-    ///
-    /// - [`OutputError::SerializationError`] if a `RecordBatch` cannot be
-    ///   constructed (array length mismatch).
-    /// - [`OutputError::IoError`] if any filesystem operation fails.
-    fn write_partition(
-        &self,
-        subpath: &str,
-        suffix: &str,
-        batch: &RecordBatch,
-    ) -> Result<(), OutputError> {
-        let part_dir = self
-            .output_dir
-            .join("simulation")
-            .join(subpath)
-            .join(suffix);
-        std::fs::create_dir_all(&part_dir).map_err(|e| OutputError::io(&part_dir, e))?;
-        write_parquet_atomic(&part_dir.join("data.parquet"), batch)
-    }
-
     /// Write one scenario's results to Hive-partitioned Parquet files.
     ///
     /// Iterates [`SIMULATION_FAMILIES`]: a partition is written for a family
@@ -881,7 +868,6 @@ impl SimulationParquetWriter {
     pub fn write_scenario(&mut self, result: ScenarioWritePayload) -> Result<(), OutputError> {
         let id = result.scenario_id;
         let scenario_id = id as i32;
-        let partition_suffix = format!("scenario_id={id:04}");
 
         // One path row per visited (scenario, stage); node_id is stage-uniform.
         self.path_rows
@@ -893,7 +879,10 @@ impl SimulationParquetWriter {
 
         self.core
             .for_each_family_batch(&result, scenario_id, |subpath, batch| {
-                self.write_partition(subpath, &partition_suffix, batch)
+                write_batch_atomic(
+                    &simulation_family_file(&self.output_dir, subpath, id),
+                    batch,
+                )
             })?;
 
         self.scenarios_written += 1;
@@ -1642,7 +1631,8 @@ pub(super) fn remove_dir_if_empty(dir: &Path) -> Result<(), OutputError> {
 }
 
 /// Block hours by study position, reached from a declared study stage id.
-struct StudyBlockHours {
+#[derive(Debug, Clone)]
+pub(crate) struct StudyBlockHours {
     resolver: StageIdResolver,
     hours: Vec<Vec<f64>>,
 }
@@ -1662,7 +1652,7 @@ fn loading_percent(direct_flow_mw: f64, reverse_flow_mw: f64, capacity: (f64, f6
 }
 
 impl StudyBlockHours {
-    fn new(system: &System) -> Self {
+    pub(crate) fn new(system: &System) -> Self {
         let stages = system.study_stages();
         let ids: Vec<i32> = stages.iter().map(|s| s.id).collect();
         Self {
@@ -1674,11 +1664,11 @@ impl StudyBlockHours {
         }
     }
 
-    fn study_pos(&self, stage: StageId) -> Option<StudyPos> {
+    pub(crate) fn study_pos(&self, stage: StageId) -> Option<StudyPos> {
         self.resolver.resolve(stage.0).map(StudyPos)
     }
 
-    fn hours(&self, pos: StudyPos, block: usize) -> Option<f64> {
+    pub(crate) fn hours(&self, pos: StudyPos, block: usize) -> Option<f64> {
         self.hours.get(pos.0)?.get(block).copied()
     }
 }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, Float64Builder, Int32Array, Int32Builder};
 use arrow::record_batch::RecordBatch;
 use novomodelo_core::System;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::atomic::{ensure_parent_dir, write_batch_atomic, write_json_atomic};
 use super::error::OutputError;
@@ -65,14 +65,12 @@ impl ForwardPassFamilySink {
     ) -> Result<(), OutputError> {
         let iteration_id = int32_value(FORWARD_PASSES_ENTITY, "iteration", iteration)?;
         let forward_pass_id = int32_value(FORWARD_PASSES_ENTITY, "forward_pass", forward_pass)?;
-        let partition = Path::new(&format!("iteration={iteration:04}"))
-            .join(format!("forward_pass={forward_pass:04}"));
-        let root = export_root(&self.output_dir);
 
         self.core
             .for_each_family_batch(payload, forward_pass_id, |subpath, batch| {
                 let projected = project(iteration_id, forward_pass_id, batch)?;
-                let path = root.join(subpath).join(&partition).join("data.parquet");
+                let path =
+                    forward_pass_family_file(&self.output_dir, subpath, iteration, forward_pass);
                 write_batch_atomic(&path, &projected)
             })
     }
@@ -288,9 +286,29 @@ pub fn write_forward_pass_metadata(
             .all(|pair| pair[0] < pair[1]),
         "committed_iterations must be strictly increasing"
     );
-    let path = export_root(output_dir).join("metadata.json");
+    let path = metadata_path(output_dir);
     ensure_parent_dir(&path)?;
     write_json_atomic(&path, metadata, METADATA_ENTITY)
+}
+
+#[derive(Deserialize)]
+struct CommittedIterations {
+    committed_iterations: Vec<u64>,
+}
+
+/// The `committed_iterations` of `training/forward_passes/metadata.json`, in file order.
+///
+/// # Errors
+///
+/// - [`OutputError::IoError`] if the file cannot be read.
+/// - [`OutputError::SerializationError`] if it is not a JSON object with a
+///   `committed_iterations` list of iteration numbers.
+pub(crate) fn read_committed_iterations(output_dir: &Path) -> Result<Vec<u64>, OutputError> {
+    let path = metadata_path(output_dir);
+    let text = std::fs::read_to_string(&path).map_err(|e| OutputError::io(&path, e))?;
+    serde_json::from_str::<CommittedIterations>(&text)
+        .map(|metadata| metadata.committed_iterations)
+        .map_err(|e| OutputError::serialization(METADATA_ENTITY, e.to_string()))
 }
 
 /// The iterations found under `training/forward_passes/`.
@@ -382,6 +400,10 @@ fn export_root(output_dir: &Path) -> PathBuf {
     output_dir.join("training").join("forward_passes")
 }
 
+fn metadata_path(output_dir: &Path) -> PathBuf {
+    export_root(output_dir).join("metadata.json")
+}
+
 /// Summary first, so an interrupted removal never leaves an iteration that
 /// still looks committed.
 fn dataset_subpaths() -> impl Iterator<Item = &'static str> {
@@ -406,7 +428,20 @@ fn is_file(path: &Path) -> Result<bool, OutputError> {
     }
 }
 
-fn iteration_table_path(output_dir: &Path, table: &str, iteration: u64) -> PathBuf {
+pub(crate) fn forward_pass_family_file(
+    output_dir: &Path,
+    subpath: &str,
+    iteration: u64,
+    forward_pass: u32,
+) -> PathBuf {
+    export_root(output_dir)
+        .join(subpath)
+        .join(format!("iteration={iteration:04}"))
+        .join(format!("forward_pass={forward_pass:04}"))
+        .join("data.parquet")
+}
+
+pub(crate) fn iteration_table_path(output_dir: &Path, table: &str, iteration: u64) -> PathBuf {
     export_root(output_dir)
         .join(table)
         .join(format!("iteration={iteration:04}"))
@@ -436,7 +471,7 @@ fn int32_value(entity: &str, column: &str, value: impl Into<u64>) -> Result<i32,
     })
 }
 
-fn project(
+pub(crate) fn project(
     iteration: i32,
     forward_pass: i32,
     batch: &RecordBatch,
@@ -802,6 +837,20 @@ mod tests {
                 "committed_iterations": [2],
             })
         );
+    }
+
+    #[test]
+    fn committed_iterations_are_read_back_from_the_metadata_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let metadata = ForwardPassExportMetadata {
+            iterations: ExportedIterations::Listed {
+                values: vec![2, 5, 9],
+            },
+            committed_iterations: vec![2, 5],
+        };
+        write_forward_pass_metadata(tmp.path(), &metadata).unwrap();
+
+        assert_eq!(read_committed_iterations(tmp.path()).unwrap(), [2, 5]);
     }
 
     #[test]

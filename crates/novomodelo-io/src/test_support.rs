@@ -1835,6 +1835,230 @@ pub mod output {
     }
 }
 
+/// Writes a raw output tree at the paths the simulation and forward-pass writers use.
+pub mod raw_tree {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Float64Array, Int32Array};
+    use arrow::datatypes::Schema;
+    use arrow::record_batch::RecordBatch;
+
+    use crate::output::atomic::write_batch_atomic;
+    use crate::output::forward_pass_writer::{
+        forward_pass_family_file, iteration_table_path, project,
+    };
+    use crate::output::schemas::{forward_pass_summary_schema, scenario_summary_schema};
+    use crate::output::simulation_writer::simulation_family_file;
+
+    /// Which raw tree a [`RawTreeBuilder`] lays out.
+    #[derive(Clone, Copy, Debug)]
+    pub enum SyntheticTree {
+        /// `simulation/`.
+        Simulation,
+        /// `training/forward_passes/` for one iteration.
+        ForwardIteration(u64),
+    }
+
+    /// Writes batches and summaries at their constructed paths, panicking on a failed write.
+    #[derive(Debug)]
+    pub struct RawTreeBuilder {
+        output_dir: PathBuf,
+        tree: SyntheticTree,
+    }
+
+    #[allow(clippy::panic)]
+    // Rationale: a failed write means the test host or the writer under test is broken.
+    fn write_at(path: &Path, batch: &RecordBatch) {
+        write_batch_atomic(path, batch).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
+
+    impl RawTreeBuilder {
+        /// A builder rooted at `output_dir`.
+        #[must_use]
+        pub fn new(output_dir: &Path, tree: SyntheticTree) -> Self {
+            Self {
+                output_dir: output_dir.to_path_buf(),
+                tree,
+            }
+        }
+
+        /// Writes the summary table from `(id, probability, discounted immediate cost)` rows.
+        /// In the forward tree the id is the `forward_pass`.
+        ///
+        /// # Panics
+        ///
+        /// On a failed write.
+        pub fn write_summary(&self, rows: &[(i32, Option<f64>, f64)]) {
+            let ids: Vec<i32> = rows.iter().map(|row| row.0).collect();
+            let probability: Float64Array = rows.iter().map(|row| row.1).collect();
+            let cost: Float64Array = rows.iter().map(|row| Some(row.2)).collect();
+            let id_column: ArrayRef = Arc::new(Int32Array::from(ids));
+            let (path, schema, mut columns): (PathBuf, Schema, Vec<ArrayRef>) = match self.tree {
+                SyntheticTree::Simulation => (
+                    self.output_dir.join("simulation/scenario_summary.parquet"),
+                    scenario_summary_schema(),
+                    vec![id_column],
+                ),
+                SyntheticTree::ForwardIteration(iteration) => (
+                    iteration_table_path(&self.output_dir, "summary", iteration),
+                    forward_pass_summary_schema(),
+                    vec![
+                        Arc::new(Int32Array::from_value(iteration as i32, rows.len())),
+                        id_column,
+                    ],
+                ),
+            };
+            columns.extend([Arc::new(probability) as ArrayRef, Arc::new(cost)]);
+            #[allow(clippy::expect_used)]
+            // Rationale: the columns are built above to match the registry schema.
+            let batch = RecordBatch::try_new(Arc::new(schema), columns)
+                .expect("summary columns match the registry schema");
+            write_at(&path, &batch);
+        }
+
+        /// Writes `batch`, in the simulation schema of family `subpath`, for `scenario_id`.
+        /// The forward tree writes it as forward pass `scenario_id` of its iteration.
+        ///
+        /// # Panics
+        ///
+        /// On a failed write.
+        pub fn write_family(&self, subpath: &str, scenario_id: i32, batch: &RecordBatch) {
+            match self.tree {
+                SyntheticTree::Simulation => {
+                    let path =
+                        simulation_family_file(&self.output_dir, subpath, scenario_id as u32);
+                    write_at(&path, batch);
+                }
+                SyntheticTree::ForwardIteration(iteration) => {
+                    let path = forward_pass_family_file(
+                        &self.output_dir,
+                        subpath,
+                        iteration,
+                        scenario_id as u32,
+                    );
+                    #[allow(clippy::expect_used)]
+                    // Rationale: `batch` is a simulation-schema batch, which `project` accepts.
+                    let projected = project(iteration as i32, scenario_id, batch)
+                        .expect("a simulation-schema batch projects");
+                    write_at(&path, &projected);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    mod tests {
+        use std::sync::Arc;
+
+        use arrow::array::{Array, ArrayRef, AsArray, Int32Array, new_null_array};
+        use arrow::datatypes::{DataType, Float64Type, Int32Type};
+        use arrow::record_batch::RecordBatch;
+        use tempfile::TempDir;
+
+        use super::{RawTreeBuilder, SyntheticTree};
+        use crate::output::forward_pass_writer::{forward_pass_family_file, iteration_table_path};
+        use crate::output::schemas::{
+            build_hydros_schema, forward_pass_summary_schema, scenario_summary_schema,
+            with_forward_pass_identity,
+        };
+        use crate::output::simulation_writer::simulation_family_file;
+        use crate::test_support::output::read_first_batch;
+
+        fn hydros_batch(scenario_id: i32) -> RecordBatch {
+            let schema = Arc::new(build_hydros_schema());
+            let columns = schema
+                .fields()
+                .iter()
+                .map(|field| match field.data_type() {
+                    DataType::Int32 if !field.is_nullable() => {
+                        Arc::new(Int32Array::from(vec![scenario_id])) as ArrayRef
+                    }
+                    other => new_null_array(other, 1),
+                })
+                .collect();
+            RecordBatch::try_new(schema, columns).unwrap()
+        }
+
+        #[test]
+        fn a_simulation_tree_puts_each_file_at_its_writer_path() {
+            let dir = TempDir::new().unwrap();
+            let batch = hydros_batch(3);
+            RawTreeBuilder::new(dir.path(), SyntheticTree::Simulation)
+                .write_family("hydros", 3, &batch);
+            let read = read_first_batch(&simulation_family_file(dir.path(), "hydros", 3));
+            assert_eq!(read, batch);
+        }
+
+        #[test]
+        fn a_forward_tree_carries_the_forward_identity_columns() {
+            let dir = TempDir::new().unwrap();
+            RawTreeBuilder::new(dir.path(), SyntheticTree::ForwardIteration(2)).write_family(
+                "hydros",
+                1,
+                &hydros_batch(1),
+            );
+            let read = read_first_batch(&forward_pass_family_file(dir.path(), "hydros", 2, 1));
+            assert_eq!(
+                read.schema().as_ref(),
+                &with_forward_pass_identity(&build_hydros_schema())
+            );
+            assert_eq!(
+                read.column_by_name("iteration")
+                    .unwrap()
+                    .as_primitive::<Int32Type>()
+                    .value(0),
+                2
+            );
+            assert_eq!(
+                read.column_by_name("forward_pass")
+                    .unwrap()
+                    .as_primitive::<Int32Type>()
+                    .value(0),
+                1
+            );
+        }
+
+        #[test]
+        fn a_summary_holds_the_given_ids_weights_and_costs() {
+            let rows = [(0, None, 10.0), (1, None, 12.5)];
+            let dir = TempDir::new().unwrap();
+            RawTreeBuilder::new(dir.path(), SyntheticTree::Simulation).write_summary(&rows);
+            let simulation =
+                read_first_batch(&dir.path().join("simulation/scenario_summary.parquet"));
+            assert_eq!(simulation.schema().as_ref(), &scenario_summary_schema());
+            assert_eq!(
+                simulation.column(0).as_primitive::<Int32Type>().values(),
+                &[0, 1]
+            );
+            assert_eq!(simulation.column(1).null_count(), 2);
+            assert_eq!(
+                simulation.column(2).as_primitive::<Float64Type>().values(),
+                &[10.0, 12.5]
+            );
+
+            RawTreeBuilder::new(dir.path(), SyntheticTree::ForwardIteration(4))
+                .write_summary(&rows);
+            let forward = read_first_batch(&iteration_table_path(dir.path(), "summary", 4));
+            assert_eq!(forward.schema().as_ref(), &forward_pass_summary_schema());
+            assert_eq!(
+                forward.column(0).as_primitive::<Int32Type>().values(),
+                &[4, 4]
+            );
+            assert_eq!(
+                forward.column(1).as_primitive::<Int32Type>().values(),
+                &[0, 1]
+            );
+            assert_eq!(forward.column(2).null_count(), 2);
+            assert_eq!(
+                forward.column(3).as_primitive::<Float64Type>().values(),
+                &[10.0, 12.5]
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

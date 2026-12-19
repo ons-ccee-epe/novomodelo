@@ -13,8 +13,10 @@
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use parquet::arrow::ArrowWriter;
+use parquet::file::properties::WriterProperties;
 use serde::Serialize;
 
 use super::error::OutputError;
@@ -195,6 +197,38 @@ pub(crate) fn write_parquet_atomic(path: &Path, batch: &RecordBatch) -> Result<(
     Ok(())
 }
 
+/// Create `path`'s parent directory, then write `batches` as Parquet, atomically,
+/// one row group per batch: each batch is flushed before the next is written.
+///
+/// # Errors
+///
+/// See [`write_parquet_atomic`].
+pub(crate) fn write_parquet_batches_atomic(
+    path: &Path,
+    schema: SchemaRef,
+    batches: &[RecordBatch],
+    properties: &WriterProperties,
+) -> Result<(), OutputError> {
+    ensure_parent_dir(path)?;
+    let tmp = tmp_path(path);
+
+    let file = std::fs::File::create(&tmp).map_err(|e| OutputError::io(&tmp, e))?;
+    let parquet_error = |e: parquet::errors::ParquetError| {
+        OutputError::serialization("parquet_writer", e.to_string())
+    };
+    let mut writer = ArrowWriter::try_new(BufWriter::new(file), schema, Some(properties.clone()))
+        .map_err(parquet_error)?;
+    for batch in batches {
+        writer.write(batch).map_err(parquet_error)?;
+        writer.flush().map_err(parquet_error)?;
+    }
+    let mut buf = writer.into_inner().map_err(parquet_error)?;
+    buf.flush().map_err(|e| OutputError::io(&tmp, e))?;
+
+    std::fs::rename(&tmp, path).map_err(|e| OutputError::io(path, e))?;
+    Ok(())
+}
+
 /// Create `path`'s parent directory, then write `batch` as Parquet with the
 /// crate-default writer configuration, atomically.
 ///
@@ -212,8 +246,9 @@ mod tests {
     use super::super::error::OutputError;
     use super::{
         serialize_json_then_flush, tmp_path, write_batch_atomic, write_bytes_atomic,
-        write_json_atomic,
+        write_json_atomic, write_parquet_batches_atomic,
     };
+    use crate::output::parquet_config::WRITER_PROPERTIES;
     use arrow::array::Int32Array;
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
@@ -345,5 +380,45 @@ mod tests {
             .expect("Int32Array");
         assert_eq!(values.value(0), 7);
         assert_eq!(values.value(1), 9);
+    }
+
+    #[test]
+    fn batches_written_atomically_leave_one_row_group_each() {
+        let dir = TempDir::new().expect("temp dir");
+        let target = dir.path().join("nested").join("batches.parquet");
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Int32,
+            false,
+        )]));
+        let batches: Vec<RecordBatch> = [vec![1, 2], vec![3], vec![4, 5, 6]]
+            .into_iter()
+            .map(|values| {
+                RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![Arc::new(Int32Array::from(values))],
+                )
+                .expect("batch")
+            })
+            .collect();
+
+        write_parquet_batches_atomic(&target, schema, &batches, &WRITER_PROPERTIES)
+            .expect("write should succeed");
+
+        let file = std::fs::File::open(&target).expect("open");
+        let metadata = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+            .expect("parquet")
+            .metadata()
+            .clone();
+        let rows: Vec<i64> = metadata
+            .row_groups()
+            .iter()
+            .map(parquet::file::metadata::RowGroupMetaData::num_rows)
+            .collect();
+        assert_eq!(rows, [2, 1, 3]);
+        assert!(
+            !tmp_path(&target).exists(),
+            "tmp file must be removed after rename"
+        );
     }
 }
