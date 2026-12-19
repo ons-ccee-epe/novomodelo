@@ -47,6 +47,7 @@ mod extraction_nonuniform_block_bases {
     //!    reconciles exactly. D33/D34 declare no generic constraints and no NCS, so
     //!    every cost category is an objective·primal·scale sum and the breakdown is
     //!    expected to reconcile to the LP objective to within floating-point round-off.
+    use crate::common::row_layout;
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
@@ -184,7 +185,8 @@ mod extraction_nonuniform_block_bases {
             let s = stage.stage_id as usize;
             let expected_blocks = BLOCK_COUNTS[s];
             // One hydro in both fixtures; per-block branch emits `n_blks` records.
-            let n_block_records = stage.hydros.iter().filter(|h| h.block_id.is_some()).count();
+            let hydro_id = stage.hydros.first().expect("one hydro per stage").hydro_id;
+            let n_block_records = row_layout::hydro_block_rows(&stage.hydros, hydro_id).count();
             assert_eq!(
                 n_block_records, expected_blocks,
                 "{label}: stage {s} must emit {expected_blocks} per-block hydro records",
@@ -200,7 +202,10 @@ mod extraction_nonuniform_block_bases {
             // sums stage-0's range), so the two paths read different columns and the
             // cross-check diverges; post-fix both read the stage-correct columns and
             // agree to round-off.
-            let per_record_spillage_cost: f64 = stage.hydros.iter().map(|h| h.spillage_cost).sum();
+            let per_record_spillage_cost: f64 =
+                row_layout::hydro_block_rows(&stage.hydros, hydro_id)
+                    .map(|h| row_layout::held(h.spillage_cost))
+                    .sum();
             let cost = stage.costs.first().expect("one cost record per stage");
             let scale = cost.spillage_cost.abs().max(1.0);
             let abs_err = (per_record_spillage_cost - cost.spillage_cost).abs();
@@ -212,9 +217,9 @@ mod extraction_nonuniform_block_bases {
                  columns at a non-uniform-block stage",
                 cost.spillage_cost,
             );
-            for h in &stage.hydros {
+            for h in row_layout::hydro_block_rows(&stage.hydros, hydro_id) {
                 assert!(
-                    h.spillage_m3s.is_finite(),
+                    row_layout::held(h.spillage_m3s).is_finite(),
                     "{label}: stage {s} spillage must be finite",
                 );
             }
@@ -274,7 +279,7 @@ mod extraction_nonuniform_block_bases {
     /// thermal-generation column at a non-uniform stage, so the reported decision MW
     /// equals one of the thermal's per-block `generation_mw` values instead of the
     /// distinct decision primal. Post-fix the decision is a single per-plant scalar
-    /// (identical across blocks) distinct from every per-block generation; pre-fix it
+    /// distinct from every per-block generation; pre-fix it
     /// collapses onto a generation column. D34's anticipated thermal (`K = 1`)
     /// commits at stage 0 and re-commits at stage 1 (3 blocks ≠ stage 0's 1), so
     /// stage 1 is the bug-exposing active delivery stage.
@@ -291,41 +296,38 @@ mod extraction_nonuniform_block_bases {
             "stage 1 must carry 3 blocks (≠ stage 0's 1) to exercise the bug",
         );
 
-        let antic: Vec<_> = stage.thermals.iter().filter(|t| t.is_anticipated).collect();
+        let antic: Vec<i32> = stage
+            .thermals
+            .iter()
+            .filter(|t| t.is_anticipated)
+            .map(|t| t.thermal_id)
+            .collect();
         assert!(
             !antic.is_empty(),
             "{label}: stage {active_stage} must report an anticipated thermal",
         );
 
-        // The decision is a per-plant-per-stage scalar: identical across all block
-        // records of the same anticipated thermal, present, finite, and positive.
-        let decision = antic[0]
-            .anticipated_decision_mw
-            .expect("active anticipated decision must be Some at the delivery stage");
+        // The decision is a per-plant-per-stage scalar: present, finite, and positive.
+        let decision = row_layout::thermal_stage_value(&stage.thermals, antic[0], |t| {
+            t.anticipated_decision_mw
+        })
+        .expect("active anticipated decision must be Some at the delivery stage");
         assert!(
             decision.is_finite() && decision > 0.0,
             "{label}: anticipated_decision_mw must be a positive finite scalar, got {decision}",
         );
-        for t in &antic {
-            let d = t
-                .anticipated_decision_mw
-                .expect("anticipated decision present for every block record at the active stage");
-            assert!(
-                (d - decision).abs() <= 1e-9,
-                "{label}: anticipated_decision_mw must be identical across blocks of the \
-                 same thermal (per-plant scalar), got {d} vs {decision}",
-            );
+        for t in row_layout::thermal_block_rows(&stage.thermals, antic[0]) {
+            let generation = row_layout::held(t.generation_mw);
             // The decisive base-correctness check: a stage-0-based read lands on a
             // thermal-generation column at this non-uniform stage, so the reported
             // decision would equal one of the per-block generation values. The
             // stage-correct decision column is distinct from every per-block
             // generation of the same thermal.
             assert!(
-                (d - t.generation_mw).abs() > 1e-6,
-                "{label}: anticipated_decision_mw {d} coincides with this thermal's \
-                 per-block generation_mw {} at stage {active_stage} — the decision was \
+                (decision - generation).abs() > 1e-6,
+                "{label}: anticipated_decision_mw {decision} coincides with this thermal's \
+                 per-block generation_mw {generation} at stage {active_stage} — the decision was \
                  read off the global stage-0 base onto a generation column",
-                t.generation_mw,
             );
         }
     }

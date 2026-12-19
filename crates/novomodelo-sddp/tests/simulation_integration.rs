@@ -95,6 +95,7 @@ use common::StubComm;
 use common::builders::{BusSpec, HydroSpec, StageSpec, make_bus, make_hydro, make_stage};
 use common::enable_simulation_warm_start;
 use common::fresh_system_and_setup_with;
+use common::row_layout;
 
 /// Mirrors the gated `test_support::state_layout_for` via the public
 /// [`StateSpace::new`] constructor: this external test crate cannot see the parent
@@ -1369,9 +1370,14 @@ fn simulation_min_outflow_slack_extracted_from_primal() {
 
     let scenario = &results[0];
     let found_nonzero_slack = scenario.stages.iter().any(|stage_result| {
-        stage_result.hydros.iter().any(|hydro_result| {
-            (hydro_result.outflow_slack_below_m3s - expected_slack_m3s).abs() < 1e-6
-        })
+        stage_result
+            .hydros
+            .iter()
+            .filter(|hydro_result| hydro_result.block_id.is_some())
+            .any(|hydro_result| {
+                (row_layout::held(hydro_result.outflow_slack_below_m3s) - expected_slack_m3s).abs()
+                    < 1e-6
+            })
     });
     assert!(
         found_nonzero_slack,
@@ -2456,7 +2462,7 @@ mod compact_simulation_outputs {
 
     use crate::common::in_code_studies::fpha_lag_study;
     use crate::common::stored_cut_oracles::apply_oracle_config;
-    use crate::common::{StubComm, build_setup_in_code_with_models};
+    use crate::common::{StubComm, build_setup_in_code_with_models, row_layout};
 
     const LAG_REL_TOL: f64 = 1e-12;
     const NUM_SCENARIOS: u32 = 4;
@@ -2548,10 +2554,15 @@ mod compact_simulation_outputs {
         let first_stage_inflows: Vec<Vec<u64>> = results
             .iter()
             .map(|r| {
-                r.stages[0]
-                    .hydros
-                    .iter()
-                    .map(|h| h.incremental_inflow_m3s.to_bits())
+                let rows = &r.stages[0].hydros;
+                rows.iter()
+                    .filter(|h| h.block_id.is_some())
+                    .map(|h| {
+                        row_layout::hydro_stage_value(rows, h.hydro_id, |row| {
+                            row.incremental_inflow_m3s
+                        })
+                        .to_bits()
+                    })
                     .collect()
             })
             .collect();
@@ -2568,7 +2579,7 @@ mod compact_simulation_outputs {
         for result in &results {
             for t in 1..result.stages.len() {
                 let (previous, stage) = (&result.stages[t - 1], &result.stages[t]);
-                for hydro in &previous.hydros {
+                for hydro in previous.hydros.iter().filter(|h| h.block_id.is_some()) {
                     let lags = |stage: &SimulationStageResult| {
                         let mut lags: Vec<_> = stage
                             .inflow_lags
@@ -2581,7 +2592,9 @@ mod compact_simulation_outputs {
                     let (now, before) = (lags(stage), lags(previous));
                     for (l, &got) in now.iter().enumerate() {
                         let want = if l == 0 {
-                            hydro.incremental_inflow_m3s
+                            row_layout::hydro_stage_value(&previous.hydros, hydro.hydro_id, |row| {
+                                row.incremental_inflow_m3s
+                            })
                         } else {
                             before[l - 1]
                         };
@@ -2654,7 +2667,7 @@ mod replay_draw {
     use novomodelo_sddp::simulation::SimulationScenarioResult;
 
     use crate::common::in_code_studies::historical_par0_study;
-    use crate::common::{build_setup_in_code, run_simulation};
+    use crate::common::{build_setup_in_code, row_layout, run_simulation};
 
     const N_WINDOWS: usize = 5;
     const INITIAL_STORAGE_HM3: f64 = 100.0;
@@ -2684,14 +2697,21 @@ mod replay_draw {
             .stages
             .iter()
             .map(|stage| {
-                let [hydro] = stage.hydros.as_slice() else {
+                let block_rows: Vec<_> = stage
+                    .hydros
+                    .iter()
+                    .filter(|h| h.block_id.is_some())
+                    .collect();
+                let [hydro] = block_rows.as_slice() else {
                     panic!(
-                        "stage {} has {} hydro rows",
+                        "stage {} has {} hydro block rows",
                         stage.stage_id,
-                        stage.hydros.len()
+                        block_rows.len()
                     );
                 };
-                hydro.incremental_inflow_m3s
+                row_layout::hydro_stage_value(&stage.hydros, hydro.hydro_id, |h| {
+                    h.incremental_inflow_m3s
+                })
             })
             .collect()
     }

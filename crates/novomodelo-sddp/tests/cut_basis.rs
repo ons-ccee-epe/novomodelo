@@ -4120,6 +4120,7 @@ mod range_warm_start_determinism {
     use super::common::builders::{
         BusSpec, StageSpec, ThermalSpec, make_bus, make_stage, make_thermal,
     };
+    use super::common::row_layout::{held, thermal_block_rows};
     use super::common::{StubComm, build_setup_in_code, run_simulation};
 
     /// `(constraint_id, stage_id, block_id, bound_lower, bound_upper)` — the
@@ -5143,10 +5144,12 @@ mod range_warm_start_determinism {
             .iter()
             .zip(two_row_scenarios[0].stages.iter())
         {
-            assert_eq!(rs.thermals.len(), 1);
-            assert_eq!(ts.thermals.len(), 1);
-            let r_gen = rs.thermals[0].generation_mw;
-            let t_gen = ts.thermals[0].generation_mw;
+            let r_rows: Vec<_> = thermal_block_rows(&rs.thermals, range_thermal_id().0).collect();
+            let t_rows: Vec<_> = thermal_block_rows(&ts.thermals, range_thermal_id().0).collect();
+            assert_eq!(r_rows.len(), 1);
+            assert_eq!(t_rows.len(), 1);
+            let r_gen = held(r_rows[0].generation_mw);
+            let t_gen = held(t_rows[0].generation_mw);
             assert!(
                 (r_gen - t_gen).abs() < 1e-6,
                 "stage {}: range T0 generation {r_gen} must match two-row T0 \

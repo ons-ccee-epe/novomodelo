@@ -19,7 +19,8 @@ use novomodelo_sddp::test_support::pool_cut_state_dimensions;
 use novomodelo_sddp::test_support::solve_sites::SolveSiteKind;
 use novomodelo_sddp::test_support::template_structure::state_lag_dims;
 use novomodelo_sddp::{
-    CutPool, SimulationScenarioResult, SolverProfiles, StudySetup, TrainingResult,
+    CutPool, SimulationHydroResult, SimulationScenarioResult, SolverProfiles, StudySetup,
+    TrainingResult,
 };
 use novomodelo_solver::ActiveSolver;
 use novomodelo_stochastic::{
@@ -40,7 +41,7 @@ use crate::common::stored_cut_oracles::{
 };
 use crate::common::{
     StubComm, build_setup_in_code_with_models, fresh_system_and_setup_with,
-    inject_constant_terminal_boundary_cuts, lift_to_global_state, positive,
+    inject_constant_terminal_boundary_cuts, lift_to_global_state, positive, row_layout,
 };
 
 const THREADS: usize = 2;
@@ -789,6 +790,23 @@ fn training_visits(run: &RecordedRun, oracles: &[StageOracle]) -> Vec<Visit> {
     visits
 }
 
+fn sole_hydro_stage_value<V: Into<Option<f64>>>(
+    hydros: &[SimulationHydroResult],
+    column: impl Fn(&SimulationHydroResult) -> V,
+) -> f64 {
+    let hydro_id = hydros.first().expect("a stage reports its hydro").hydro_id;
+    assert!(
+        hydros.iter().all(|row| row.hydro_id == hydro_id),
+        "one hydro"
+    );
+    assert_eq!(
+        row_layout::hydro_block_rows(hydros, hydro_id).count(),
+        1,
+        "one block"
+    );
+    row_layout::hydro_stage_value(hydros, hydro_id, column)
+}
+
 fn simulation_visits(simulated: &[SimulationScenarioResult]) -> Vec<Visit> {
     let mut visits = Vec::new();
     for scenario in simulated {
@@ -800,10 +818,7 @@ fn simulation_visits(simulated: &[SimulationScenarioResult]) -> Vec<Visit> {
         let inflows: Vec<f64> = scenario
             .stages
             .iter()
-            .map(|stage| {
-                assert_eq!(stage.hydros.len(), 1, "one hydro over one block");
-                stage.hydros[0].incremental_inflow_m3s
-            })
+            .map(|stage| sole_hydro_stage_value(&stage.hydros, |row| row.incremental_inflow_m3s))
             .collect();
         let january_sum: f64 = inflows[..OPEN_WEEKS]
             .iter()
@@ -812,7 +827,7 @@ fn simulation_visits(simulated: &[SimulationScenarioResult]) -> Vec<Visit> {
         for (stage, result) in scenario.stages.iter().enumerate().take(CLOSING_STAGE + 1) {
             visits.push(Visit {
                 stage,
-                storage: result.hydros[0].storage_initial_hm3,
+                storage: sole_hydro_stage_value(&result.hydros, |row| row.storage_initial_hm3),
                 lag: SAME_PATH_LAG_SEED_M3S,
                 partial_sum: if stage == CLOSING_STAGE {
                     january_sum
@@ -1190,7 +1205,7 @@ fn assert_realized_inflows_are_lognormal(
     );
     for scenario in &run.simulated {
         for (stage, result) in scenario.stages.iter().enumerate().take(CLOSING_STAGE + 1) {
-            let inflow = result.hydros[0].incremental_inflow_m3s;
+            let inflow = sole_hydro_stage_value(&result.hydros, |row| row.incremental_inflow_m3s);
             let drawn = weekly_inflows(setup, stage, SAME_PATH_LAG_SEED_M3S);
             assert!(
                 drawn.iter().any(|&lognormal| close(lognormal, inflow)),

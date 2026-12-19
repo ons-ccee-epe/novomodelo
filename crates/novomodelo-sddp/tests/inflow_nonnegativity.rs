@@ -36,8 +36,9 @@ use novomodelo_core::{
 };
 use novomodelo_io::config::InflowResidualDistribution;
 use novomodelo_sddp::{
-    LoadedPolicy, Phase, ResolvedParameters, SolverProfiles, StoppingMode, StoppingRule,
-    StoppingRuleSet, TrainingConfig, build_stage_templates_resolving_layout,
+    LoadedPolicy, Phase, ResolvedParameters, SimulationHydroResult, SimulationScenarioResult,
+    SolverProfiles, StoppingMode, StoppingRule, StoppingRuleSet, TrainingConfig,
+    build_stage_templates_resolving_layout,
     config::{CutManagementConfig, EventConfig, LoopConfig},
     context::TrainingContext,
     cut::FutureCostFunction,
@@ -68,6 +69,7 @@ use novomodelo_stochastic::{
 mod common;
 use common::StubComm;
 use common::builders::{BusSpec, HydroSpec, StageSpec, make_bus, make_hydro, make_stage};
+use common::row_layout;
 
 /// External test crate cannot see parent's `test-support` surface; constructs
 /// from explicit dimensions.
@@ -633,15 +635,39 @@ fn simulate_fixture(
         .expect("collector thread must not panic"))
 }
 
-fn has_nonzero_slack(scenario_results: &[novomodelo_sddp::SimulationScenarioResult]) -> bool {
-    scenario_results.iter().any(|scenario| {
-        scenario.stages.iter().any(|stage| {
-            stage
-                .hydros
-                .iter()
-                .any(|h| h.inflow_nonnegativity_slack_m3s > 0.0)
+fn stage_hydro_ids(rows: &[SimulationHydroResult]) -> Vec<i32> {
+    let mut ids: Vec<i32> = rows.iter().map(|row| row.hydro_id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// The stage-level value of `column` for every (scenario, stage, hydro) of `results`.
+fn stage_values<V: Into<Option<f64>>>(
+    results: &[SimulationScenarioResult],
+    column: impl Fn(&SimulationHydroResult) -> V,
+) -> Vec<f64> {
+    results
+        .iter()
+        .flat_map(|scenario| &scenario.stages)
+        .flat_map(|stage| {
+            stage_hydro_ids(&stage.hydros)
+                .into_iter()
+                .map(|id| row_layout::hydro_stage_value(&stage.hydros, id, &column))
+                .collect::<Vec<_>>()
         })
-    })
+        .collect()
+}
+
+fn has_nonzero_slack(scenario_results: &[SimulationScenarioResult]) -> bool {
+    stage_values(scenario_results, |h| h.inflow_nonnegativity_slack_m3s)
+        .into_iter()
+        .any(|slack| slack > 0.0)
+}
+
+/// `1e-9` relative to `x`, with `x`'s magnitude floored at 1.
+fn tol(x: f64) -> f64 {
+    1e-9 * x.abs().max(1.0)
 }
 
 // ===========================================================================
@@ -984,19 +1010,16 @@ mod default_method_equivalence {
         let explicit = run(Some(CfgInflowMethod::TruncationWithPenalty));
         let penalty = run(Some(CfgInflowMethod::Penalty));
 
-        let hydro_rows = || {
-            explicit
-                .results
-                .iter()
-                .flat_map(|scenario| &scenario.stages)
-                .flat_map(|stage| &stage.hydros)
-        };
         assert!(
-            hydro_rows().any(|row| row.incremental_inflow_m3s < 0.0),
+            super::stage_values(&explicit.results, |row| row.incremental_inflow_m3s)
+                .into_iter()
+                .any(|z| z < 0.0),
             "vacuity guard: no simulated row draws a negative inflow"
         );
         assert!(
-            hydro_rows().any(|row| row.inflow_nonnegativity_slack_m3s > 0.0),
+            super::stage_values(&explicit.results, |row| row.inflow_nonnegativity_slack_m3s)
+                .into_iter()
+                .any(|slack| slack > 0.0),
             "vacuity guard: no simulated row uses the inflow correction"
         );
         assert!(
@@ -1020,12 +1043,15 @@ mod default_method_equivalence {
 }
 
 mod slack_closed_forms {
+    use novomodelo_sddp::SimulationScenarioResult;
     use novomodelo_sddp::cut::FutureCostFunction;
     use novomodelo_sddp::inflow_method::InflowNonNegativityMethod;
     use novomodelo_sddp::setup::NodePos;
-    use novomodelo_sddp::{SimulationHydroResult, SimulationScenarioResult};
 
-    use super::{Fixture, FixtureSpec, N_STAGES, build_fixture_from, empty_fcf, simulate_fixture};
+    use super::{
+        Fixture, FixtureSpec, N_STAGES, build_fixture_from, empty_fcf, row_layout,
+        simulate_fixture, stage_hydro_ids, tol,
+    };
 
     const COST_SCALE: f64 = 1e6;
 
@@ -1059,13 +1085,49 @@ mod slack_closed_forms {
         }
     }
 
-    fn records(
-        results: &[SimulationScenarioResult],
-    ) -> impl Iterator<Item = &SimulationHydroResult> {
+    struct Record {
+        stage_id: u32,
+        hydro_id: i32,
+        incremental_inflow_m3s: f64,
+        inflow_nonnegativity_slack_m3s: f64,
+        storage_final_hm3: f64,
+        water_value_per_hm3: f64,
+    }
+
+    /// One record per (scenario, stage, hydro), with its stage-level values.
+    fn records(results: &[SimulationScenarioResult]) -> impl Iterator<Item = Record> {
         results
             .iter()
             .flat_map(|scenario| &scenario.stages)
-            .flat_map(|stage| &stage.hydros)
+            .flat_map(|stage| {
+                stage_hydro_ids(&stage.hydros)
+                    .into_iter()
+                    .map(|hydro_id| Record {
+                        stage_id: stage.stage_id,
+                        hydro_id,
+                        incremental_inflow_m3s: row_layout::hydro_stage_value(
+                            &stage.hydros,
+                            hydro_id,
+                            |row| row.incremental_inflow_m3s,
+                        ),
+                        inflow_nonnegativity_slack_m3s: row_layout::hydro_stage_value(
+                            &stage.hydros,
+                            hydro_id,
+                            |row| row.inflow_nonnegativity_slack_m3s,
+                        ),
+                        storage_final_hm3: row_layout::hydro_stage_value(
+                            &stage.hydros,
+                            hydro_id,
+                            |row| row.storage_final_hm3,
+                        ),
+                        water_value_per_hm3: row_layout::hydro_stage_value(
+                            &stage.hydros,
+                            hydro_id,
+                            |row| row.water_value_per_hm3,
+                        ),
+                    })
+                    .collect::<Vec<_>>()
+            })
     }
 
     const WATER_VALUE_PER_HM3: f64 = 1000.0;
@@ -1077,10 +1139,6 @@ mod slack_closed_forms {
     const ROOMY_INITIAL_STORAGE_HM3: f64 = 1000.0;
     /// Above `0.0036·w = 3.6`, so releasing stored water costs more than keeping it.
     const BURDEN_RELEASE_COST: f64 = 10.0;
-
-    fn tol(z: f64) -> f64 {
-        1e-9 * z.abs().max(1.0)
-    }
 
     fn truncation_amount(z: f64) -> f64 {
         (-z).max(0.0)
@@ -1372,11 +1430,8 @@ mod raw_lag_continuation {
     use super::common::in_code_studies::{
         ChronologicalNoiseSpec, chronological_noise_study, negative_draw_par1_spec,
     };
-    use super::common::{build_setup_in_code, run_simulation};
-
-    fn tol(x: f64) -> f64 {
-        1e-9 * x.abs().max(1.0)
-    }
+    use super::common::{build_setup_in_code, row_layout, run_simulation};
+    use super::tol;
 
     /// Under `truncation` stage 0's raw PAR value `r₁ = b₀ + σ₀·η₀` (zero lag seed),
     /// negative, is stage 1's incoming lag, and stage 1's z is
@@ -1425,18 +1480,18 @@ mod raw_lag_continuation {
 
             let psi = par.psi_slice(1, h)[0];
             let z2 = par.deterministic_base(1, h) + psi * r1 + par.sigma(1, h) * eta1[h];
-            for row in stage(1).hydros.iter().filter(|row| row.hydro_id == id) {
-                assert!(
-                    (row.incremental_inflow_m3s - z2).abs() <= tol(z2),
-                    "hydro {id}: stage 1 z {} must be b + psi*r1 + sigma*eta = {z2}",
-                    row.incremental_inflow_m3s
-                );
-                assert!(
-                    (row.inflow_nonnegativity_slack_m3s - (-z2).max(0.0)).abs() <= tol(z2),
-                    "hydro {id}: stage 1 slack {} must be max(-z, 0) for z = {z2}",
-                    row.inflow_nonnegativity_slack_m3s
-                );
-            }
+            let hydros = &stage(1).hydros;
+            let z = row_layout::hydro_stage_value(hydros, id, |row| row.incremental_inflow_m3s);
+            let slack =
+                row_layout::hydro_stage_value(hydros, id, |row| row.inflow_nonnegativity_slack_m3s);
+            assert!(
+                (z - z2).abs() <= tol(z2),
+                "hydro {id}: stage 1 z {z} must be b + psi*r1 + sigma*eta = {z2}"
+            );
+            assert!(
+                (slack - (-z2).max(0.0)).abs() <= tol(z2),
+                "hydro {id}: stage 1 slack {slack} must be max(-z, 0) for z = {z2}"
+            );
         }
         assert!(
             any_negative,
@@ -1451,7 +1506,8 @@ mod raw_lag_simulation {
     };
 
     use super::common::in_code_studies::{chronological_noise_study, negative_draw_par1_spec};
-    use super::common::{build_setup_in_code, run_simulation};
+    use super::common::{build_setup_in_code, row_layout, run_simulation};
+    use super::{stage_hydro_ids, tol};
 
     /// Under `truncation`, every simulated record's correction is `max(−z, 0)` of its
     /// own raw z, including stage-1 records whose incoming lag is negative.
@@ -1466,25 +1522,24 @@ mod raw_lag_simulation {
 
         let mut negative_lag_with_slack = 0usize;
         for stage in results.iter().flat_map(|scenario| &scenario.stages) {
-            for r in &stage.hydros {
-                let z = r.incremental_inflow_m3s;
-                assert!(
-                    (r.inflow_nonnegativity_slack_m3s - (-z).max(0.0)).abs()
-                        <= 1e-9 * z.abs().max(1.0),
-                    "stage {} hydro {}: slack {} must be max(-z, 0) for z = {z}",
-                    stage.stage_id,
-                    r.hydro_id,
+            for hydro_id in stage_hydro_ids(&stage.hydros) {
+                let z = row_layout::hydro_stage_value(&stage.hydros, hydro_id, |r| {
+                    r.incremental_inflow_m3s
+                });
+                let slack = row_layout::hydro_stage_value(&stage.hydros, hydro_id, |r| {
                     r.inflow_nonnegativity_slack_m3s
+                });
+                assert!(
+                    (slack - (-z).max(0.0)).abs() <= tol(z),
+                    "stage {} hydro {hydro_id}: slack {slack} must be max(-z, 0) for z = {z}",
+                    stage.stage_id
                 );
                 let negative_incoming_lag = stage
                     .inflow_lags
                     .iter()
-                    .any(|l| l.hydro_id == r.hydro_id && l.lag_index == 0 && l.inflow_m3s < 0.0);
-                negative_lag_with_slack += usize::from(
-                    stage.stage_id == 1
-                        && negative_incoming_lag
-                        && r.inflow_nonnegativity_slack_m3s > 1.0,
-                );
+                    .any(|l| l.hydro_id == hydro_id && l.lag_index == 0 && l.inflow_m3s < 0.0);
+                negative_lag_with_slack +=
+                    usize::from(stage.stage_id == 1 && negative_incoming_lag && slack > 1.0);
             }
         }
         assert!(
@@ -1498,7 +1553,9 @@ mod historical_scheme {
     use novomodelo_io::config::InflowNonNegativityMethod as CfgInflowMethod;
 
     use super::common::in_code_studies::historical_par0_study;
-    use super::common::{build_setup_in_code, run_simulation};
+    use super::common::{build_setup_in_code, row_layout, run_simulation};
+    use super::stage_hydro_ids;
+    use super::tol;
 
     const INITIAL_STORAGE_HM3: f64 = 100.0;
     const NEGATIVE_AT_STAGE_0: [f64; 3] = [-4.0, 5.0, 3.0];
@@ -1506,10 +1563,6 @@ mod historical_scheme {
     /// derived: the 4 m³/s the negative record takes out over a 720 h block, at 0.0036 hm³ per
     /// m³/s·h; `INITIAL_STORAGE_HM3` covers it.
     const NEGATIVE_RECORD_VOLUME_HM3: f64 = 4.0 * 720.0 * 0.0036;
-
-    fn tol(x: f64) -> f64 {
-        1e-9 * x.abs().max(1.0)
-    }
 
     /// Simulates the single window `record`, so the draw is determined, and returns each stage's
     /// slack after checking its incremental inflow is the record.
@@ -1531,16 +1584,23 @@ mod historical_scheme {
         let mut slacks = [f64::NAN; 3];
         for stage in &scenario.stages {
             let t = stage.stage_id as usize;
-            let [hydro] = stage.hydros.as_slice() else {
-                panic!("stage {t} has {} hydro rows", stage.hydros.len());
+            let ids = stage_hydro_ids(&stage.hydros);
+            let [hydro_id] = ids[..] else {
+                panic!("stage {t} has {} hydros", ids.len());
             };
+            let block_rows = row_layout::hydro_block_rows(&stage.hydros, hydro_id).count();
+            assert_eq!(block_rows, 1, "stage {t}: block rows of hydro {hydro_id}");
+            let z = row_layout::hydro_stage_value(&stage.hydros, hydro_id, |r| {
+                r.incremental_inflow_m3s
+            });
             assert!(
-                (hydro.incremental_inflow_m3s - record[t]).abs() <= tol(record[t]),
-                "stage {t}: incremental inflow {} must be the record {}",
-                hydro.incremental_inflow_m3s,
+                (z - record[t]).abs() <= tol(record[t]),
+                "stage {t}: incremental inflow {z} must be the record {}",
                 record[t]
             );
-            slacks[t] = hydro.inflow_nonnegativity_slack_m3s;
+            slacks[t] = row_layout::hydro_stage_value(&stage.hydros, hydro_id, |r| {
+                r.inflow_nonnegativity_slack_m3s
+            });
         }
         slacks
     }
@@ -1648,6 +1708,25 @@ mod water_balance_closure {
     #[cfg(not(feature = "highs"))]
     const WARM_START_SETTINGS: &[Option<bool>] = &[None];
 
+    /// A row of `simulation/hydros` as written: a null holds no value on that row.
+    struct RawRow {
+        stage: i32,
+        block: Option<i32>,
+        hydro: i32,
+        scenario: i32,
+        turbined: Option<f64>,
+        spillage: Option<f64>,
+        z: Option<f64>,
+        inflow: Option<f64>,
+        slack: Option<f64>,
+        evaporation: Option<f64>,
+        withdrawal_pos: Option<f64>,
+        withdrawal_neg: Option<f64>,
+        storage_initial: Option<f64>,
+        storage_final: Option<f64>,
+    }
+
+    /// A block row with the stage-level values of its (scenario, stage, hydro) folded in.
     struct HydroRow {
         stage: i32,
         block: i32,
@@ -1682,7 +1761,11 @@ mod water_balance_closure {
             .unwrap_or_else(|| panic!("{name} is Int32"))
     }
 
-    fn read_hydro_rows(dir: &Path, rows: &mut Vec<HydroRow>) {
+    fn value_at(column: &Float64Array, i: usize) -> Option<f64> {
+        (!column.is_null(i)).then(|| column.value(i))
+    }
+
+    fn read_hydro_rows(dir: &Path, rows: &mut Vec<RawRow>) {
         for entry in std::fs::read_dir(dir).expect("readable output directory") {
             let path = entry.expect("directory entry").path();
             if path.is_dir() {
@@ -1699,34 +1782,79 @@ mod water_balance_closure {
                 .expect("parquet batches");
             for batch in reader {
                 let batch = batch.expect("parquet batch");
-                let evaporation = f64_col(&batch, "evaporation_m3s");
                 let block = i32_col(&batch, "block_id");
+                let column = |name: &str, i: usize| value_at(f64_col(&batch, name), i);
                 for i in 0..batch.num_rows() {
-                    rows.push(HydroRow {
+                    rows.push(RawRow {
                         stage: i32_col(&batch, "stage_id").value(i),
-                        block: if block.is_null(i) { -1 } else { block.value(i) },
+                        block: (!block.is_null(i)).then(|| block.value(i)),
                         hydro: i32_col(&batch, "hydro_id").value(i),
                         scenario: i32_col(&batch, "scenario_id").value(i),
-                        release: f64_col(&batch, "turbined_m3s").value(i)
-                            + f64_col(&batch, "spillage_m3s").value(i),
-                        z: f64_col(&batch, "incremental_inflow_m3s").value(i),
-                        inflow: f64_col(&batch, "inflow_m3s").value(i),
-                        slack: f64_col(&batch, "inflow_nonnegativity_slack_m3s").value(i),
-                        evaporation: if evaporation.is_null(i) {
-                            0.0
-                        } else {
-                            evaporation.value(i)
-                        },
-                        withdrawal_pos: f64_col(&batch, "water_withdrawal_violation_pos_m3s")
-                            .value(i),
-                        withdrawal_neg: f64_col(&batch, "water_withdrawal_violation_neg_m3s")
-                            .value(i),
-                        storage_initial: f64_col(&batch, "storage_initial_hm3").value(i),
-                        storage_final: f64_col(&batch, "storage_final_hm3").value(i),
+                        turbined: column("turbined_m3s", i),
+                        spillage: column("spillage_m3s", i),
+                        z: column("incremental_inflow_m3s", i),
+                        inflow: column("inflow_m3s", i),
+                        slack: column("inflow_nonnegativity_slack_m3s", i),
+                        evaporation: column("evaporation_m3s", i),
+                        withdrawal_pos: column("water_withdrawal_violation_pos_m3s", i),
+                        withdrawal_neg: column("water_withdrawal_violation_neg_m3s", i),
+                        storage_initial: column("storage_initial_hm3", i),
+                        storage_final: column("storage_final_hm3", i),
                     });
                 }
             }
         }
+    }
+
+    /// Each block row takes, for every column null on it, the value of the stage row of its
+    /// (scenario, stage, hydro). A column null on both rows fails, except `evaporation_m3s`,
+    /// which no row of a hydro without evaporation holds and which reads as 0.
+    fn fold_stage_rows(raw: &[RawRow]) -> Vec<HydroRow> {
+        let stage_rows: BTreeMap<(i32, i32, i32), &RawRow> = raw
+            .iter()
+            .filter(|row| row.block.is_none())
+            .map(|row| ((row.scenario, row.stage, row.hydro), row))
+            .collect();
+        raw.iter()
+            .filter_map(|row| {
+                let block = row.block?;
+                let stage_row = stage_rows.get(&(row.scenario, row.stage, row.hydro));
+                let value = |name: &str, column: fn(&RawRow) -> Option<f64>| {
+                    column(row)
+                        .or_else(|| stage_row.and_then(|stage_row| column(stage_row)))
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "scenario {} stage {} hydro {} block {block}: {name} is null on \
+                                 the block row and on its stage row",
+                                row.scenario, row.stage, row.hydro
+                            )
+                        })
+                };
+                Some(HydroRow {
+                    stage: row.stage,
+                    block,
+                    hydro: row.hydro,
+                    scenario: row.scenario,
+                    release: value("turbined_m3s", |r| r.turbined)
+                        + value("spillage_m3s", |r| r.spillage),
+                    z: value("incremental_inflow_m3s", |r| r.z),
+                    inflow: value("inflow_m3s", |r| r.inflow),
+                    slack: value("inflow_nonnegativity_slack_m3s", |r| r.slack),
+                    evaporation: row
+                        .evaporation
+                        .or_else(|| stage_row.and_then(|stage_row| stage_row.evaporation))
+                        .unwrap_or(0.0),
+                    withdrawal_pos: value("water_withdrawal_violation_pos_m3s", |r| {
+                        r.withdrawal_pos
+                    }),
+                    withdrawal_neg: value("water_withdrawal_violation_neg_m3s", |r| {
+                        r.withdrawal_neg
+                    }),
+                    storage_initial: value("storage_initial_hm3", |r| r.storage_initial),
+                    storage_final: value("storage_final_hm3", |r| r.storage_final),
+                })
+            })
+            .collect()
     }
 
     fn simulate_and_read_back(
@@ -1761,7 +1889,7 @@ mod water_balance_closure {
         }
         let mut rows = Vec::new();
         read_hydro_rows(&tmp.path().join("simulation/hydros"), &mut rows);
-        rows
+        fold_stage_rows(&rows)
     }
 
     /// Per (block mode, residual) of one run, from the written outputs only: a
@@ -2009,12 +2137,15 @@ mod truncation_order_invariance {
     use super::common::in_code_studies::{
         ChronologicalNoiseSpec, chronological_noise_study, negative_draw_par1_spec,
     };
-    use super::common::{StubComm, build_setup_in_code, run_simulation, stored_trial_states};
+    use super::common::{
+        StubComm, build_setup_in_code, row_layout, run_simulation, stored_trial_states,
+    };
+    use super::stage_hydro_ids;
 
-    /// Per (scenario, stage, block, hydro id): slack, z and incoming lag-0 bits;
+    /// Per (scenario, stage, hydro id): slack, z and incoming lag-0 bits;
     /// per (stage, stored trial state, opening, hydro id): the probe's slack bound bits.
     struct Fingerprint {
-        records: BTreeMap<(u32, u32, Option<u32>, i32), [u64; 3]>,
+        records: BTreeMap<(u32, u32, i32), [u64; 3]>,
         bounds: BTreeMap<(usize, usize, usize, i32), [u64; 2]>,
         max_bound: f64,
         min_lag: f64,
@@ -2083,20 +2214,22 @@ mod truncation_order_invariance {
         let mut min_lag = f64::INFINITY;
         for scenario in &results {
             for stage in &scenario.stages {
-                for r in &stage.hydros {
+                for id in stage_hydro_ids(&stage.hydros) {
                     let lag = stage
                         .inflow_lags
                         .iter()
-                        .find(|l| l.hydro_id == r.hydro_id && l.lag_index == 0)
+                        .find(|l| l.hydro_id == id && l.lag_index == 0)
                         .map_or(0.0, |l| l.inflow_m3s);
                     min_lag = min_lag.min(lag);
+                    let slack = row_layout::hydro_stage_value(&stage.hydros, id, |r| {
+                        r.inflow_nonnegativity_slack_m3s
+                    });
+                    let z = row_layout::hydro_stage_value(&stage.hydros, id, |r| {
+                        r.incremental_inflow_m3s
+                    });
                     records.insert(
-                        (scenario.scenario_id, stage.stage_id, r.block_id, r.hydro_id),
-                        [
-                            r.inflow_nonnegativity_slack_m3s.to_bits(),
-                            r.incremental_inflow_m3s.to_bits(),
-                            lag.to_bits(),
-                        ],
+                        (scenario.scenario_id, stage.stage_id, id),
+                        [slack.to_bits(), z.to_bits(), lag.to_bits()],
                     );
                 }
             }
@@ -2168,9 +2301,10 @@ mod lognormal_branches {
     use super::common::lognormal_branches::{Branch, classify, conditional_means};
     use super::common::stored_cut_oracles::solve_successor_opening;
     use super::common::{
-        StubComm, build_setup_in_code_with_models, run_simulation, stored_trial_states,
+        StubComm, build_setup_in_code_with_models, row_layout, run_simulation, stored_trial_states,
         train_storing_trial_states,
     };
+    use super::stage_hydro_ids;
 
     const OPENINGS: usize = 3;
     const FORWARD_PASSES: u32 = 4;
@@ -2212,9 +2346,7 @@ mod lognormal_branches {
     ) -> (Vec<i32>, Vec<f64>) {
         let space = setup.stage_state();
         let n_hydros = space.hydro_count;
-        let mut hydro_ids: Vec<i32> = stage.hydros.iter().map(|hydro| hydro.hydro_id).collect();
-        hydro_ids.sort_unstable();
-        hydro_ids.dedup();
+        let hydro_ids = stage_hydro_ids(&stage.hydros);
         let mut incoming = vec![0.0; space.n_state];
         for lag in &stage.inflow_lags {
             let hydro = hydro_ids
@@ -2339,12 +2471,9 @@ mod lognormal_branches {
                 let realized: Vec<f64> = hydro_ids
                     .iter()
                     .map(|id| {
-                        stage
-                            .hydros
-                            .iter()
-                            .find(|hydro| hydro.hydro_id == *id)
-                            .map(|hydro| hydro.incremental_inflow_m3s)
-                            .expect("a hydro id read from the stage has a row")
+                        row_layout::hydro_stage_value(&stage.hydros, *id, |hydro| {
+                            hydro.incremental_inflow_m3s
+                        })
                     })
                     .collect();
                 let node = NodePos(stage.stage_id as usize);
@@ -2456,16 +2585,16 @@ mod lognormal_branches {
                     scenario.scenario_id, stage.stage_id
                 );
                 let (hydro_ids, means) = simulated_conditional_means(&setup, stage, &at);
-                for row in &stage.hydros {
-                    let hydro = hydro_ids
-                        .binary_search(&row.hydro_id)
-                        .expect("a hydro id read from the stage has a row");
+                for (hydro, &id) in hydro_ids.iter().enumerate() {
                     if means[hydro] > 0.0 {
                         checked_rows += 1;
                         assert_eq!(
-                            row.inflow_nonnegativity_slack_m3s, 0.0,
-                            "{at} hydro id {}: simulated slack with a conditional mean {}",
-                            row.hydro_id, means[hydro]
+                            row_layout::hydro_stage_value(&stage.hydros, id, |row| {
+                                row.inflow_nonnegativity_slack_m3s
+                            }),
+                            0.0,
+                            "{at} hydro id {id}: simulated slack with a conditional mean {}",
+                            means[hydro]
                         );
                     }
                 }

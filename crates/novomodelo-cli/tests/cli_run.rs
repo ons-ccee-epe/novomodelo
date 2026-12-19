@@ -404,6 +404,7 @@ const THERMALS_ANTICIPATED_JSON: &str = r#"{
 
 struct ThermalRows {
     stage_ids: Vec<i32>,
+    block_ids: Vec<Option<i32>>,
     thermal_ids: Vec<i32>,
     is_anticipated: Vec<bool>,
     anticipated_committed_mw: Vec<Option<f64>>,
@@ -419,6 +420,7 @@ fn read_thermals_parquet(path: &Path) -> ThermalRows {
     let reader = builder.build().expect("failed to build reader");
 
     let mut stage_ids: Vec<i32> = Vec::new();
+    let mut block_ids: Vec<Option<i32>> = Vec::new();
     let mut thermal_ids: Vec<i32> = Vec::new();
     let mut is_anticipated: Vec<bool> = Vec::new();
     let mut anticipated_committed_mw: Vec<Option<f64>> = Vec::new();
@@ -431,6 +433,9 @@ fn read_thermals_parquet(path: &Path) -> ThermalRows {
         let stage_col_idx = schema
             .index_of("stage_id")
             .expect("thermals schema must have stage_id column");
+        let block_col_idx = schema
+            .index_of("block_id")
+            .expect("thermals schema must have block_id column");
         let thermal_col_idx = schema
             .index_of("thermal_id")
             .expect("thermals schema must have thermal_id column");
@@ -449,6 +454,11 @@ fn read_thermals_parquet(path: &Path) -> ThermalRows {
             .as_any()
             .downcast_ref::<Int32Array>()
             .expect("stage_id must be Int32Array");
+        let block_col = batch
+            .column(block_col_idx)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .expect("block_id must be Int32Array");
         let thermal_col = batch
             .column(thermal_col_idx)
             .as_any()
@@ -472,6 +482,7 @@ fn read_thermals_parquet(path: &Path) -> ThermalRows {
 
         for i in 0..batch.num_rows() {
             stage_ids.push(stage_col.value(i));
+            block_ids.push((!block_col.is_null(i)).then(|| block_col.value(i)));
             thermal_ids.push(thermal_col.value(i));
             is_anticipated.push(is_ant_col.value(i));
             anticipated_committed_mw.push(if committed_col.is_null(i) {
@@ -489,10 +500,29 @@ fn read_thermals_parquet(path: &Path) -> ThermalRows {
 
     ThermalRows {
         stage_ids,
+        block_ids,
         thermal_ids,
         is_anticipated,
         anticipated_committed_mw,
         anticipated_decision_mw,
+    }
+}
+
+/// The rows that hold the stage values of a plant in a stage: its row with a null
+/// `block_id` when it has one, otherwise its block rows.
+fn stage_value_rows(rows: &ThermalRows, thermal_id: i32, stage: i32) -> Vec<usize> {
+    let of_plant: Vec<usize> = (0..rows.thermal_ids.len())
+        .filter(|&i| rows.thermal_ids[i] == thermal_id && rows.stage_ids[i] == stage)
+        .collect();
+    let stage_rows: Vec<usize> = of_plant
+        .iter()
+        .copied()
+        .filter(|&i| rows.block_ids[i].is_none())
+        .collect();
+    if stage_rows.is_empty() {
+        of_plant
+    } else {
+        stage_rows
     }
 }
 
@@ -602,13 +632,7 @@ fn cli_run_populates_anticipated_thermal_columns() {
         "no rows found for anticipated thermal id={anticipated_id} in thermals.parquet"
     );
 
-    let stage_0_ant_rows: Vec<usize> = rows
-        .thermal_ids
-        .iter()
-        .enumerate()
-        .filter(|&(i, &tid)| tid == anticipated_id && rows.stage_ids[i] == 0)
-        .map(|(i, _)| i)
-        .collect();
+    let stage_0_ant_rows = stage_value_rows(&rows, anticipated_id, 0);
 
     assert!(
         !stage_0_ant_rows.is_empty(),
@@ -641,13 +665,7 @@ fn cli_run_populates_anticipated_thermal_columns() {
         );
     }
 
-    let stage_1_ant_rows: Vec<usize> = rows
-        .thermal_ids
-        .iter()
-        .enumerate()
-        .filter(|&(i, &tid)| tid == anticipated_id && rows.stage_ids[i] == 1)
-        .map(|(i, _)| i)
-        .collect();
+    let stage_1_ant_rows = stage_value_rows(&rows, anticipated_id, 1);
 
     assert!(
         !stage_1_ant_rows.is_empty(),
@@ -876,13 +894,7 @@ fn cli_run_k2_populates_anticipated_columns_and_manifest() {
         "no rows found for anticipated thermal id={anticipated_id} in thermals.parquet"
     );
 
-    let stage_0_ant_rows: Vec<usize> = rows
-        .thermal_ids
-        .iter()
-        .enumerate()
-        .filter(|&(i, &tid)| tid == anticipated_id && rows.stage_ids[i] == 0)
-        .map(|(i, _)| i)
-        .collect();
+    let stage_0_ant_rows = stage_value_rows(&rows, anticipated_id, 0);
 
     assert!(
         !stage_0_ant_rows.is_empty(),
@@ -915,13 +927,7 @@ fn cli_run_k2_populates_anticipated_columns_and_manifest() {
         );
     }
 
-    let stage_1_ant_rows: Vec<usize> = rows
-        .thermal_ids
-        .iter()
-        .enumerate()
-        .filter(|&(i, &tid)| tid == anticipated_id && rows.stage_ids[i] == 1)
-        .map(|(i, _)| i)
-        .collect();
+    let stage_1_ant_rows = stage_value_rows(&rows, anticipated_id, 1);
 
     assert!(
         !stage_1_ant_rows.is_empty(),
@@ -949,13 +955,7 @@ fn cli_run_k2_populates_anticipated_columns_and_manifest() {
         );
     }
 
-    let stage_2_ant_rows: Vec<usize> = rows
-        .thermal_ids
-        .iter()
-        .enumerate()
-        .filter(|&(i, &tid)| tid == anticipated_id && rows.stage_ids[i] == 2)
-        .map(|(i, _)| i)
-        .collect();
+    let stage_2_ant_rows = stage_value_rows(&rows, anticipated_id, 2);
 
     assert!(
         !stage_2_ant_rows.is_empty(),

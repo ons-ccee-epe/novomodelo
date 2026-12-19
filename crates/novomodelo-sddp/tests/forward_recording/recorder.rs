@@ -20,6 +20,7 @@ use novomodelo_solver::ActiveSolver;
 
 use crate::bits;
 use crate::common::in_code_studies::{FphaLagOptions, fpha_lag_study_with};
+use crate::common::row_layout::hydro_stage_value;
 use crate::common::{StubComm, build_setup_in_code_with_models};
 
 const FORWARD_PASSES: u32 = 4;
@@ -426,7 +427,14 @@ fn recording_through_a_fused_terminal_leaf_leaves_its_cuts_unchanged() {
             "path {path} has probability {probability}"
         );
         let leaf = record.result.stages.last().unwrap();
-        let inflow = leaf.hydros[0].incremental_inflow_m3s;
+        let hydro_id = leaf
+            .hydros
+            .iter()
+            .find(|hydro| hydro.block_id.is_some())
+            .expect("the leaf has a hydro block row")
+            .hydro_id;
+        let inflow =
+            hydro_stage_value(&leaf.hydros, hydro_id, |hydro| hydro.incremental_inflow_m3s);
         assert!(
             (inflow - WATER_BINDING_INFLOWS[path]).abs() <= 1.0e-9,
             "path {path} records leaf inflow {inflow}"
@@ -437,8 +445,16 @@ fn recording_through_a_fused_terminal_leaf_leaves_its_cuts_unchanged() {
             .records
             .iter()
             .filter_map(|record| record.result.stages.last())
-            .flat_map(|leaf| &leaf.hydros)
-            .any(|hydro| hydro.water_value_per_hm3 != 0.0),
+            .any(|leaf| {
+                leaf.hydros
+                    .iter()
+                    .filter(|hydro| hydro.block_id.is_some())
+                    .any(|hydro| {
+                        hydro_stage_value(&leaf.hydros, hydro.hydro_id, |row| {
+                            row.water_value_per_hm3
+                        }) != 0.0
+                    })
+            }),
         "every recorded leaf water value is zero, so the recorded duals prove nothing"
     );
 }

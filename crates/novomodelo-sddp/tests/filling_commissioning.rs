@@ -84,6 +84,7 @@ mod d38_dead_volume_filling_simulation {
     use novomodelo_solver::ActiveSolver;
 
     use super::common::StubComm;
+    use super::common::row_layout::{held, hydro_block_rows, hydro_stage_value};
 
     // ---------------------------------------------------------------------------
     // Fixture constants (study stage ids == indices for this single-resolution horizon)
@@ -137,25 +138,45 @@ mod d38_dead_volume_filling_simulation {
         hydro_id: i32,
         stage_index: usize,
     ) -> StageHydro {
-        let rows: Vec<_> = scenario.stages[stage_index]
-            .hydros
-            .iter()
-            .filter(|r| r.hydro_id == hydro_id)
-            .collect();
+        let rows = &scenario.stages[stage_index].hydros;
         assert!(
-            !rows.is_empty(),
+            hydro_block_rows(rows, hydro_id).next().is_some(),
             "hydro {hydro_id} must have at least one row at stage {stage_index}"
         );
-        let first = rows[0];
         StageHydro {
-            storage_initial_hm3: first.storage_initial_hm3,
-            storage_final_hm3: first.storage_final_hm3,
-            incremental_inflow_m3s: first.incremental_inflow_m3s,
-            generation_mw: rows.iter().map(|r| r.generation_mw).sum(),
-            turbined_total_m3s: rows.iter().map(|r| r.turbined_m3s).sum(),
-            filling_target_violation_hm3: first.filling_target_violation_hm3,
-            storage_violation_below_hm3: first.storage_violation_below_hm3,
+            storage_initial_hm3: hydro_stage_value(rows, hydro_id, |r| r.storage_initial_hm3),
+            storage_final_hm3: hydro_stage_value(rows, hydro_id, |r| r.storage_final_hm3),
+            incremental_inflow_m3s: hydro_stage_value(rows, hydro_id, |r| r.incremental_inflow_m3s),
+            generation_mw: hydro_block_rows(rows, hydro_id)
+                .map(|r| held(r.generation_mw))
+                .sum(),
+            turbined_total_m3s: hydro_block_rows(rows, hydro_id)
+                .map(|r| held(r.turbined_m3s))
+                .sum(),
+            filling_target_violation_hm3: hydro_stage_value(rows, hydro_id, |r| {
+                r.filling_target_violation_hm3
+            }),
+            storage_violation_below_hm3: hydro_stage_value(rows, hydro_id, |r| {
+                r.storage_violation_below_hm3
+            }),
         }
+    }
+
+    /// `hydro_id`'s whole-stage release (turbine + spillage) at `stage_index`, in hm³.
+    /// Uses per-block τ_k, not a stage-level ζ: a single ζ mis-weights the multi-block
+    /// 1/1/3/2/3/1 schedule.
+    fn stage_release_hm3(
+        scenario: &novomodelo_sddp::SimulationScenarioResult,
+        hydro_id: i32,
+        stage_index: usize,
+    ) -> f64 {
+        hydro_block_rows(&scenario.stages[stage_index].hydros, hydro_id)
+            .map(|r| {
+                (held(r.turbined_m3s) + held(r.spillage_m3s))
+                    * block_hours(stage_index, r.block_id)
+                    * M3S_TO_HM3
+            })
+            .sum()
     }
 
     /// Train the d38 dead-volume-filling case, simulate one deterministic scenario,
@@ -372,20 +393,10 @@ mod d38_dead_volume_filling_simulation {
         let h2_incr_filling_m3s = 5.0; // scenarios/inflow_seasonal_stats.parquet, H2 ids 2–3
         for stage in (START_STAGE_ID as usize)..(ENTRY_STAGE_ID as usize) {
             let h2 = stage_hydro(scenario, H2_ID, stage);
-            let h2_spill_release_hm3: f64 = scenario.stages[stage]
-                .hydros
-                .iter()
-                .filter(|r| r.hydro_id == H2_ID)
-                .map(|r| r.spillage_m3s * block_hours(stage, r.block_id) * M3S_TO_HM3)
+            let h2_spill_release_hm3: f64 = hydro_block_rows(&scenario.stages[stage].hydros, H2_ID)
+                .map(|r| held(r.spillage_m3s) * block_hours(stage, r.block_id) * M3S_TO_HM3)
                 .sum();
-            let routed_upstream_hm3: f64 = scenario.stages[stage]
-                .hydros
-                .iter()
-                .filter(|r| r.hydro_id == H1_ID)
-                .map(|r| {
-                    (r.turbined_m3s + r.spillage_m3s) * block_hours(stage, r.block_id) * M3S_TO_HM3
-                })
-                .sum();
+            let routed_upstream_hm3 = stage_release_hm3(scenario, H1_ID, stage);
             let expected_v_out = h2.storage_initial_hm3 + zeta * h2_incr_filling_m3s
                 - h2_spill_release_hm3
                 + routed_upstream_hm3;
@@ -406,11 +417,8 @@ mod d38_dead_volume_filling_simulation {
         // − v_out[3].
         let h2_s2 = stage_hydro(scenario, H2_ID, 2);
         let h2_s3 = stage_hydro(scenario, H2_ID, 3);
-        let h2_s3_spill_total: f64 = scenario.stages[3]
-            .hydros
-            .iter()
-            .filter(|r| r.hydro_id == H2_ID)
-            .map(|r| r.spillage_m3s)
+        let h2_s3_spill_total: f64 = hydro_block_rows(&scenario.stages[3].hydros, H2_ID)
+            .map(|r| held(r.spillage_m3s))
             .sum();
         if h2_s3.storage_final_hm3 < h2_s2.storage_final_hm3 - 1e-6 {
             assert!(
@@ -421,22 +429,12 @@ mod d38_dead_volume_filling_simulation {
                 h2_s3.storage_final_hm3
             );
             let h3_s3 = stage_hydro(scenario, H3_ID, 3);
-            let h3_release_hm3: f64 = scenario.stages[3]
-                .hydros
-                .iter()
-                .filter(|r| r.hydro_id == H3_ID)
-                .map(|r| {
-                    (r.turbined_m3s + r.spillage_m3s) * block_hours(3, r.block_id) * M3S_TO_HM3
-                })
-                .sum();
+            let h3_release_hm3 = stage_release_hm3(scenario, H3_ID, 3);
             let h3_delta = h3_s3.storage_final_hm3 - h3_s3.storage_initial_hm3;
             let h3_incremental_balance = zeta * h3_s3.incremental_inflow_m3s - h3_release_hm3;
             let h3_routed_gap = h3_delta - h3_incremental_balance;
-            let h2_released_hm3: f64 = scenario.stages[3]
-                .hydros
-                .iter()
-                .filter(|r| r.hydro_id == H2_ID)
-                .map(|r| r.spillage_m3s * block_hours(3, r.block_id) * M3S_TO_HM3)
+            let h2_released_hm3: f64 = hydro_block_rows(&scenario.stages[3].hydros, H2_ID)
+                .map(|r| held(r.spillage_m3s) * block_hours(3, r.block_id) * M3S_TO_HM3)
                 .sum();
             assert!(
                 h3_routed_gap >= h2_released_hm3 - 1e-3,
@@ -474,18 +472,7 @@ mod d38_dead_volume_filling_simulation {
         for prefilling_stage in [0_usize, 1] {
             let h3_s = stage_hydro(scenario, H3_ID, prefilling_stage);
             let delta_storage = h3_s.storage_final_hm3 - h3_s.storage_initial_hm3;
-            // Release uses per-block τ_k, not a stage-level ζ: a single ζ mis-weights the
-            // multi-block 1/1/3/2/3/1 schedule.
-            let release_hm3: f64 = scenario.stages[prefilling_stage]
-                .hydros
-                .iter()
-                .filter(|r| r.hydro_id == H3_ID)
-                .map(|r| {
-                    (r.turbined_m3s + r.spillage_m3s)
-                        * block_hours(prefilling_stage, r.block_id)
-                        * M3S_TO_HM3
-                })
-                .sum();
+            let release_hm3 = stage_release_hm3(scenario, H3_ID, prefilling_stage);
             let incremental_balance = zeta * h3_s.incremental_inflow_m3s - release_hm3;
             let routed_gap = delta_storage - incremental_balance;
             assert!(
@@ -631,6 +618,7 @@ mod d40_filling_cascade_simulation {
     use novomodelo_solver::ActiveSolver;
 
     use super::common::StubComm;
+    use super::common::row_layout::{held, hydro_block_rows, hydro_stage_value};
 
     // ---------------------------------------------------------------------------
     // Fixture constants (study stage ids == indices for this single-resolution horizon)
@@ -690,41 +678,41 @@ mod d40_filling_cascade_simulation {
         hydro_id: i32,
         stage_index: usize,
     ) -> StageHydro {
-        let rows: Vec<_> = scenario.stages[stage_index]
-            .hydros
-            .iter()
-            .filter(|r| r.hydro_id == hydro_id)
-            .collect();
+        let rows = &scenario.stages[stage_index].hydros;
         assert!(
-            !rows.is_empty(),
+            hydro_block_rows(rows, hydro_id).next().is_some(),
             "hydro {hydro_id} must have at least one row at stage {stage_index}"
         );
-        let first = rows[0];
         StageHydro {
-            storage_initial_hm3: first.storage_initial_hm3,
-            storage_final_hm3: first.storage_final_hm3,
-            incremental_inflow_m3s: first.incremental_inflow_m3s,
-            generation_mw: rows.iter().map(|r| r.generation_mw).sum(),
-            turbined_total_m3s: rows.iter().map(|r| r.turbined_m3s).sum(),
-            filling_target_violation_hm3: first.filling_target_violation_hm3,
-            storage_violation_below_hm3: first.storage_violation_below_hm3,
+            storage_initial_hm3: hydro_stage_value(rows, hydro_id, |r| r.storage_initial_hm3),
+            storage_final_hm3: hydro_stage_value(rows, hydro_id, |r| r.storage_final_hm3),
+            incremental_inflow_m3s: hydro_stage_value(rows, hydro_id, |r| r.incremental_inflow_m3s),
+            generation_mw: hydro_block_rows(rows, hydro_id)
+                .map(|r| held(r.generation_mw))
+                .sum(),
+            turbined_total_m3s: hydro_block_rows(rows, hydro_id)
+                .map(|r| held(r.turbined_m3s))
+                .sum(),
+            filling_target_violation_hm3: hydro_stage_value(rows, hydro_id, |r| {
+                r.filling_target_violation_hm3
+            }),
+            storage_violation_below_hm3: hydro_stage_value(rows, hydro_id, |r| {
+                r.storage_violation_below_hm3
+            }),
         }
     }
 
-    /// `H_up`'s whole-stage release (turbine + spillage) routed onto `H_down`'s
-    /// water-balance row at `stage_index`, in hm³. Uses per-block τ_k, not a stage-level
-    /// ζ: a single ζ mis-weights the multi-block 1/1/3/2/3/1 schedule.
-    fn routed_release_hm3(
+    /// `hydro_id`'s whole-stage release (turbine + spillage) at `stage_index`, in hm³.
+    /// Uses per-block τ_k, not a stage-level ζ: a single ζ mis-weights the multi-block
+    /// 1/1/3/2/3/1 schedule.
+    fn stage_release_hm3(
         scenario: &novomodelo_sddp::SimulationScenarioResult,
-        upstream_id: i32,
+        hydro_id: i32,
         stage_index: usize,
     ) -> f64 {
-        scenario.stages[stage_index]
-            .hydros
-            .iter()
-            .filter(|r| r.hydro_id == upstream_id)
+        hydro_block_rows(&scenario.stages[stage_index].hydros, hydro_id)
             .map(|r| {
-                (r.turbined_m3s + r.spillage_m3s)
+                (held(r.turbined_m3s) + held(r.spillage_m3s))
                     * block_hours(stage_index, r.block_id)
                     * M3S_TO_HM3
             })
@@ -990,19 +978,10 @@ mod d40_filling_cascade_simulation {
         for filling_stage in [1_usize, 2, 3] {
             let h_down_s = stage_hydro(scenario, H_DOWN_ID, filling_stage);
             let delta_storage = h_down_s.storage_final_hm3 - h_down_s.storage_initial_hm3;
-            let release_down_hm3: f64 = scenario.stages[filling_stage]
-                .hydros
-                .iter()
-                .filter(|r| r.hydro_id == H_DOWN_ID)
-                .map(|r| {
-                    (r.turbined_m3s + r.spillage_m3s)
-                        * block_hours(filling_stage, r.block_id)
-                        * M3S_TO_HM3
-                })
-                .sum();
+            let release_down_hm3 = stage_release_hm3(scenario, H_DOWN_ID, filling_stage);
             let incremental_balance = zeta * h_down_s.incremental_inflow_m3s - release_down_hm3;
             let routed_gap = delta_storage - incremental_balance;
-            let release_up = routed_release_hm3(scenario, H_UP_ID, filling_stage);
+            let release_up = stage_release_hm3(scenario, H_UP_ID, filling_stage);
             assert!(
                 routed_gap >= release_up - 1e-3,
                 "Filling stage {filling_stage}: H_down's routed-water gap ({routed_gap:.6} hm³ = \
@@ -1123,6 +1102,7 @@ mod prefilling_spillage_frozen {
     use novomodelo_solver::ActiveSolver;
 
     use super::common::StubComm;
+    use super::common::row_layout::{held, hydro_block_rows, hydro_stage_value};
 
     const H1_ID: i32 = 0;
     const H2_ID: i32 = 1;
@@ -1151,36 +1131,26 @@ mod prefilling_spillage_frozen {
         hydro_id: i32,
         stage_index: usize,
     ) -> (f64, f64) {
-        let turbined = scenario.stages[stage_index]
-            .hydros
-            .iter()
-            .filter(|r| r.hydro_id == hydro_id)
-            .map(|r| r.turbined_m3s)
+        let turbined = hydro_block_rows(&scenario.stages[stage_index].hydros, hydro_id)
+            .map(|r| held(r.turbined_m3s))
             .sum();
-        let spillage = scenario.stages[stage_index]
-            .hydros
-            .iter()
-            .filter(|r| r.hydro_id == hydro_id)
-            .map(|r| r.spillage_m3s)
+        let spillage = hydro_block_rows(&scenario.stages[stage_index].hydros, hydro_id)
+            .map(|r| held(r.spillage_m3s))
             .sum();
         (turbined, spillage)
     }
 
-    /// First-block scalar (storage is block-invariant) for a hydro at one stage.
+    /// Stage-level storages and incremental inflow of a hydro at one stage.
     fn storage_initial_final(
         scenario: &novomodelo_sddp::SimulationScenarioResult,
         hydro_id: i32,
         stage_index: usize,
     ) -> (f64, f64, f64) {
-        let first = scenario.stages[stage_index]
-            .hydros
-            .iter()
-            .find(|r| r.hydro_id == hydro_id)
-            .unwrap_or_else(|| panic!("hydro {hydro_id} must have a row at stage {stage_index}"));
+        let rows = &scenario.stages[stage_index].hydros;
         (
-            first.storage_initial_hm3,
-            first.storage_final_hm3,
-            first.incremental_inflow_m3s,
+            hydro_stage_value(rows, hydro_id, |r| r.storage_initial_hm3),
+            hydro_stage_value(rows, hydro_id, |r| r.storage_final_hm3),
+            hydro_stage_value(rows, hydro_id, |r| r.incremental_inflow_m3s),
         )
     }
 
@@ -2111,6 +2081,7 @@ mod d36_thermal_line_commissioning_simulation {
     use novomodelo_solver::ActiveSolver;
 
     use super::common::StubComm;
+    use super::common::row_layout::{held, thermal_block_rows};
 
     #[test]
     fn thermal_line_commissioning_window_gates_simulation_output() {
@@ -2209,7 +2180,7 @@ mod d36_thermal_line_commissioning_simulation {
 
         // ── Thermal gating ────────────────────────────────────────────────────────
 
-        let t_stage0 = &scenario.stages[0].thermals;
+        let t_stage0: Vec<_> = thermal_block_rows(&scenario.stages[0].thermals, 0).collect();
         assert_eq!(
             t_stage0.len(),
             1,
@@ -2220,24 +2191,26 @@ mod d36_thermal_line_commissioning_simulation {
             "dormant row maps to system thermal 0"
         );
         assert_eq!(
-            t_stage0[0].generation_mw, 0.0,
+            held(t_stage0[0].generation_mw),
+            0.0,
             "stage 0 is before entry: the must-run floor must be zeroed, got {}",
-            t_stage0[0].generation_mw,
+            held(t_stage0[0].generation_mw),
         );
 
-        let t_stage2 = &scenario.stages[2].thermals;
+        let t_stage2: Vec<_> = thermal_block_rows(&scenario.stages[2].thermals, 0).collect();
         assert_eq!(
             t_stage2.len(),
             1,
             "stage 2 keeps the dense thermal column: one (zeroed) row, got {t_stage2:?}",
         );
         assert_eq!(
-            t_stage2[0].generation_mw, 0.0,
+            held(t_stage2[0].generation_mw),
+            0.0,
             "stage 2 is at the exit boundary (decommissioned): must-run floor zeroed, got {}",
-            t_stage2[0].generation_mw,
+            held(t_stage2[0].generation_mw),
         );
 
-        let t_stage1 = &scenario.stages[1].thermals;
+        let t_stage1: Vec<_> = thermal_block_rows(&scenario.stages[1].thermals, 0).collect();
         assert_eq!(t_stage1.len(), 1, "stage 1 is active: one thermal row");
         assert_eq!(
             t_stage1[0].thermal_id, 0,
@@ -2245,9 +2218,9 @@ mod d36_thermal_line_commissioning_simulation {
         );
         assert_eq!(t_stage1[0].stage_id, 1, "row stamped with stage 1");
         assert!(
-            t_stage1[0].generation_mw >= 10.0 - 1e-6,
+            held(t_stage1[0].generation_mw) >= 10.0 - 1e-6,
             "the must-run floor (10 MW) must bind at the active stage; got {}",
-            t_stage1[0].generation_mw,
+            held(t_stage1[0].generation_mw),
         );
 
         // ── Line gating ─────────────────────────────────────────────────────────────
@@ -2340,6 +2313,7 @@ mod d42_nonfilling_hydro_commissioning {
     use novomodelo_solver::ActiveSolver;
 
     use super::common::StubComm;
+    use super::common::row_layout::{held, held_code, hydro_block_rows, hydro_stage_value};
 
     /// Hydro entity ids in canonical order. Mirrors `system/hydros.json`.
     const H_NEW_ID: i32 = 0;
@@ -2381,11 +2355,7 @@ mod d42_nonfilling_hydro_commissioning {
         hydro_id: i32,
         stage_index: usize,
     ) -> Vec<&novomodelo_sddp::SimulationHydroResult> {
-        scenario.stages[stage_index]
-            .hydros
-            .iter()
-            .filter(|r| r.hydro_id == hydro_id)
-            .collect()
+        hydro_block_rows(&scenario.stages[stage_index].hydros, hydro_id).collect()
     }
 
     fn stage_hydro(
@@ -2398,14 +2368,14 @@ mod d42_nonfilling_hydro_commissioning {
             !rows.is_empty(),
             "hydro {hydro_id} must have at least one row at stage {stage_index}"
         );
-        let first = rows[0];
+        let all = &scenario.stages[stage_index].hydros;
         StageHydro {
-            turbined_m3s: rows.iter().map(|r| r.turbined_m3s).sum(),
-            spillage_m3s: rows.iter().map(|r| r.spillage_m3s).sum(),
-            generation_mw: rows.iter().map(|r| r.generation_mw).sum(),
-            incremental_inflow_m3s: first.incremental_inflow_m3s,
-            storage_initial_hm3: first.storage_initial_hm3,
-            storage_final_hm3: first.storage_final_hm3,
+            turbined_m3s: rows.iter().map(|r| held(r.turbined_m3s)).sum(),
+            spillage_m3s: rows.iter().map(|r| held(r.spillage_m3s)).sum(),
+            generation_mw: rows.iter().map(|r| held(r.generation_mw)).sum(),
+            incremental_inflow_m3s: hydro_stage_value(all, hydro_id, |r| r.incremental_inflow_m3s),
+            storage_initial_hm3: hydro_stage_value(all, hydro_id, |r| r.storage_initial_hm3),
+            storage_final_hm3: hydro_stage_value(all, hydro_id, |r| r.storage_final_hm3),
         }
     }
 
@@ -2551,7 +2521,10 @@ mod d42_nonfilling_hydro_commissioning {
                     "dormant hydro {id} must emit exactly one output row at stage {stage} (present, not absent)"
                 );
                 assert_eq!(
-                    rows[0].operative_state_code, 1,
+                    hydro_stage_value(&scenario.stages[stage].hydros, id, |r| f64::from(
+                        held_code(r.operative_state_code)
+                    )),
+                    1.0,
                     "dormant hydro {id} output row at stage {stage} carries operative_state_code 1"
                 );
                 let s = stage_hydro(scenario, id, stage);
@@ -2851,6 +2824,7 @@ mod exited_plant_transit {
     use novomodelo_sddp::{SimulationHydroResult, SimulationScenarioResult};
     use novomodelo_solver::ActiveSolver;
 
+    use super::common::row_layout::{held, hydro_block_rows, hydro_stage_value};
     use super::common::{StubComm, fresh_system_and_setup_with, run_simulation};
 
     /// Undoes the builder's objective scaling on a stored cut coefficient (mirrors
@@ -2878,10 +2852,7 @@ mod exited_plant_transit {
         stage: usize,
         hydro_id: i32,
     ) -> &SimulationHydroResult {
-        let mut rows = scenario.stages[stage]
-            .hydros
-            .iter()
-            .filter(|r| r.hydro_id == hydro_id);
+        let mut rows = hydro_block_rows(&scenario.stages[stage].hydros, hydro_id);
         let row = rows
             .next()
             .unwrap_or_else(|| panic!("hydro {hydro_id} must have a row at stage {stage}"));
@@ -2894,13 +2865,21 @@ mod exited_plant_transit {
 
     /// `ζ·(turbined + spillage − incremental inflow) + Δstorage`: the water a plant's
     /// balance row received from outside the plant over one stage.
-    fn received_from_upstream(row: &SimulationHydroResult) -> f64 {
-        ZETA * (row.turbined_m3s + row.spillage_m3s - row.incremental_inflow_m3s)
-            + (row.storage_final_hm3 - row.storage_initial_hm3)
+    fn received_from_upstream(
+        scenario: &SimulationScenarioResult,
+        stage: usize,
+        hydro_id: i32,
+    ) -> f64 {
+        let row = hydro_row(scenario, stage, hydro_id);
+        let rows = &scenario.stages[stage].hydros;
+        ZETA * (held(row.turbined_m3s) + held(row.spillage_m3s)
+            - hydro_stage_value(rows, hydro_id, |r| r.incremental_inflow_m3s))
+            + (hydro_stage_value(rows, hydro_id, |r| r.storage_final_hm3)
+                - hydro_stage_value(rows, hydro_id, |r| r.storage_initial_hm3))
     }
 
     fn release(row: &SimulationHydroResult) -> f64 {
-        ZETA * (row.turbined_m3s + row.spillage_m3s)
+        ZETA * (held(row.turbined_m3s) + held(row.spillage_m3s))
     }
 
     #[test]
@@ -2967,12 +2946,15 @@ mod exited_plant_transit {
             .map(|t| release(hydro_row(scenario, t, U_ID)))
             .sum();
         let delivered_j: f64 = (0..J_EXIT_STAGE)
-            .map(|t| received_from_upstream(hydro_row(scenario, t, J_ID)))
+            .map(|t| received_from_upstream(scenario, t, J_ID))
             .sum();
         let routed_to_d: f64 = (J_EXIT_STAGE..=last_stage)
             .map(|t| {
-                received_from_upstream(hydro_row(scenario, t, D_ID))
-                    - ZETA * hydro_row(scenario, t, J_ID).incremental_inflow_m3s
+                received_from_upstream(scenario, t, D_ID)
+                    - ZETA
+                        * hydro_stage_value(&scenario.stages[t].hydros, J_ID, |r| {
+                            r.incremental_inflow_m3s
+                        })
                     - release(hydro_row(scenario, t, U_ID))
             })
             .sum();
@@ -3037,6 +3019,7 @@ mod d39_filling_cost_reconciliation {
     use novomodelo_sddp::simulation::types::SimulationHydroResult;
     use novomodelo_sddp::{ScenarioCategoryCosts, SimulationScenarioResult};
 
+    use super::common::row_layout::hydro_stage_value;
     use super::common::{fresh_system_and_setup_with, run_simulation};
 
     const D_DOWN_ID: i32 = 0;
@@ -3198,18 +3181,16 @@ mod d39_filling_cost_reconciliation {
             let mut floor_oracle = 0.0;
             let mut fill_oracle = 0.0;
             for (h_idx, hydro) in hydros.iter().enumerate() {
-                let row = stage
-                    .hydros
-                    .iter()
-                    .find(|r| r.hydro_id == hydro.id.0)
-                    .expect("every hydro must have a row at every stage");
+                let floor =
+                    hydro_stage_value(&stage.hydros, hydro.id.0, |r| r.storage_violation_below_hm3);
+                let fill = hydro_stage_value(&stage.hydros, hydro.id.0, |r| {
+                    r.filling_target_violation_hm3
+                });
                 let prices = penalties.hydro_penalties(h_idx, stage_index);
-                floor_hm3 += row.storage_violation_below_hm3;
-                fill_hm3 += row.filling_target_violation_hm3;
-                floor_oracle +=
-                    row.storage_violation_below_hm3 * prices.storage_violation_below_cost;
-                fill_oracle +=
-                    row.filling_target_violation_hm3 * prices.filling_target_violation_cost;
+                floor_hm3 += floor;
+                fill_hm3 += fill;
+                floor_oracle += floor * prices.storage_violation_below_cost;
+                fill_oracle += fill * prices.filling_target_violation_cost;
             }
 
             let floor_err = (cost.storage_violation_cost - floor_oracle).abs();
@@ -3304,12 +3285,13 @@ mod d39_filling_cost_reconciliation {
             .stages
             .iter()
             .find(|s| s.stage_id == 3)
-            .and_then(|s| s.hydros.iter().find(|r| r.hydro_id == U_UP_ID))
             .expect("U_up must have a row at stage id 3");
+        let u_up_sigma_fill = hydro_stage_value(&u_up_stage3.hydros, U_UP_ID, |r| {
+            r.filling_target_violation_hm3
+        });
         assert!(
-            u_up_stage3.filling_target_violation_hm3 >= 12.8,
-            "U_up stage 3: σ_fill {} hm³, want at least 25.92 − 13.10",
-            u_up_stage3.filling_target_violation_hm3
+            u_up_sigma_fill >= 12.8,
+            "U_up stage 3: σ_fill {u_up_sigma_fill} hm³, want at least 25.92 − 13.10"
         );
     }
 }
@@ -3617,6 +3599,7 @@ mod filling_past_case_end {
     use super::common::builders::{
         BusSpec, HydroSpec, StageSpec, ThermalSpec, make_bus, make_hydro, make_stage, make_thermal,
     };
+    use super::common::row_layout::hydro_stage_value;
     use super::common::{
         build_setup_in_code, copy_toy_case, edit_json, fresh_setup_with, run_simulation,
     };
@@ -3873,36 +3856,31 @@ mod filling_past_case_end {
         assert_eq!(scenario.stages.len(), N_STAGES);
 
         for (stage, result) in scenario.stages.iter().enumerate() {
-            let row = result
-                .hydros
-                .iter()
-                .find(|r| r.hydro_id == HYDRO_ID)
-                .expect("the filling hydro has a row at every stage");
+            let storage_final =
+                hydro_stage_value(&result.hydros, HYDRO_ID, |r| r.storage_final_hm3);
+            let filling_violation =
+                hydro_stage_value(&result.hydros, HYDRO_ID, |r| r.filling_target_violation_hm3);
+            let floor_violation =
+                hydro_stage_value(&result.hydros, HYDRO_ID, |r| r.storage_violation_below_hm3);
             let filled_stages = (stage + 1) as f64;
             let held = filled_stages * ZETA_720H * OWN_INFLOW_M3S;
             let gap = filled_stages * ZETA_720H * (RATE_M3S - OWN_INFLOW_M3S);
             assert!(
-                (row.storage_final_hm3 - held).abs() < 1e-6,
-                "stage {stage}: storage {} must hold the own inflow {held}",
-                row.storage_final_hm3
+                (storage_final - held).abs() < 1e-6,
+                "stage {stage}: storage {storage_final} must hold the own inflow {held}"
             );
             assert!(
-                (row.filling_target_violation_hm3 - gap).abs() < 1e-6,
-                "stage {stage}: σ_fill {}, want {gap}",
-                row.filling_target_violation_hm3
+                (filling_violation - gap).abs() < 1e-6,
+                "stage {stage}: σ_fill {filling_violation}, want {gap}"
             );
             assert!(
-                row.storage_violation_below_hm3.abs() < 1e-6,
-                "stage {stage}: σ^{{v-}} {}",
-                row.storage_violation_below_hm3
+                floor_violation.abs() < 1e-6,
+                "stage {stage}: σ^{{v-}} {floor_violation}"
             );
         }
-        let end_hm3 = scenario.stages[N_STAGES - 1]
-            .hydros
-            .iter()
-            .find(|r| r.hydro_id == HYDRO_ID)
-            .expect("the filling hydro has a row at the last stage")
-            .storage_final_hm3;
+        let end_hm3 = hydro_stage_value(&scenario.stages[N_STAGES - 1].hydros, HYDRO_ID, |r| {
+            r.storage_final_hm3
+        });
         assert!(
             end_hm3 < MIN_STORAGE_HM3,
             "the case ends at {end_hm3} hm³, short of the dead volume {MIN_STORAGE_HM3}"

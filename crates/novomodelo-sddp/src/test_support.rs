@@ -126,6 +126,7 @@ pub mod builders;
 pub mod constraint_row_facts;
 pub mod decks;
 pub mod expander;
+pub mod row_layout;
 pub mod solve_sites;
 pub mod stage_node_probe;
 pub mod table_resolution;

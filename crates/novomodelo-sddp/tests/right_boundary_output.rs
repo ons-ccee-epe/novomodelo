@@ -34,6 +34,7 @@ use novomodelo_sddp::{SimulationScenarioResult, StudySetup};
 mod common;
 use common::build_setup_in_code;
 use common::builders::{BusSpec, StageSpec, ThermalSpec, make_bus, make_stage, make_thermal};
+use common::row_layout::thermal_block_rows;
 use common::run_simulation;
 
 const BUS_ID: EntityId = EntityId(1);
@@ -359,13 +360,14 @@ mod inert_without_commitment {
             );
             // The per-plant anticipated_* columns stay populated regardless --
             // additive, not replaced.
+            let rows: Vec<_> = thermal_block_rows(&stage.thermals, THERMAL_ID.0).collect();
             assert!(
-                !stage.thermals.is_empty(),
+                !rows.is_empty(),
                 "stage {}: the per-plant thermal row must still be emitted",
                 stage.stage_id
             );
             assert!(
-                stage.thermals[0].is_anticipated,
+                rows[0].is_anticipated,
                 "the thermal is still declared anticipated even with no post-study stages"
             );
         }

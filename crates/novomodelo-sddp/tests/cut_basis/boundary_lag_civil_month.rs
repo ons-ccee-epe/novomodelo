@@ -30,7 +30,7 @@ use novomodelo_stochastic::season_cast::{SeasonPeriodWindow, season_period_windo
 
 use crate::common::{
     edit_json, fresh_system_and_setup_with, fresh_system_and_setup_with_boundary,
-    inject_synthetic_boundary_cut, run_simulation,
+    inject_synthetic_boundary_cut, row_layout, run_simulation,
 };
 use crate::lag_calendar_fixtures::{
     C3_EXTRA, C6_EXTRA, CalendarFixture, RV0, RV0_EXTRA, RV1_EXTRA, SIMULATED_SCENARIOS,
@@ -99,12 +99,9 @@ fn rv0_study_with_boundary(source: LagSource, case: &Path, boundary: &Path) -> S
 
 /// The stage's realized incremental inflow of hydro 0.
 fn inflow(scenario: &SimulationScenarioResult, stage: usize) -> f64 {
-    scenario.stages[stage]
-        .hydros
-        .iter()
-        .find(|h| h.hydro_id == 0)
-        .expect("hydro 0 is reported")
-        .incremental_inflow_m3s
+    row_layout::hydro_stage_value(&scenario.stages[stage].hydros, 0, |h| {
+        h.incremental_inflow_m3s
+    })
 }
 
 fn terminal_future_cost(scenario: &SimulationScenarioResult) -> f64 {

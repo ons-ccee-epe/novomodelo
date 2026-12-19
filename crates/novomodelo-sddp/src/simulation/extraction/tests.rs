@@ -36,15 +36,30 @@ use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::setup::{ExtendedStageDates, NodeId, StageInterval};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationCostResult, SimulationGenericActivationResult,
-    SimulationInflowLagResult,
+    SimulationInflowLagResult, SimulationThermalResult,
 };
 use crate::test_support;
 use crate::test_support::anticipated_plants_at;
 use crate::test_support::builders::{BusSpec, StageSpec, make_bus, make_stage};
 use crate::test_support::ctx_fixture::CtxFixture;
+use crate::test_support::row_layout::{
+    held, hydro_block_row, hydro_block_rows, hydro_stage_value, hydro_value_at_block, optional,
+    thermal_block_rows, thermal_stage_value,
+};
 
 fn col_count(geometry: &StageGeometry) -> usize {
     geometry.fpha_slack.end
+}
+
+#[track_caller]
+fn thermal_block_row(
+    rows: &[SimulationThermalResult],
+    thermal_id: i32,
+    block: u32,
+) -> &SimulationThermalResult {
+    thermal_block_rows(rows, thermal_id)
+        .find(|row| row.block_id == Some(block))
+        .expect("thermal has a row at the block")
 }
 
 // -------------------------------------------------------------------------
@@ -273,14 +288,33 @@ fn extract_reads_binding_filling_target_slack() {
     );
 
     // n_blks=1 ⇒ one row per (hydro, block), in hydro_ids order.
-    assert_eq!(result.hydros.len(), 2);
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        2
+    );
     // Hydro 0 (filling, slack binds) reports the σ_fill primal — not 0.0.
-    assert_eq!(result.hydros[0].filling_target_violation_hm3, sigma_fill);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 10, |h| h.filling_target_violation_hm3),
+        sigma_fill
+    );
     // Hydro 1 (non-filling, absent from the family) reports 0.0.
-    assert_eq!(result.hydros[1].filling_target_violation_hm3, 0.0);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 20, |h| h.filling_target_violation_hm3),
+        0.0
+    );
     // Neither hydro owns a σ^{v-} column here, so both floor fields stay 0.0.
-    assert_eq!(result.hydros[0].storage_violation_below_hm3, 0.0);
-    assert_eq!(result.hydros[1].storage_violation_below_hm3, 0.0);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 10, |h| h.storage_violation_below_hm3),
+        0.0
+    );
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 20, |h| h.storage_violation_below_hm3),
+        0.0
+    );
 }
 
 /// A filling hydro whose `σ^{v-}` operating-floor slack BINDS surfaces the
@@ -370,24 +404,33 @@ fn extract_reads_binding_filled_min_storage_floor_slack_per_block_branch() {
     );
 
     // Per-block branch ⇒ one row per (hydro, block); n_blks = 1 ⇒ one row each.
-    assert_eq!(result.hydros.len(), 2);
-    let hydro0 = result
-        .hydros
-        .iter()
-        .find(|h| h.hydro_id == 10)
-        .expect("hydro 10 present");
-    let hydro1 = result
-        .hydros
-        .iter()
-        .find(|h| h.hydro_id == 20)
-        .expect("hydro 20 present");
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        2
+    );
     // Hydro 1 (filling-floor, slack binds) reports the σ^{v-} primal.
-    assert_eq!(hydro1.storage_violation_below_hm3, sigma_floor);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 20, |h| h.storage_violation_below_hm3),
+        sigma_floor
+    );
     // Hydro 0 (absent from the floor family) reports 0.0.
-    assert_eq!(hydro0.storage_violation_below_hm3, 0.0);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 10, |h| h.storage_violation_below_hm3),
+        0.0
+    );
     // No σ_fill column here, so both target fields stay 0.0.
-    assert_eq!(hydro0.filling_target_violation_hm3, 0.0);
-    assert_eq!(hydro1.filling_target_violation_hm3, 0.0);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 10, |h| h.filling_target_violation_hm3),
+        0.0
+    );
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 20, |h| h.filling_target_violation_hm3),
+        0.0
+    );
 }
 
 // -------------------------------------------------------------------------
@@ -733,14 +776,33 @@ fn extract_hydro_storage_values_from_primal() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 2);
-    assert_eq!(result.hydros[0].hydro_id, 10);
-    assert_eq!(result.hydros[0].storage_initial_hm3, 90.0);
-    assert_eq!(result.hydros[0].storage_final_hm3, 100.0);
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        2
+    );
+    assert_eq!(hydro_block_rows(&result.hydros, 10).count(), 1);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 10, |h| h.storage_initial_hm3),
+        90.0
+    );
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 10, |h| h.storage_final_hm3),
+        100.0
+    );
 
-    assert_eq!(result.hydros[1].hydro_id, 20);
-    assert_eq!(result.hydros[1].storage_initial_hm3, 180.0);
-    assert_eq!(result.hydros[1].storage_final_hm3, 200.0);
+    assert_eq!(hydro_block_rows(&result.hydros, 20).count(), 1);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 20, |h| h.storage_initial_hm3),
+        180.0
+    );
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 20, |h| h.storage_final_hm3),
+        200.0
+    );
 }
 
 /// derived: on the cascade A -> B, where A is `PreFilling` and its arc keeps a share of 0.6
@@ -870,9 +932,16 @@ fn hydro_rows_report_the_total_inflow_of_the_term_table() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 2 * N_BLKS);
-    for (i, row) in result.hydros.iter().enumerate() {
-        let (h, blk) = (i / N_BLKS, i % N_BLKS);
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        2 * N_BLKS
+    );
+    for (h, blk) in (0..2_usize).flat_map(|h| (0..N_BLKS).map(move |blk| (h, blk))) {
+        let row = hydro_block_row(&result.hydros, h as i32, blk as u32);
         let releases = [
             SAME_STAGE_SHARE * TURBINED_A_M3S[blk],
             SAME_STAGE_SHARE * SPILLED_A_M3S[blk],
@@ -890,13 +959,13 @@ fn hydro_rows_report_the_total_inflow_of_the_term_table() {
             total
         };
         assert_eq!(
-            row.inflow_m3s.to_bits(),
+            held(row.inflow_m3s).to_bits(),
             total.to_bits(),
             "hydro {h} block {blk}: inflow_m3s is {}, the term table gives {total}",
-            row.inflow_m3s
+            held(row.inflow_m3s)
         );
         assert_eq!(
-            row.incremental_inflow_m3s.to_bits(),
+            hydro_stage_value(&result.hydros, h as i32, |r| r.incremental_inflow_m3s).to_bits(),
             INFLOW_M3S[h].to_bits(),
             "hydro {h} block {blk}: incremental_inflow_m3s"
         );
@@ -1053,7 +1122,10 @@ fn extract_no_lags_when_max_par_order_zero() {
     );
 
     assert!(result.inflow_lags.is_empty());
-    assert_eq!(result.hydros[0].incremental_inflow_m3s, 0.0);
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 10, |h| h.incremental_inflow_m3s),
+        0.0
+    );
 }
 
 #[test]
@@ -1192,10 +1264,18 @@ fn extract_equipment_zero_when_indexer_has_no_equipment_ranges() {
     );
 
     // Thermal — one entry per (thermal, block); n_blks=1 ⇒ one entry, all zero.
-    assert_eq!(result.thermals.len(), 1);
-    assert_eq!(result.thermals[0].generation_mw, 0.0);
-    assert_eq!(result.thermals[0].generation_cost, 0.0);
-    assert_eq!(result.thermals[0].block_id, Some(0));
+    assert_eq!(
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        1
+    );
+    let thermal = thermal_block_row(&result.thermals, 1, 0);
+    assert_eq!(held(thermal.generation_mw), 0.0);
+    assert_eq!(held(thermal.generation_cost), 0.0);
+    assert_eq!(thermal.block_id, Some(0));
 
     // Exchange — one entry per (line, block); n_blks=1 ⇒ one entry, all zero.
     assert_eq!(result.exchanges.len(), 1);
@@ -1352,28 +1432,45 @@ fn extract_equipment_reads_primal_when_with_equipment() {
     );
 
     // Hydro: one entry per (hydro, block), block_id = Some(0)
-    assert_eq!(result.hydros.len(), 2); // 2 hydros × 1 block
-    assert_eq!(result.hydros[0].block_id, Some(0));
-    assert_eq!(result.hydros[0].turbined_m3s, 30.0);
-    assert_eq!(result.hydros[0].spillage_m3s, 5.0);
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        2
+    ); // 2 hydros × 1 block
+    let hydro0 = hydro_block_row(&result.hydros, 10, 0);
+    let hydro1 = hydro_block_row(&result.hydros, 20, 0);
+    assert_eq!(hydro0.block_id, Some(0));
+    assert_eq!(held(hydro0.turbined_m3s), 30.0);
+    assert_eq!(held(hydro0.spillage_m3s), 5.0);
     // spillage_cost = 5.0 * 0.1 * COST_SCALE_FACTOR = 500_000.0
-    assert!((result.hydros[0].spillage_cost - 500_000.0).abs() < 1e-12);
+    assert!((held(hydro0.spillage_cost) - 500_000.0).abs() < 1e-12);
 
     // Hydro generation = turbined * productivity (1.0)
-    assert_eq!(result.hydros[0].generation_mw, 30.0); // 30 * 1.0
-    assert_eq!(result.hydros[1].generation_mw, 40.0); // 40 * 1.0
+    assert_eq!(held(hydro0.generation_mw), 30.0); // 30 * 1.0
+    assert_eq!(held(hydro1.generation_mw), 40.0); // 40 * 1.0
 
     // Hydro h=1 (no spillage)
-    assert_eq!(result.hydros[1].block_id, Some(0));
-    assert_eq!(result.hydros[1].turbined_m3s, 40.0);
-    assert_eq!(result.hydros[1].spillage_m3s, 0.0);
+    assert_eq!(hydro1.block_id, Some(0));
+    assert_eq!(held(hydro1.turbined_m3s), 40.0);
+    assert_eq!(held(hydro1.spillage_m3s), 0.0);
 
     // Thermal: one entry per (thermal, block), block_id = Some(0)
-    assert_eq!(result.thermals.len(), 1);
-    assert_eq!(result.thermals[0].generation_mw, 80.0);
+    assert_eq!(
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        1
+    );
+    let thermal = thermal_block_row(&result.thermals, 1, 0);
+    assert_eq!(held(thermal.generation_mw), 80.0);
     // generation_cost = 80 * 50 * COST_SCALE_FACTOR = 4_000_000_000.0
-    assert!((result.thermals[0].generation_cost - 4_000_000_000.0).abs() < 1e-3);
-    assert_eq!(result.thermals[0].block_id, Some(0));
+    assert!((held(thermal.generation_cost) - 4_000_000_000.0).abs() < 1e-3);
+    assert_eq!(thermal.block_id, Some(0));
 
     // Exchange: one entry per (line, block)
     assert_eq!(result.exchanges.len(), 1);
@@ -1393,8 +1490,14 @@ fn extract_equipment_reads_primal_when_with_equipment() {
     assert!((result.buses[0].spot_price - 150_000_000.0).abs() < 1e-3);
 
     // water_value = dual[water_balance.start()+h] * COST_SCALE_FACTOR
-    assert!((result.hydros[0].water_value_per_hm3 - (-120_000_000.0)).abs() < 1e-3);
-    assert!((result.hydros[1].water_value_per_hm3 - (-95_000_000.0)).abs() < 1e-3);
+    assert!(
+        (hydro_stage_value(&result.hydros, 10, |h| h.water_value_per_hm3) - (-120_000_000.0)).abs()
+            < 1e-3
+    );
+    assert!(
+        (hydro_stage_value(&result.hydros, 20, |h| h.water_value_per_hm3) - (-95_000_000.0)).abs()
+            < 1e-3
+    );
 
     // Cost breakdown — all values multiplied by COST_SCALE_FACTOR = 1_000_000.
     let cost = &result.costs[0];
@@ -1505,29 +1608,41 @@ fn extract_thermals_marks_anticipated_thermals_when_indices_nonempty() {
     );
 
     // Per-block path: 2 thermals × 1 block = 2 entries
-    assert_eq!(result.thermals.len(), 2);
+    assert_eq!(
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        2
+    );
 
     // Thermal 10 at global index 0: NOT anticipated
-    assert_eq!(result.thermals[0].thermal_id, 10);
+    assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 1);
+    let thermal10 = thermal_block_row(&result.thermals, 10, 0);
     assert!(
-        !result.thermals[0].is_anticipated,
+        !thermal10.is_anticipated,
         "thermal 10 should not be anticipated"
     );
-    assert_eq!(result.thermals[0].anticipated_committed_mw, None);
-    assert_eq!(result.thermals[0].anticipated_decision_mw, None);
+    assert_eq!(thermal10.anticipated_committed_mw, None);
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 10, |t| t.anticipated_decision_mw),
+        None
+    );
 
     // Thermal 20 at global index 1: IS anticipated
-    assert_eq!(result.thermals[1].thermal_id, 20);
-    assert!(
-        result.thermals[1].is_anticipated,
-        "thermal 20 should be anticipated"
-    );
+    assert_eq!(thermal_block_rows(&result.thermals, 20).count(), 1);
+    let thermal20 = thermal_block_row(&result.thermals, 20, 0);
+    assert!(thermal20.is_anticipated, "thermal 20 should be anticipated");
     // Always-active fishing: committed_mw reads slot 0 of commit_in
     // (primal[commit_in.start + 0] = 0.0 in this zero-initialised fixture).
-    assert_eq!(result.thermals[1].anticipated_committed_mw, Some(0.0));
+    assert_eq!(thermal20.anticipated_committed_mw, Some(0.0));
     // With stage_index=0, n_stages=2, K_i=1: t+K_i=1 <= n_stages -> decision is active.
     // primal[anticipated_decision.start + 0] defaults to 0.0 in this fixture.
-    assert_eq!(result.thermals[1].anticipated_decision_mw, Some(0.0));
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 20, |t| t.anticipated_decision_mw),
+        Some(0.0)
+    );
 }
 
 /// The re-sourced `extract_anticipated_lanes` emits one row per anticipated
@@ -1749,13 +1864,20 @@ fn extract_thermals_marks_no_thermals_anticipated_when_indices_empty() {
     );
 
     // Per-block path: 2 thermals × 1 block = 2 entries, both non-anticipated
-    assert_eq!(result.thermals.len(), 2);
+    assert_eq!(
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        2
+    );
     assert!(
-        !result.thermals[0].is_anticipated,
+        !thermal_block_row(&result.thermals, 10, 0).is_anticipated,
         "thermal 10 should not be anticipated"
     );
     assert!(
-        !result.thermals[1].is_anticipated,
+        !thermal_block_row(&result.thermals, 20, 0).is_anticipated,
         "thermal 20 should not be anticipated"
     );
 }
@@ -1867,10 +1989,17 @@ fn extract_thermals_reads_anticipated_decision_when_in_horizon() {
     );
 
     // 2 thermals × 1 block = 2 records.  Thermal 20 is at index 1.
-    assert_eq!(result.thermals.len(), 2);
-    assert_eq!(result.thermals[1].thermal_id, 20);
     assert_eq!(
-        result.thermals[1].anticipated_decision_mw,
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        2
+    );
+    assert_eq!(thermal_block_rows(&result.thermals, 20).count(), 1);
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 20, |t| t.anticipated_decision_mw),
         Some(123.5),
         "expected Some(123.5) for thermal 20 at stage 0 with K_i=2, n_stages=3"
     );
@@ -1944,10 +2073,18 @@ fn extract_thermals_emits_none_at_horizon_boundary() {
         0,
     );
 
-    assert_eq!(result.thermals.len(), 2);
-    assert_eq!(result.thermals[1].thermal_id, 20);
     assert_eq!(
-        result.thermals[1].anticipated_decision_mw, None,
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        2
+    );
+    assert_eq!(thermal_block_rows(&result.thermals, 20).count(), 1);
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 20, |t| t.anticipated_decision_mw),
+        None,
         "expected None for thermal 20 at boundary stage 1 (K_i=2, n_stages=3): \
              t+K_i = 3 >= n_stages = 3 under the strict predicate"
     );
@@ -2020,10 +2157,18 @@ fn extract_thermals_emits_none_one_past_horizon_boundary() {
         0,
     );
 
-    assert_eq!(result.thermals.len(), 2);
-    assert_eq!(result.thermals[1].thermal_id, 20);
     assert_eq!(
-        result.thermals[1].anticipated_decision_mw, None,
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        2
+    );
+    assert_eq!(thermal_block_rows(&result.thermals, 20).count(), 1);
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 20, |t| t.anticipated_decision_mw),
+        None,
         "expected None for thermal 20 at stage 2 with K_i=2, n_stages=3 (one past boundary)"
     );
 }
@@ -2114,10 +2259,18 @@ fn extract_thermals_emits_none_for_non_anticipated_thermals() {
         0,
     );
 
-    assert_eq!(result.thermals.len(), 2);
-    assert_eq!(result.thermals[0].thermal_id, 10);
     assert_eq!(
-        result.thermals[0].anticipated_decision_mw, None,
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        2
+    );
+    assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 1);
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 10, |t| t.anticipated_decision_mw),
+        None,
         "thermal 10 is not anticipated; expected None"
     );
 }
@@ -2210,14 +2363,14 @@ fn extract_thermals_anticipated_decision_is_per_block_invariant() {
 
     // 1 thermal × 4 blocks = 4 records, all for thermal 30.
     assert_eq!(
-        result.thermals.len(),
+        thermal_block_rows(&result.thermals, 30).count(),
         4,
         "expected 4 block records (1 thermal × 4 blocks)"
     );
-    for (blk, rec) in result.thermals.iter().enumerate() {
+    for (blk, rec) in thermal_block_rows(&result.thermals, 30).enumerate() {
         assert_eq!(rec.thermal_id, 30);
         assert_eq!(
-            rec.anticipated_decision_mw,
+            optional(rec.anticipated_decision_mw),
             Some(123.5),
             "block {blk}: expected Some(123.5) for per-block invariance"
         );
@@ -2327,9 +2480,16 @@ fn extract_thermals_decision_uses_attached_resolution_delivery_stage() {
         0,
     );
 
-    assert_eq!(result.thermals.len(), 1);
     assert_eq!(
-        result.thermals[0].anticipated_decision_mw,
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        1
+    );
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 30, |t| t.anticipated_decision_mw),
         Some(77.0),
         "the attached resolution's genuine delivery stage (1) is inside the \
          horizon; the stale anticipated_lead_stages=[3] constant-lead fallback \
@@ -2470,8 +2630,8 @@ fn extract_thermals_per_block_committed_at_delivery_stage() {
 
     let result = extract_stage_result(&view, &spec, 0);
 
-    assert_eq!(result.thermals.len(), 3);
-    for (blk, rec) in result.thermals.iter().enumerate() {
+    assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 3);
+    for (blk, rec) in thermal_block_rows(&result.thermals, 10).enumerate() {
         assert_eq!(
             rec.anticipated_committed_mw,
             Some(42.0),
@@ -2479,7 +2639,7 @@ fn extract_thermals_per_block_committed_at_delivery_stage() {
         );
         assert_ne!(
             rec.anticipated_committed_mw,
-            Some(rec.generation_mw),
+            Some(held(rec.generation_mw)),
             "block {blk}: committed_mw must NOT alias generation_mw"
         );
     }
@@ -2559,8 +2719,8 @@ fn extract_thermals_per_block_committed_reads_stage_maturing_slot_when_seed_zero
         0,
     );
 
-    assert_eq!(result.thermals.len(), 3);
-    for (blk, rec) in result.thermals.iter().enumerate() {
+    assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 3);
+    for (blk, rec) in thermal_block_rows(&result.thermals, 10).enumerate() {
         assert_eq!(
             rec.anticipated_committed_mw,
             Some(0.0),
@@ -2638,8 +2798,8 @@ fn extract_thermals_per_block_committed_at_first_delivery_boundary() {
         0,
     );
 
-    assert_eq!(result.thermals.len(), 3);
-    for (blk, rec) in result.thermals.iter().enumerate() {
+    assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 3);
+    for (blk, rec) in thermal_block_rows(&result.thermals, 10).enumerate() {
         assert!(
             rec.anticipated_committed_mw.is_some(),
             "block {blk}: expected Some(_) at first delivery boundary (k_i == stage_index)"
@@ -2736,18 +2896,28 @@ fn extract_thermals_per_block_committed_none_for_non_anticipated() {
     );
 
     // 2 thermals * 3 blocks = 6 records; thermal 10 is first 3.
-    assert_eq!(result.thermals.len(), 6);
-    for blk in 0..3 {
-        assert_eq!(result.thermals[blk].thermal_id, 10);
+    assert_eq!(
+        result
+            .thermals
+            .iter()
+            .filter(|t| t.block_id.is_some())
+            .count(),
+        6
+    );
+    for blk in 0..3_u32 {
+        assert_eq!(thermal_block_row(&result.thermals, 10, blk).thermal_id, 10);
         assert_eq!(
-            result.thermals[blk].anticipated_committed_mw, None,
+            thermal_block_row(&result.thermals, 10, blk).anticipated_committed_mw,
+            None,
             "block {blk}: non-anticipated thermal 10 must have None"
         );
     }
     // Thermal 20 (anticipated) at delivery stage must have Some(_).
-    for blk in 0..3 {
+    for blk in 0..3_u32 {
         assert!(
-            result.thermals[3 + blk].anticipated_committed_mw.is_some(),
+            thermal_block_row(&result.thermals, 20, blk)
+                .anticipated_committed_mw
+                .is_some(),
             "block {blk}: anticipated thermal 20 must have Some(_) at delivery"
         );
     }
@@ -2853,9 +3023,9 @@ fn extract_thermals_committed_at_delivery_is_zero_when_slot0_seeded() {
         0,
     );
 
-    assert_eq!(result.thermals.len(), 1);
+    assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 1);
     assert_eq!(
-        result.thermals[0].anticipated_committed_mw,
+        thermal_block_row(&result.thermals, 10, 0).anticipated_committed_mw,
         Some(0.0),
         "delivery: expected Some(0.0)"
     );
@@ -2942,9 +3112,9 @@ fn extract_thermals_committed_reads_slot0_when_seed_zero() {
         0,
     );
 
-    assert_eq!(result.thermals.len(), 1);
+    assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 1);
     assert_eq!(
-        result.thermals[0].anticipated_committed_mw,
+        thermal_block_row(&result.thermals, 10, 0).anticipated_committed_mw,
         Some(0.0),
         "always-active: reads slot 0 = 0.0 regardless of stage"
     );
@@ -3078,8 +3248,8 @@ fn extract_stage_result_prebuilt_lookup_matches_standard_path() {
             "anticipated_decision_mw bits must match"
         );
         assert_eq!(
-            std_t.generation_mw.to_bits(),
-            pre_t.generation_mw.to_bits(),
+            optional(std_t.generation_mw).map(f64::to_bits),
+            optional(pre_t.generation_mw).map(f64::to_bits),
             "generation_mw bits must match"
         );
     }
@@ -3435,18 +3605,26 @@ fn test_slack_extraction_with_penalty_active() {
     );
 
     // turbine is non-empty → per-(hydro, block) results, so 2 hydros × 1 block = 2 entries
-    assert_eq!(result.hydros.len(), 2);
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        2
+    );
 
     // Slack for hydro 0 must equal the primal slack column value
+    let slack0 = hydro_stage_value(&result.hydros, 10, |h| h.inflow_nonnegativity_slack_m3s);
     assert!(
-        (result.hydros[0].inflow_nonnegativity_slack_m3s - 7.5).abs() < 1e-12,
-        "hydro 0 slack should be 7.5, got {}",
-        result.hydros[0].inflow_nonnegativity_slack_m3s
+        (slack0 - 7.5).abs() < 1e-12,
+        "hydro 0 slack should be 7.5, got {slack0}"
     );
 
     // Slack for hydro 1 must be 0.0
     assert_eq!(
-        result.hydros[1].inflow_nonnegativity_slack_m3s, 0.0,
+        hydro_stage_value(&result.hydros, 20, |h| h.inflow_nonnegativity_slack_m3s),
+        0.0,
         "hydro 1 slack should be 0.0"
     );
 }
@@ -3539,9 +3717,10 @@ fn test_slack_extraction_without_penalty_is_zero() {
         0,
     );
 
-    for (h, hr) in result.hydros.iter().enumerate() {
+    for (h, id) in [10, 20].into_iter().enumerate() {
         assert_eq!(
-            hr.inflow_nonnegativity_slack_m3s, 0.0,
+            hydro_stage_value(&result.hydros, id, |hr| hr.inflow_nonnegativity_slack_m3s),
+            0.0,
             "hydro {h} slack must be 0.0 when penalty is inactive"
         );
     }
@@ -3661,21 +3840,28 @@ fn fpha_generation_read_from_lp_column() {
     );
 
     // 2 hydros × 1 block = 2 entries
-    assert_eq!(result.hydros.len(), 2);
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        2
+    );
 
     // FPHA hydro (h0, block 0): generation from LP column 11 = 75.0
+    let fpha_generation = held(hydro_block_row(&result.hydros, 1, 0).generation_mw);
     assert!(
-        (result.hydros[0].generation_mw - 75.0).abs() < 1e-12,
-        "FPHA generation_mw should be 75.0, got {}",
-        result.hydros[0].generation_mw
+        (fpha_generation - 75.0).abs() < 1e-12,
+        "FPHA generation_mw should be 75.0, got {fpha_generation}"
     );
 
     // Constant-productivity hydro (h1, block 0): generation = turbined * productivity
     // turbine h1 b0 = primal[6] = 30.0, productivity = 1.5 → 45.0
+    let constant_generation = held(hydro_block_row(&result.hydros, 2, 0).generation_mw);
     assert!(
-        (result.hydros[1].generation_mw - 45.0).abs() < 1e-12,
-        "constant-productivity generation_mw should be 45.0, got {}",
-        result.hydros[1].generation_mw
+        (constant_generation - 45.0).abs() < 1e-12,
+        "constant-productivity generation_mw should be 45.0, got {constant_generation}"
     );
 }
 
@@ -3751,11 +3937,13 @@ fn fpha_productivity_placeholder_zero() {
 
     // Both hydros report the values supplied by the zero-valued EnergyConversionSet.
     assert_eq!(
-        result.hydros[0].equivalent_productivity_mw_per_m3s, 0.0,
+        hydro_stage_value(&result.hydros, 1, |h| h.equivalent_productivity_mw_per_m3s),
+        0.0,
         "FPHA hydro must carry placeholder 0.0 for equivalent_productivity_mw_per_m3s"
     );
     assert_eq!(
-        result.hydros[1].equivalent_productivity_mw_per_m3s, 0.0,
+        hydro_stage_value(&result.hydros, 2, |h| h.equivalent_productivity_mw_per_m3s),
+        0.0,
         "constant-productivity hydro must carry placeholder 0.0 for equivalent_productivity_mw_per_m3s"
     );
 }
@@ -3866,14 +4054,21 @@ fn evaporation_read_from_lp_column() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 1);
     assert_eq!(
-        result.hydros[0].evaporation_m3s,
-        Some(3.5),
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        1
+    );
+    assert_eq!(
+        hydro_stage_value(&result.hydros, 1, |h| h.evaporation_m3s),
+        3.5,
         "evaporation_m3s should be Some(3.5)"
     );
     assert!(
-        result.hydros[0].evaporation_violation_pos_m3s.abs() < 1e-12,
+        hydro_stage_value(&result.hydros, 1, |h| h.evaporation_violation_pos_m3s).abs() < 1e-12,
         "evaporation_violation_pos_m3s should be 0.0"
     );
 }
@@ -3954,16 +4149,16 @@ fn evaporation_violation_is_sum_of_slacks() {
     );
 
     // f_evap_plus (primal[8] = 0.5) maps to under-evaporation (neg).
+    let violation_neg = hydro_stage_value(&result.hydros, 1, |h| h.evaporation_violation_neg_m3s);
     assert!(
-        (result.hydros[0].evaporation_violation_neg_m3s - 0.5).abs() < 1e-12,
-        "evaporation_violation_neg_m3s should be 0.5, got {}",
-        result.hydros[0].evaporation_violation_neg_m3s
+        (violation_neg - 0.5).abs() < 1e-12,
+        "evaporation_violation_neg_m3s should be 0.5, got {violation_neg}"
     );
     // f_evap_minus (primal[9] = 0.0) maps to over-evaporation (pos).
+    let violation_pos = hydro_stage_value(&result.hydros, 1, |h| h.evaporation_violation_pos_m3s);
     assert!(
-        result.hydros[0].evaporation_violation_pos_m3s.abs() < 1e-12,
-        "evaporation_violation_pos_m3s should be 0.0, got {}",
-        result.hydros[0].evaporation_violation_pos_m3s
+        violation_pos.abs() < 1e-12,
+        "evaporation_violation_pos_m3s should be 0.0, got {violation_pos}"
     );
 }
 
@@ -5096,25 +5291,27 @@ fn stored_energy_initial_uses_v_min_offset() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 1);
-    let h = &result.hydros[0];
+    assert_eq!(hydro_block_rows(&result.hydros, 10).count(), 1);
+    let rho_eq = hydro_stage_value(&result.hydros, 10, |h| h.equivalent_productivity_mw_per_m3s);
     assert!(
-        (h.equivalent_productivity_mw_per_m3s - 0.9).abs() < 1e-12,
-        "equivalent_productivity should be 0.9, got {}",
-        h.equivalent_productivity_mw_per_m3s
+        (rho_eq - 0.9).abs() < 1e-12,
+        "equivalent_productivity should be 0.9, got {rho_eq}"
     );
-    assert!(
-        (h.accumulated_productivity_mw_per_m3s - 4.0).abs() < 1e-12,
-        "accumulated_productivity should be 4.0, got {}",
+    let rho_acum = hydro_stage_value(&result.hydros, 10, |h| {
         h.accumulated_productivity_mw_per_m3s
+    });
+    assert!(
+        (rho_acum - 4.0).abs() < 1e-12,
+        "accumulated_productivity should be 4.0, got {rho_acum}"
     );
     // storage_initial_hm3 = 110.0 (from primal storage_in), V_min = 100.0, against
     // ρ_acum_integrated (coincides with ρ_acum here — see the comment above).
     let expected = (110.0_f64 - 100.0) * 4.0 * 1.0e6 / 3600.0;
+    let stored_energy_initial =
+        hydro_stage_value(&result.hydros, 10, |h| h.stored_energy_initial_mwh);
     assert!(
-        (h.stored_energy_initial_mwh - expected).abs() < 1e-6,
-        "stored_energy_initial: expected {expected}, got {}",
-        h.stored_energy_initial_mwh
+        (stored_energy_initial - expected).abs() < 1e-6,
+        "stored_energy_initial: expected {expected}, got {stored_energy_initial}"
     );
 }
 
@@ -5186,11 +5383,11 @@ fn incremental_inflow_energy_uses_rho_acum() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 1);
+    assert_eq!(hydro_block_rows(&result.hydros, 10).count(), 1);
+    let inflow_energy = hydro_stage_value(&result.hydros, 10, |h| h.incremental_inflow_energy_mw);
     assert!(
-        (result.hydros[0].incremental_inflow_energy_mw - 200.0).abs() < 1e-12,
-        "incremental_inflow_energy should be 200.0, got {}",
-        result.hydros[0].incremental_inflow_energy_mw
+        (inflow_energy - 200.0).abs() < 1e-12,
+        "incremental_inflow_energy should be 200.0, got {inflow_energy}"
     );
 }
 
@@ -5271,16 +5468,17 @@ fn stored_energy_rides_integrated_grid_distinct_from_reference_point() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 1);
-    let row = &result.hydros[0];
+    assert_eq!(hydro_block_rows(&result.hydros, 10).count(), 1);
     assert_eq!(
-        row.accumulated_productivity_mw_per_m3s.to_bits(),
+        hydro_stage_value(&result.hydros, 10, |r| r
+            .accumulated_productivity_mw_per_m3s)
+        .to_bits(),
         rho_acum.to_bits(),
         "builder geometry: reported accumulated column must stay on the reference-point grid"
     );
     let expected_inflow_energy = rho_acum * incremental_inflow;
     assert_eq!(
-        row.incremental_inflow_energy_mw.to_bits(),
+        hydro_stage_value(&result.hydros, 10, |r| r.incremental_inflow_energy_mw).to_bits(),
         expected_inflow_energy.to_bits(),
         "builder geometry: inflow energy must stay on the reference-point grid"
     );
@@ -5289,12 +5487,12 @@ fn stored_energy_rides_integrated_grid_distinct_from_reference_point() {
     let expected_final =
         (120.0_f64 - v_min) * rho_acum_integrated * super::ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S;
     assert_eq!(
-        row.stored_energy_initial_mwh.to_bits(),
+        hydro_stage_value(&result.hydros, 10, |r| r.stored_energy_initial_mwh).to_bits(),
         expected_initial.to_bits(),
         "builder geometry: stored energy must ride the integrated grid"
     );
     assert_eq!(
-        row.stored_energy_final_mwh.to_bits(),
+        hydro_stage_value(&result.hydros, 10, |r| r.stored_energy_final_mwh).to_bits(),
         expected_final.to_bits(),
         "builder geometry: stored energy must ride the integrated grid"
     );
@@ -5347,25 +5545,26 @@ fn stored_energy_rides_integrated_grid_distinct_from_reference_point() {
     };
 
     let pb_result = extract_stage_result(&pb_view, &pb_spec, 0);
-    assert_eq!(pb_result.hydros.len(), k);
-    let pb_row = &pb_result.hydros[0];
+    assert_eq!(hydro_block_rows(&pb_result.hydros, 7).count(), k);
     assert_eq!(
-        pb_row.accumulated_productivity_mw_per_m3s.to_bits(),
+        hydro_stage_value(&pb_result.hydros, 7, |r| r
+            .accumulated_productivity_mw_per_m3s)
+        .to_bits(),
         rho_acum.to_bits(),
         "hand-built Parallel geometry: reported accumulated column must stay on the reference-point grid"
     );
     assert_eq!(
-        pb_row.incremental_inflow_energy_mw.to_bits(),
+        hydro_stage_value(&pb_result.hydros, 7, |r| r.incremental_inflow_energy_mw).to_bits(),
         expected_inflow_energy.to_bits(),
         "hand-built Parallel geometry: inflow energy must stay on the reference-point grid"
     );
     assert_eq!(
-        pb_row.stored_energy_initial_mwh.to_bits(),
+        hydro_stage_value(&pb_result.hydros, 7, |r| r.stored_energy_initial_mwh).to_bits(),
         expected_initial.to_bits(),
         "hand-built Parallel geometry: stored energy must ride the integrated grid"
     );
     assert_eq!(
-        pb_row.stored_energy_final_mwh.to_bits(),
+        hydro_stage_value(&pb_result.hydros, 7, |r| r.stored_energy_final_mwh).to_bits(),
         expected_final.to_bits(),
         "hand-built Parallel geometry: stored energy must ride the integrated grid"
     );
@@ -5448,18 +5647,27 @@ fn stored_energy_mw_divides_by_stage_total_hours() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 3);
-    let expected_initial_mw = result.hydros[0].stored_energy_initial_mwh / stage_total_hours;
-    let expected_final_mw = result.hydros[0].stored_energy_final_mwh / stage_total_hours;
-    for row in &result.hydros {
+    assert_eq!(hydro_block_rows(&result.hydros, 10).count(), 3);
+    let expected_initial_mw =
+        hydro_value_at_block(&result.hydros, 10, 0, |r| r.stored_energy_initial_mwh)
+            / stage_total_hours;
+    let expected_final_mw =
+        hydro_value_at_block(&result.hydros, 10, 0, |r| r.stored_energy_final_mwh)
+            / stage_total_hours;
+    for block in 0..3_u32 {
         assert_eq!(
-            row.stored_energy_initial_mw.to_bits(),
-            (row.stored_energy_initial_mwh / stage_total_hours).to_bits(),
+            hydro_value_at_block(&result.hydros, 10, block, |r| r.stored_energy_initial_mw)
+                .to_bits(),
+            (hydro_value_at_block(&result.hydros, 10, block, |r| r.stored_energy_initial_mwh)
+                / stage_total_hours)
+                .to_bits(),
             "builder geometry: stored_energy_initial_mw must equal _mwh / stage total hours"
         );
         assert_eq!(
-            row.stored_energy_final_mw.to_bits(),
-            (row.stored_energy_final_mwh / stage_total_hours).to_bits(),
+            hydro_value_at_block(&result.hydros, 10, block, |r| r.stored_energy_final_mw).to_bits(),
+            (hydro_value_at_block(&result.hydros, 10, block, |r| r.stored_energy_final_mwh)
+                / stage_total_hours)
+                .to_bits(),
             "builder geometry: stored_energy_final_mw must equal _mwh / stage total hours"
         );
     }
@@ -5512,19 +5720,17 @@ fn stored_energy_mw_divides_by_stage_total_hours() {
     };
 
     let pb_result = extract_stage_result(&pb_view, &pb_spec, 0);
-    assert_eq!(pb_result.hydros.len(), k);
-    for pb_row in &pb_result.hydros {
-        assert_eq!(
-            pb_row.stored_energy_initial_mw.to_bits(),
-            expected_initial_mw.to_bits(),
-            "hand-built Parallel geometry: stored_energy_initial_mw must divide by stage, not per-block, hours"
-        );
-        assert_eq!(
-            pb_row.stored_energy_final_mw.to_bits(),
-            expected_final_mw.to_bits(),
-            "hand-built Parallel geometry: stored_energy_final_mw must divide by stage, not per-block, hours"
-        );
-    }
+    assert_eq!(hydro_block_rows(&pb_result.hydros, 7).count(), k);
+    assert_eq!(
+        hydro_stage_value(&pb_result.hydros, 7, |r| r.stored_energy_initial_mw).to_bits(),
+        expected_initial_mw.to_bits(),
+        "hand-built Parallel geometry: stored_energy_initial_mw must divide by stage, not per-block, hours"
+    );
+    assert_eq!(
+        hydro_stage_value(&pb_result.hydros, 7, |r| r.stored_energy_final_mw).to_bits(),
+        expected_final_mw.to_bits(),
+        "hand-built Parallel geometry: stored_energy_final_mw must divide by stage, not per-block, hours"
+    );
 }
 
 #[test]
@@ -5595,8 +5801,12 @@ fn stage_path_propagates_productivity_values() {
         0,
     );
 
-    let rho_eq = stage_result.hydros[0].equivalent_productivity_mw_per_m3s;
-    let rho_acum = stage_result.hydros[0].accumulated_productivity_mw_per_m3s;
+    let rho_eq = hydro_stage_value(&stage_result.hydros, 10, |h| {
+        h.equivalent_productivity_mw_per_m3s
+    });
+    let rho_acum = hydro_stage_value(&stage_result.hydros, 10, |h| {
+        h.accumulated_productivity_mw_per_m3s
+    });
     assert!((rho_eq - 0.85).abs() < 1e-12, "stage rho_eq = {rho_eq}");
     assert!(
         (rho_acum - 3.5).abs() < 1e-12,
@@ -5629,26 +5839,30 @@ fn integrated_productivity_columns_read_the_mean_evaluator_on_both_branches() {
     let dual = vec![0.0; geometry_row_capacity(&indexer)];
     let row_lower = vec![0.0; geometry_row_capacity(&indexer)];
 
-    let assert_columns = |h: &SimulationHydroResult| {
+    let assert_columns = |rows: &[SimulationHydroResult]| {
+        let rho_eq = hydro_stage_value(rows, 10, |h| h.equivalent_productivity_mw_per_m3s);
         assert!(
-            (h.equivalent_productivity_mw_per_m3s - 0.9).abs() < 1e-12,
-            "reference ρ_eq must stay unchanged, got {}",
-            h.equivalent_productivity_mw_per_m3s
+            (rho_eq - 0.9).abs() < 1e-12,
+            "reference ρ_eq must stay unchanged, got {rho_eq}"
         );
+        let rho_acum = hydro_stage_value(rows, 10, |h| h.accumulated_productivity_mw_per_m3s);
         assert!(
-            (h.accumulated_productivity_mw_per_m3s - 4.0).abs() < 1e-12,
-            "reference ρ_acum must stay unchanged, got {}",
-            h.accumulated_productivity_mw_per_m3s
+            (rho_acum - 4.0).abs() < 1e-12,
+            "reference ρ_acum must stay unchanged, got {rho_acum}"
         );
-        assert!(
-            (h.integrated_equivalent_productivity_mw_per_m3s - 1.5).abs() < 1e-12,
-            "integrated ρ_eq must equal the own-scope accessor, got {}",
+        let integrated_eq = hydro_stage_value(rows, 10, |h| {
             h.integrated_equivalent_productivity_mw_per_m3s
-        );
+        });
         assert!(
-            (h.integrated_accumulated_productivity_mw_per_m3s - 6.0).abs() < 1e-12,
-            "integrated ρ_acum must equal the cascade-scope accessor, got {}",
+            (integrated_eq - 1.5).abs() < 1e-12,
+            "integrated ρ_eq must equal the own-scope accessor, got {integrated_eq}"
+        );
+        let integrated_acum = hydro_stage_value(rows, 10, |h| {
             h.integrated_accumulated_productivity_mw_per_m3s
+        });
+        assert!(
+            (integrated_acum - 6.0).abs() < 1e-12,
+            "integrated ρ_acum must equal the cascade-scope accessor, got {integrated_acum}"
         );
     };
 
@@ -5696,8 +5910,8 @@ fn integrated_productivity_columns_read_the_mean_evaluator_on_both_branches() {
         },
         0,
     );
-    assert_eq!(result_a.hydros.len(), 1);
-    assert_columns(&result_a.hydros[0]);
+    assert_eq!(hydro_block_rows(&result_a.hydros, 10).count(), 1);
+    assert_columns(&result_a.hydros);
 
     // Second independently-built call: a non-zero turbine primal and non-empty
     // block_hours, over the same real geometry — must not disagree with the first.
@@ -5745,8 +5959,8 @@ fn integrated_productivity_columns_read_the_mean_evaluator_on_both_branches() {
         },
         0,
     );
-    assert_eq!(result_b.hydros.len(), 1);
-    assert_columns(&result_b.hydros[0]);
+    assert_eq!(hydro_block_rows(&result_b.hydros, 10).count(), 1);
+    assert_columns(&result_b.hydros);
 }
 
 // -------------------------------------------------------------------------
@@ -6551,18 +6765,19 @@ fn extract_chronological_per_block_storage() {
     };
 
     let result = extract_stage_result(&view, &spec, 0);
-    assert_eq!(result.hydros.len(), k);
+    assert_eq!(hydro_block_rows(&result.hydros, 7).count(), k);
 
     let boundaries = [10.0, 20.0, 30.0, 40.0];
     for b in 0..k {
-        let row = &result.hydros[b];
+        let row = hydro_block_row(&result.hydros, 7, b as u32);
         assert_eq!(row.block_id, Some(b as u32));
         assert_eq!(
-            row.storage_initial_hm3, boundaries[b],
+            hydro_value_at_block(&result.hydros, 7, b as u32, |r| r.storage_initial_hm3),
+            boundaries[b],
             "block {b} incoming == Sᵇ"
         );
         assert_eq!(
-            row.storage_final_hm3,
+            hydro_value_at_block(&result.hydros, 7, b as u32, |r| r.storage_final_hm3),
             boundaries[b + 1],
             "block {b} outgoing == Sᵇ⁺¹"
         );
@@ -6570,11 +6785,11 @@ fn extract_chronological_per_block_storage() {
 
     // Endpoints coincide with the state region.
     assert_eq!(
-        result.hydros[0].storage_initial_hm3,
+        hydro_value_at_block(&result.hydros, 7, 0, |r| r.storage_initial_hm3),
         primal[state.storage_in.start]
     );
     assert_eq!(
-        result.hydros[k - 1].storage_final_hm3,
+        hydro_value_at_block(&result.hydros, 7, (k - 1) as u32, |r| r.storage_final_hm3),
         primal[state.storage.start]
     );
 }
@@ -6634,12 +6849,12 @@ fn extract_parallel_per_block_storage_byte_identical() {
     };
 
     let result = extract_stage_result(&view, &spec, 0);
-    assert_eq!(result.hydros.len(), k);
+    assert_eq!(hydro_block_rows(&result.hydros, 7).count(), k);
     let s0 = primal[state.storage_in.start];
     let sk = primal[state.storage.start];
-    for row in &result.hydros {
-        assert_eq!(row.storage_initial_hm3.to_bits(), s0.to_bits());
-        assert_eq!(row.storage_final_hm3.to_bits(), sk.to_bits());
+    for row in hydro_block_rows(&result.hydros, 7) {
+        assert_eq!(held(row.storage_initial_hm3).to_bits(), s0.to_bits());
+        assert_eq!(held(row.storage_final_hm3).to_bits(), sk.to_bits());
     }
 }
 
@@ -6699,10 +6914,10 @@ fn extract_chronological_water_value_reads_each_block_row() {
     };
 
     let result = extract_stage_result(&view, &spec, 0);
-    assert_eq!(result.hydros.len(), k);
-    for (b, row) in result.hydros.iter().enumerate() {
+    assert_eq!(hydro_block_rows(&result.hydros, 7).count(), k);
+    for b in 0..k {
         assert_eq!(
-            row.water_value_per_hm3.to_bits(),
+            hydro_value_at_block(&result.hydros, 7, b as u32, |r| r.water_value_per_hm3).to_bits(),
             (dual[1 + b] * spec.cost_scale_factor).to_bits(),
             "block {b} must report its own water-balance row"
         );
@@ -6765,10 +6980,10 @@ fn extract_parallel_water_value_repeats_the_stage_row() {
     };
 
     let result = extract_stage_result(&view, &spec, 0);
-    assert_eq!(result.hydros.len(), k);
+    assert_eq!(hydro_block_rows(&result.hydros, 7).count(), k);
     let expected = (dual[1] * spec.cost_scale_factor).to_bits();
-    for row in &result.hydros {
-        assert_eq!(row.water_value_per_hm3.to_bits(), expected);
+    for row in hydro_block_rows(&result.hydros, 7) {
+        assert_eq!(held(row.water_value_per_hm3).to_bits(), expected);
     }
 }
 
@@ -6849,9 +7064,19 @@ fn extract_chronological_per_block_stored_energy() {
         (s - v_min) * rho_acum_integrated * super::ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S
     };
     for b in 0..k {
-        let row = &result.hydros[b];
-        assert!((row.stored_energy_initial_mwh - expected(boundaries[b])).abs() < 1e-9);
-        assert!((row.stored_energy_final_mwh - expected(boundaries[b + 1])).abs() < 1e-9);
+        let block = b as u32;
+        assert!(
+            (hydro_value_at_block(&result.hydros, 7, block, |r| r.stored_energy_initial_mwh)
+                - expected(boundaries[b]))
+            .abs()
+                < 1e-9
+        );
+        assert!(
+            (hydro_value_at_block(&result.hydros, 7, block, |r| r.stored_energy_final_mwh)
+                - expected(boundaries[b + 1]))
+            .abs()
+                < 1e-9
+        );
     }
 }
 
@@ -6921,14 +7146,26 @@ fn extract_chronological_per_block_evaporation() {
 
     let result = extract_stage_result(&view, &spec, 0);
     for b in 0..k {
-        let row = &result.hydros[b];
-        assert_eq!(row.evaporation_m3s, Some(1.0 + b as f64), "block {b} flow");
+        let block = b as u32;
+        assert_eq!(
+            hydro_value_at_block(&result.hydros, 7, block, |r| r.evaporation_m3s),
+            1.0 + b as f64,
+            "block {b} flow"
+        );
         assert!(
-            (row.evaporation_violation_neg_m3s - (0.1 + b as f64)).abs() < 1e-12,
+            (hydro_value_at_block(&result.hydros, 7, block, |r| r
+                .evaporation_violation_neg_m3s)
+                - (0.1 + b as f64))
+                .abs()
+                < 1e-12,
             "block {b} neg violation reads its own triple"
         );
         assert!(
-            (row.evaporation_violation_pos_m3s - (0.2 + b as f64)).abs() < 1e-12,
+            (hydro_value_at_block(&result.hydros, 7, block, |r| r
+                .evaporation_violation_pos_m3s)
+                - (0.2 + b as f64))
+                .abs()
+                < 1e-12,
             "block {b} pos violation reads its own triple"
         );
     }
@@ -7002,10 +7239,19 @@ fn extract_parallel_per_block_evaporation_byte_identical() {
     let flow0 = 1.0_f64;
     let neg0 = 0.1_f64;
     let pos0 = 0.2_f64;
-    for row in &result.hydros {
-        assert_eq!(row.evaporation_m3s.map(f64::to_bits), Some(flow0.to_bits()));
-        assert_eq!(row.evaporation_violation_neg_m3s.to_bits(), neg0.to_bits());
-        assert_eq!(row.evaporation_violation_pos_m3s.to_bits(), pos0.to_bits());
+    for row in hydro_block_rows(&result.hydros, 7) {
+        assert_eq!(
+            optional(row.evaporation_m3s).map(f64::to_bits),
+            Some(flow0.to_bits())
+        );
+        assert_eq!(
+            held(row.evaporation_violation_neg_m3s).to_bits(),
+            neg0.to_bits()
+        );
+        assert_eq!(
+            held(row.evaporation_violation_pos_m3s).to_bits(),
+            pos0.to_bits()
+        );
     }
 }
 
@@ -7411,23 +7657,31 @@ fn extract_hydro_turbined_and_generation_sum_over_a_split_plants_cells() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 4, "2 hydros x 2 blocks");
-    let plant0: Vec<_> = result.hydros.iter().filter(|h| h.hydro_id == 100).collect();
-    let plant1: Vec<_> = result.hydros.iter().filter(|h| h.hydro_id == 200).collect();
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        4,
+        "2 hydros x 2 blocks"
+    );
+    let plant0: Vec<_> = hydro_block_rows(&result.hydros, 100).collect();
+    let plant1: Vec<_> = hydro_block_rows(&result.hydros, 200).collect();
 
     // Plant 0 (single cell): turbined passes through; generation is the
     // constant-productivity product (turbined * 2.0), not a cell sum.
-    assert_eq!(plant0[0].turbined_m3s, 10.0);
-    assert_eq!(plant0[1].turbined_m3s, 11.0);
-    assert_eq!(plant0[0].generation_mw, 20.0);
-    assert_eq!(plant0[1].generation_mw, 22.0);
+    assert_eq!(held(plant0[0].turbined_m3s), 10.0);
+    assert_eq!(held(plant0[1].turbined_m3s), 11.0);
+    assert_eq!(held(plant0[0].generation_mw), 20.0);
+    assert_eq!(held(plant0[1].generation_mw), 22.0);
 
     // Plant 1 (two cells): both turbined_m3s and generation_mw are the SUM
     // over cells 1 and 2, ascending — 100+5=105 / 101+7=108, 50+3=53 / 51+4=55.
-    assert_eq!(plant1[0].turbined_m3s, 105.0);
-    assert_eq!(plant1[1].turbined_m3s, 108.0);
-    assert_eq!(plant1[0].generation_mw, 53.0);
-    assert_eq!(plant1[1].generation_mw, 55.0);
+    assert_eq!(held(plant1[0].turbined_m3s), 105.0);
+    assert_eq!(held(plant1[1].turbined_m3s), 108.0);
+    assert_eq!(held(plant1[0].generation_mw), 53.0);
+    assert_eq!(held(plant1[1].generation_mw), 55.0);
 }
 
 /// A split FPHA plant reports the SUM of its cells' plane slacks per block, read
@@ -7501,11 +7755,8 @@ fn extract_fpha_violation_mw_sums_a_split_plants_cells() {
     );
 
     let violation = |id: i32| -> Vec<f64> {
-        result
-            .hydros
-            .iter()
-            .filter(|h| h.hydro_id == id)
-            .map(|h| h.fpha_violation_mw)
+        hydro_block_rows(&result.hydros, id)
+            .map(|h| held(h.fpha_violation_mw))
             .collect()
     };
     assert_eq!(violation(200), vec![4.0, 4.25], "plant 200: both cells");
@@ -7584,9 +7835,16 @@ fn extract_fpha_violation_mw_is_zero_at_a_non_fpha_stage() {
         0,
     );
 
-    assert_eq!(result.hydros.len(), 2);
-    for h in &result.hydros {
-        assert_eq!(h.fpha_violation_mw.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(
+        result
+            .hydros
+            .iter()
+            .filter(|h| h.block_id.is_some())
+            .count(),
+        2
+    );
+    for h in result.hydros.iter().filter(|h| h.block_id.is_some()) {
+        assert_eq!(held(h.fpha_violation_mw).to_bits(), 0.0_f64.to_bits());
     }
 }
 
@@ -7690,11 +7948,8 @@ fn extract_hydro_power_slacks_add_the_plant_residual_onto_its_cells() {
     );
 
     let slacks = |id: i32| -> Vec<(f64, f64)> {
-        result
-            .hydros
-            .iter()
-            .filter(|h| h.hydro_id == id)
-            .map(|h| (h.turbined_slack_m3s, h.generation_slack_mw))
+        hydro_block_rows(&result.hydros, id)
+            .map(|h| (held(h.turbined_slack_m3s), held(h.generation_slack_mw)))
             .collect()
     };
     assert_eq!(
@@ -8151,18 +8406,14 @@ fn hydro_bus_rows_sum_bit_exactly_to_the_plant_turbined_row() {
         .filter(|r| r.hydro_id == 200 && r.block_id == Some(0))
         .map(|r| r.turbined_m3s)
         .sum();
-    let plant1_row = result
-        .hydros
-        .iter()
-        .find(|h| h.hydro_id == 200 && h.block_id == Some(0))
-        .expect("plant 1 must have a block-0 hydros row");
+    let plant1_row = hydro_block_row(&result.hydros, 200, 0);
 
     assert_eq!(
         plant1_bus_sum.to_bits(),
-        plant1_row.turbined_m3s.to_bits(),
+        held(plant1_row.turbined_m3s).to_bits(),
         "bus-row sum ({plant1_bus_sum}) must equal the plant's own turbined_m3s \
          ({}) bit-for-bit",
-        plant1_row.turbined_m3s
+        held(plant1_row.turbined_m3s)
     );
 }
 
@@ -8263,9 +8514,14 @@ fn extract_hydro_bus_generation_maps_fpha_cells_by_plant_relative_offset() {
 
     let sum_blk0 = plant1_rows[0].generation_mw + plant1_rows[1].generation_mw;
     let sum_blk1 = plant1_rows[2].generation_mw + plant1_rows[3].generation_mw;
-    let plant1_hydros: Vec<_> = result.hydros.iter().filter(|h| h.hydro_id == 200).collect();
-    assert_eq!(sum_blk0.to_bits(), plant1_hydros[0].generation_mw.to_bits());
-    assert_eq!(sum_blk1.to_bits(), plant1_hydros[1].generation_mw.to_bits());
+    assert_eq!(
+        sum_blk0.to_bits(),
+        held(hydro_block_row(&result.hydros, 200, 0).generation_mw).to_bits()
+    );
+    assert_eq!(
+        sum_blk1.to_bits(),
+        held(hydro_block_row(&result.hydros, 200, 1).generation_mw).to_bits()
+    );
 }
 
 // -------------------------------------------------------------------------
