@@ -252,10 +252,16 @@ pub struct HydroWriteRecord {
     pub limit_prices: HydroLimitPrices,
 }
 
-/// Prices of a hydro plant's limits in one block: the cost change per additional
-/// unit of each limit. Every price but evaporation's is never negative and is 0
-/// where the limit does not bind. `None` where the limit does not exist at the
-/// stage or its family is not exported.
+/// Prices of a hydro plant's limits on one row of `simulation/hydros`: the cost
+/// change per additional unit of each limit. Every price but evaporation's is
+/// never negative and is 0 where the limit does not bind. `None` where the limit
+/// does not exist at the stage, its family is not exported or the row does not
+/// hold the price. Outflow, turbined-flow and generation prices are on block
+/// rows. Storage prices are on the stage row and on the block rows of a
+/// chronological stage, except that a plant past its filling holds its minimum
+/// on the stage row alone. The filling target price is on the stage row.
+/// Evaporation is on the stage row of a parallel stage and on the block rows of
+/// a chronological one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HydroLimitPrices {
     /// Minimum outflow, per hm³.

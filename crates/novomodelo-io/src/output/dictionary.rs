@@ -766,7 +766,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "min_outflow_marginal_cost_per_hm3",
         "Cost increase per additional hm3 of minimum outflow in the block; never negative, \
          0 where the minimum does not bind; null before the plant starts filling, outside \
-         its operating window or when the hydro_outflow family is not exported",
+         its operating window or when the hydro_outflow family is not exported, on block rows",
     ),
     (
         "hydros",
@@ -774,7 +774,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Cost decrease per additional hm3 of maximum outflow in the block; never negative, \
          0 where the maximum does not bind; null where no maximum is declared, before the \
          plant starts filling, outside its operating window or when the hydro_outflow \
-         family is not exported",
+         family is not exported, on block rows",
     ),
     (
         "hydros",
@@ -783,7 +783,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
          negative, 0 where the minimum does not bind; for a plant with units on several \
          buses, null where the plant's total has no such limit of its own at the stage; \
          null while the plant is not operating at the stage or when the hydro_turbined \
-         family is not exported",
+         family is not exported, on block rows",
     ),
     (
         "hydros",
@@ -793,7 +793,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
          generation maximum is part of this limit; for a plant with units on several buses, \
          null where the plant's total has no such limit of its own at the stage; null while \
          the plant is not operating at the stage or when the hydro_turbined family is not \
-         exported",
+         exported, on block rows",
     ),
     (
         "hydros",
@@ -801,7 +801,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Cost increase per additional MWh of minimum generation; never negative, 0 where \
          the minimum does not bind; for a plant with units on several buses, null where the \
          plant's total has no such limit of its own at the stage; null while the plant is \
-         not operating at the stage or when the hydro_generation family is not exported",
+         not operating at the stage or when the hydro_generation family is not exported, on block rows",
     ),
     (
         "hydros",
@@ -811,31 +811,33 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
          whose price is in max_turbined_benefit_per_hm3; for a plant with units on several \
          buses, null where the plant's total has no such limit of its own at the stage; \
          null while the plant is not operating at the stage or when the hydro_generation \
-         family is not exported",
+         family is not exported, on block rows",
     ),
     (
         "hydros",
         "min_storage_marginal_cost_per_hm3",
         "Cost increase per additional hm3 of minimum storage, at the end of the block on a \
-         chronological stage and at the end of the stage on a parallel stage; after a \
-         filling, the minimum holds at the end of the stage and its price repeats on every \
-         block; never negative, 0 where the minimum does not bind; null while the plant is \
-         not operating at the stage or when the hydro_storage family is not exported",
+         chronological stage and at the end of the stage on the stage row; after a filling, \
+         the minimum holds at the end of the stage and its price is on the stage row alone; \
+         never negative, 0 where the minimum does not bind; null while the plant is not \
+         operating at the stage or when the hydro_storage family is not exported, on the \
+         stage row, and on block rows in chronological stages",
     ),
     (
         "hydros",
         "max_storage_benefit_per_hm3",
         "Cost decrease per additional hm3 of maximum storage, at the end of the block on a \
-         chronological stage and at the end of the stage on a parallel stage; never \
+         chronological stage and at the end of the stage on the stage row; never \
          negative, 0 where the maximum does not bind; null before the plant starts filling, \
-         outside its operating window or when the hydro_storage family is not exported",
+         outside its operating window or when the hydro_storage family is not exported, on \
+         the stage row, and on block rows in chronological stages",
     ),
     (
         "hydros",
         "filling_target_marginal_cost_per_hm3",
-        "Cost increase per additional hm3 of the stage's filling target, repeated on every \
-         block; never negative, 0 where the target does not bind; null while the plant is \
-         not filling or when the filling_target family is not exported",
+        "Cost increase per additional hm3 of the stage's filling target; never negative, 0 \
+         where the target does not bind; null while the plant is not filling or when the \
+         filling_target family is not exported, on the stage row",
     ),
     (
         "hydros",
@@ -843,7 +845,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Cost increase per additional hm3 evaporated, in the block on a chronological stage \
          and in the stage on a parallel stage; negative where evaporating more lowers the \
          cost; null without evaporation or when the hydro_evaporation family is not \
-         exported",
+         exported, on the stage row in parallel stages, on block rows in chronological stages",
     ),
     (
         "hydro_bus_generation",
@@ -941,29 +943,29 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "min_generation_marginal_cost_per_mwh",
         "Cost increase per additional MWh of minimum generation; never negative, 0 where the \
          minimum does not bind; null outside the commissioning window of the plant or when the \
-         thermal_generation family is not exported",
+         thermal_generation family is not exported, on block rows",
     ),
     (
         "thermals",
         "max_generation_benefit_per_mwh",
         "Cost decrease per additional MWh of maximum generation; never negative, 0 where the \
          maximum does not bind; null outside the commissioning window of the plant or when the \
-         thermal_generation family is not exported",
+         thermal_generation family is not exported, on block rows",
     ),
     (
         "thermals",
         "anticipated_decision_benefit_per_mwh",
         "Cost decrease per additional MWh delivered by the commitment decided at this stage for a \
-         study stage, negative where more delivery raises the cost; a stage value repeated on every \
-         block row, which does not add up over blocks; null without such a decision",
+         study stage, negative where more delivery raises the cost; a stage value that does not \
+         add up over blocks; null without such a decision, on the stage row",
     ),
     (
         "thermals",
         "anticipated_committed_benefit_per_mwh",
         "Cost decrease per additional MWh of the commitment delivered at this stage, negative where \
          more delivery raises the cost; includes the part of the generation limit prices that all \
-         blocks share, so it is not to be added to them; a stage value repeated on every block \
-         row, which does not add up over blocks; null without such a commitment",
+         blocks share, so it is not to be added to them; null without such a commitment, on the \
+         stage row",
     ),
     ("exchanges", "stage_id", "Declared study stage id"),
     (

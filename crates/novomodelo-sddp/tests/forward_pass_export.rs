@@ -28,8 +28,8 @@ use arrow::datatypes::{Float64Type, Int32Type};
 use novomodelo_comm::Communicator;
 use novomodelo_core::{System, TrainingEvent};
 use novomodelo_io::config::{
-    CheckpointingConfig, ForwardPassesExportConfig, IterationSelection, SimulationSelection,
-    StoppingRuleConfig, TrainingSelection,
+    CheckpointingConfig, DualsExportConfig, ForwardPassesExportConfig, IterationSelection,
+    SimulationSelection, StoppingRuleConfig, TrainingSelection,
 };
 use novomodelo_io::output::simulation_writer::{ScenarioWritePayload, SimulationParquetWriter};
 use novomodelo_io::test_support::column_classes::{
@@ -498,7 +498,8 @@ struct ClassCase {
     dir: TempDirOrPath,
     chronological: bool,
     blocks_per_stage: &'static [usize],
-    named_nulls: Vec<NullException>,
+    hydro_nulls: Vec<NullException>,
+    thermal_nulls: Vec<NullException>,
     expected_thermal_order: Option<&'static [i32]>,
     nonzero_anticipated_stage_row: bool,
 }
@@ -550,10 +551,35 @@ fn class_cases() -> Vec<ClassCase> {
         0,
         &[0, 1, 2],
     );
-    let d34_nulls = || {
+    let no_filling_target_or_evaporation_row = |stages: &[i32]| {
+        named_nulls(
+            &[
+                "filling_target_marginal_cost_per_hm3",
+                "evaporation_marginal_cost_per_hm3",
+            ],
+            0,
+            stages,
+        )
+    };
+    let d34_hydro_nulls = || {
         let mut nulls = d34_tailrace.clone();
-        nulls.extend(named_nulls(&["anticipated_decision_mw"], 1, &[2]));
+        nulls.extend(named_nulls(
+            &["max_generation_benefit_per_mwh"],
+            0,
+            &[0, 1, 2],
+        ));
+        nulls.extend(no_filling_target_or_evaporation_row(&[0, 1, 2]));
         nulls
+    };
+    let d34_thermal_nulls = || {
+        named_nulls(
+            &[
+                "anticipated_decision_mw",
+                "anticipated_decision_benefit_per_mwh",
+            ],
+            1,
+            &[2],
+        )
     };
     let d34_chronological = {
         let copy = copy_case_with_stage_field(
@@ -572,7 +598,8 @@ fn class_cases() -> Vec<ClassCase> {
             dir: TempDirOrPath::Deck(deck("d07-fpha-computed")),
             chronological: false,
             blocks_per_stage: &[1, 1],
-            named_nulls: vec![],
+            hydro_nulls: no_filling_target_or_evaporation_row(&[0, 1]),
+            thermal_nulls: vec![],
             expected_thermal_order: None,
             nonzero_anticipated_stage_row: false,
         },
@@ -581,7 +608,8 @@ fn class_cases() -> Vec<ClassCase> {
             dir: TempDirOrPath::Copy(d07_two_blocks()),
             chronological: false,
             blocks_per_stage: &[2, 2],
-            named_nulls: vec![],
+            hydro_nulls: no_filling_target_or_evaporation_row(&[0, 1]),
+            thermal_nulls: vec![],
             expected_thermal_order: None,
             nonzero_anticipated_stage_row: false,
         },
@@ -594,7 +622,8 @@ fn class_cases() -> Vec<ClassCase> {
             )),
             chronological: true,
             blocks_per_stage: &[2, 2],
-            named_nulls: vec![],
+            hydro_nulls: no_filling_target_or_evaporation_row(&[0, 1]),
+            thermal_nulls: vec![],
             expected_thermal_order: None,
             nonzero_anticipated_stage_row: false,
         },
@@ -603,7 +632,8 @@ fn class_cases() -> Vec<ClassCase> {
             dir: TempDirOrPath::Deck(deck("d34-anticipated-varying-blocks")),
             chronological: false,
             blocks_per_stage: &[1, 3, 2],
-            named_nulls: d34_nulls(),
+            hydro_nulls: d34_hydro_nulls(),
+            thermal_nulls: d34_thermal_nulls(),
             expected_thermal_order: Some(&[0, 1]),
             nonzero_anticipated_stage_row: false,
         },
@@ -612,7 +642,8 @@ fn class_cases() -> Vec<ClassCase> {
             dir: TempDirOrPath::Copy(d34_chronological),
             chronological: true,
             blocks_per_stage: &[1, 3, 2],
-            named_nulls: d34_nulls(),
+            hydro_nulls: d34_hydro_nulls(),
+            thermal_nulls: d34_thermal_nulls(),
             expected_thermal_order: Some(&[1, 0]),
             nonzero_anticipated_stage_row: true,
         },
@@ -645,6 +676,7 @@ fn assert_follows_the_classes(
     id_column: &str,
     classes: &[(&str, ColumnClass)],
     entities: &[(i32, bool)],
+    named_nulls: &[NullException],
 ) -> bool {
     let batch = read_table(file);
     let stage_ids = primitive_column::<Int32Type>(&batch, "stage_id");
@@ -688,7 +720,7 @@ fn assert_follows_the_classes(
             .unwrap_or_else(|| panic!("{}: no column {name}", file.display()));
         for (i, &(stage, id, block)) in actual.iter().enumerate() {
             let expected_value = class.held(block.is_none(), case.chronological)
-                && !is_named_null(&case.named_nulls, name, id, stage);
+                && !is_named_null(named_nulls, name, id, stage);
             assert_eq!(
                 column.is_valid(i),
                 expected_value,
@@ -711,6 +743,7 @@ fn written_hydros_and_thermals_follow_the_column_classes() {
         let out = TempDir::new().unwrap();
         let (system, mut setup) = fresh_system_and_setup_with(case.dir.path(), |config| {
             config.exports.forward_passes = Some(recorded_iterations_1_and_2());
+            config.exports.duals = DualsExportConfig::All {};
             config.training.selection = Some(TrainingSelection::sampled(FORWARD_PASSES));
             config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
                 limit: ITERATIONS,
@@ -743,9 +776,21 @@ fn written_hydros_and_thermals_follow_the_column_classes() {
         let mut checked_files = 0;
         let mut anticipated_stage_row_nonzero = false;
         for root in [out.path().join("simulation"), export_root(out.path())] {
-            for (family, id_column, classes, entities) in [
-                ("hydros", "hydro_id", HYDRO_COLUMN_CLASSES, &hydros),
-                ("thermals", "thermal_id", THERMAL_COLUMN_CLASSES, &thermals),
+            for (family, id_column, classes, entities, named_nulls) in [
+                (
+                    "hydros",
+                    "hydro_id",
+                    HYDRO_COLUMN_CLASSES,
+                    &hydros,
+                    &case.hydro_nulls,
+                ),
+                (
+                    "thermals",
+                    "thermal_id",
+                    THERMAL_COLUMN_CLASSES,
+                    &thermals,
+                    &case.thermal_nulls,
+                ),
             ] {
                 let files = parquet_files(&root.join(family));
                 assert!(
@@ -757,8 +802,14 @@ fn written_hydros_and_thermals_follow_the_column_classes() {
                         .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
                 );
                 for file in files {
-                    anticipated_stage_row_nonzero |=
-                        assert_follows_the_classes(&file, &case, id_column, classes, entities);
+                    anticipated_stage_row_nonzero |= assert_follows_the_classes(
+                        &file,
+                        &case,
+                        id_column,
+                        classes,
+                        entities,
+                        named_nulls,
+                    );
                     checked_files += 1;
                 }
             }

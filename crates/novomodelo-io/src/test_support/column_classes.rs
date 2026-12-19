@@ -90,6 +90,16 @@ pub const HYDRO_COLUMN_CLASSES: &[(&str, ColumnClass)] = &[
     ("tailrace_flow_m3s", Block),
     ("tailrace_level_m", Block),
     ("net_head_m", Block),
+    ("min_outflow_marginal_cost_per_hm3", Block),
+    ("max_outflow_benefit_per_hm3", Block),
+    ("min_turbined_marginal_cost_per_hm3", Block),
+    ("max_turbined_benefit_per_hm3", Block),
+    ("min_generation_marginal_cost_per_mwh", Block),
+    ("max_generation_benefit_per_mwh", Block),
+    ("min_storage_marginal_cost_per_hm3", Storage),
+    ("max_storage_benefit_per_hm3", Storage),
+    ("filling_target_marginal_cost_per_hm3", Stage),
+    ("evaporation_marginal_cost_per_hm3", ModeDependent),
 ];
 
 /// Classes of `simulation/thermals`, in schema order.
@@ -106,13 +116,22 @@ pub const THERMAL_COLUMN_CLASSES: &[(&str, ColumnClass)] = &[
     ("anticipated_committed_mw", Stage),
     ("anticipated_decision_mw", Stage),
     ("operative_state_code", EveryRow),
+    ("min_generation_marginal_cost_per_mwh", Block),
+    ("max_generation_benefit_per_mwh", Block),
+    ("anticipated_decision_benefit_per_mwh", Stage),
+    ("anticipated_committed_benefit_per_mwh", Stage),
 ];
 
 /// A cell that is null on a row of its own class because the value does not
 /// exist there. A test names each one by hand; the valid kinds are the tailrace
 /// trio of a plant without a computed production function, an `anticipated_*`
-/// value the extraction leaves null at that stage, and a dual of a family
-/// `exports.duals` does not turn on.
+/// value the extraction leaves null at that stage, a dual of a family
+/// `exports.duals` does not turn on, a limit with no row at the stage (no finite
+/// outflow cap, no plant floor or cap row, no filling target, no evaporation row,
+/// the generation maximum of a cell with constant productivity), a plant outside
+/// its commissioning window or before its filling, a decision or maturity row
+/// that does not exist at the stage, the minimum storage price of a plant past
+/// its filling on the block rows of a chronological stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NullException {
     /// Column name.

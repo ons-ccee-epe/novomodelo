@@ -3128,8 +3128,12 @@ mod d39_filling_cost_reconciliation {
                     filling += 1;
                     assert_eq!(prices.production, HydroProductionPrices::default());
                     assert_eq!(prices.min_storage_marginal_cost_per_hm3, None);
-                    assert!(prices.max_storage_benefit_per_hm3.is_some(), "{row:?}");
-                    assert!(prices.max_outflow_benefit_per_hm3.is_some(), "{row:?}");
+                    if row.block_id.is_none() {
+                        assert!(prices.max_storage_benefit_per_hm3.is_some(), "{row:?}");
+                        assert_eq!(prices.max_outflow_benefit_per_hm3, None, "{row:?}");
+                    } else {
+                        assert!(prices.max_outflow_benefit_per_hm3.is_some(), "{row:?}");
+                    }
                     if row
                         .filling_target_violation_hm3
                         .is_some_and(|v| v > BINDING_SLACK_HM3)

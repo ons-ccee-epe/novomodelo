@@ -2671,6 +2671,12 @@ fn extract_thermals_emits_none_for_non_anticipated_thermals() {
 fn thermals_hold_the_anticipated_stage_row_only_for_anticipated_plants() {
     const K: usize = 3;
     const DECISION: f64 = 77.5;
+    const FILLED_BY_FILL_STAGE_PRICES: [&str; 4] = [
+        "min_generation_marginal_cost_per_mwh",
+        "max_generation_benefit_per_mwh",
+        "anticipated_decision_benefit_per_mwh",
+        "anticipated_committed_benefit_per_mwh",
+    ];
     let counts_dims = test_support::GeometryDims {
         n_thermals: 2,
         n_blks: K,
@@ -2767,7 +2773,7 @@ fn thermals_hold_the_anticipated_stage_row_only_for_anticipated_plants() {
             let Some(value) = object.get(*name) else {
                 continue;
             };
-            if matches!(class, ColumnClass::Key) {
+            if matches!(class, ColumnClass::Key) || FILLED_BY_FILL_STAGE_PRICES.contains(name) {
                 continue;
             }
             let anticipated_column = name.starts_with("anticipated_");
