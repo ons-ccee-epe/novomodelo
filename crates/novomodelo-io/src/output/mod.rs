@@ -81,6 +81,7 @@ pub use statistics::{
     StatisticsContext, StatisticsError, StatisticsErrorClass, StatisticsReport, StatisticsWarning,
     write_forward_pass_statistics, write_simulation_statistics,
 };
+use statistics::{StatisticsTree, statistics_root};
 pub use stochastic::{
     FittingReductionEntry, FittingReport, HydroFittingEntry, write_correlation_json,
     write_fitting_report, write_inflow_annual_component, write_inflow_ar_coefficients,
@@ -110,6 +111,10 @@ pub(crate) enum Clearing {
 pub(crate) fn cleared_output_dirs() -> Vec<(PathBuf, Clearing)> {
     let family_trees = simulation_family_subpaths()
         .map(|subpath| (Path::new("simulation").join(subpath), Clearing::WholeTree));
+    let statistics_tree = [(
+        statistics_root(Path::new(""), StatisticsTree::Simulation),
+        Clearing::WholeTree,
+    )];
     let solver_dirs = [SIMULATION_SOLVER_DIR, TRAINING_SOLVER_DIR]
         .into_iter()
         .map(|dir| (PathBuf::from(dir), Clearing::NamedFiles));
@@ -128,7 +133,11 @@ pub(crate) fn cleared_output_dirs() -> Vec<(PathBuf, Clearing)> {
     .map(|dir| (dir.to_path_buf(), Clearing::NamedFiles));
 
     let mut cleared: Vec<(PathBuf, Clearing)> = Vec::new();
-    for (dir, clearing) in family_trees.chain(solver_dirs).chain(named_file_dirs) {
+    for (dir, clearing) in family_trees
+        .chain(statistics_tree)
+        .chain(solver_dirs)
+        .chain(named_file_dirs)
+    {
         if cleared.iter().all(|(listed, _)| *listed != dir) {
             cleared.push((dir, clearing));
         }
@@ -603,6 +612,7 @@ mod tests {
             .collect();
         let family_trees: Vec<PathBuf> = simulation_family_subpaths()
             .map(|subpath| Path::new("simulation").join(subpath))
+            .chain([PathBuf::from("simulation/statistics")])
             .collect();
         assert_eq!(whole_trees, family_trees);
 

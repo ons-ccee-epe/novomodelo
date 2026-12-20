@@ -20,7 +20,12 @@ use std::sync::{Arc, LazyLock};
 use arrow::datatypes::{DataType, Field, Schema};
 
 use crate::output::statistics::{
-    AggregatedTable, BlockRule, ColumnRule, EntityRule, FamilyStatistics, StatisticsTree,
+    ANTICIPATED_IN_TRANSIT_STATISTICS, ANTICIPATED_LANES_STATISTICS, BUSES_STATISTICS, BlockRule,
+    CONTRACTS_STATISTICS, COSTS_STATISTICS, ColumnRule, EXCHANGES_STATISTICS, EntityRule,
+    FamilyStatistics, GENERIC_VIOLATIONS_STATISTICS, HYDRO_BUS_GENERATION_STATISTICS,
+    HYDROS_STATISTICS, IN_TRANSIT_STATISTICS, NON_CONTROLLABLES_STATISTICS,
+    PUMPING_STATIONS_STATISTICS, SCENARIO_SUMMARY_STATISTICS, StatisticsTree, THERMALS_STATISTICS,
+    TableKind,
 };
 
 /// The `(scenario_id, stage_id, node_id)` axis prefix shared by every simulation
@@ -99,19 +104,32 @@ pub(crate) fn with_statistic_identity(family: &FamilyStatistics, tree: Statistic
     Schema::new(fields)
 }
 
-/// Schema of a family's `by_bus/` or `system/` statistics table: the measures
-/// summed across entities, in raw order.
-pub(crate) fn aggregated_statistics_schema(
+/// Schema of one statistics table of a family.
+pub(crate) fn statistics_table_schema(
     family: &FamilyStatistics,
-    table: AggregatedTable,
+    kind: TableKind,
+    tree: StatisticsTree,
+) -> Schema {
+    match kind {
+        TableKind::Entity | TableKind::Summary => with_statistic_identity(family, tree),
+        TableKind::ByBus | TableKind::System => {
+            aggregated_statistics_schema(family, kind.key_columns(family), tree)
+        }
+    }
+}
+
+/// Schema of a family's `by_bus/` or `system/` statistics table: the measures
+/// summed across entities, in raw order. `block_id` is nullable for the stage row.
+fn aggregated_statistics_schema(
+    family: &FamilyStatistics,
+    keys: &[&'static str],
     tree: StatisticsTree,
 ) -> Schema {
     let mut fields = statistic_identity_prefix(tree);
-    fields.push(Field::new("stage_id", DataType::Int32, false));
-    fields.push(Field::new("block_id", DataType::Int32, true));
-    if table == AggregatedTable::ByBus {
-        fields.push(Field::new("bus_id", DataType::Int32, false));
-    }
+    fields.extend(
+        keys.iter()
+            .map(|&key| Field::new(key, DataType::Int32, key == "block_id")),
+    );
     let raw = (family.schema)();
     fields.extend(
         raw.fields()
@@ -541,6 +559,56 @@ pub(crate) const HYDROS_RULES: &[ColumnRule] = &[
         BlockRule::HoursWeightedMean,
         EntityRule::NotAggregated,
     ),
+    column_rule(
+        "min_outflow_marginal_cost_per_hm3",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "max_outflow_benefit_per_hm3",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "min_turbined_marginal_cost_per_hm3",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "max_turbined_benefit_per_hm3",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "min_generation_marginal_cost_per_mwh",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "max_generation_benefit_per_mwh",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "min_storage_marginal_cost_per_hm3",
+        BlockRule::Stage,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "max_storage_benefit_per_hm3",
+        BlockRule::Stage,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "filling_target_marginal_cost_per_hm3",
+        BlockRule::Stage,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "evaporation_marginal_cost_per_hm3",
+        BlockRule::StageElseHoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
 ];
 
 static HYDROS_SCHEMA: LazyLock<Arc<Schema>> = LazyLock::new(|| Arc::new(build_hydros_schema()));
@@ -587,6 +655,26 @@ pub(crate) const HYDRO_BUS_GENERATION_RULES: &[ColumnRule] = &[
         EntityRule::Sum,
     ),
     column_rule("generation_mwh", BlockRule::Sum, EntityRule::Sum),
+    column_rule(
+        "min_turbined_marginal_cost_per_hm3",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "max_turbined_benefit_per_hm3",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "min_generation_marginal_cost_per_mwh",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "max_generation_benefit_per_mwh",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
 ];
 
 static HYDRO_BUS_GENERATION_SCHEMA: LazyLock<Arc<Schema>> =
@@ -649,6 +737,26 @@ pub(crate) const THERMALS_RULES: &[ColumnRule] = &[
         BlockRule::Stage,
         EntityRule::NotAggregated,
     ),
+    column_rule(
+        "min_generation_marginal_cost_per_mwh",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "max_generation_benefit_per_mwh",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "anticipated_decision_benefit_per_mwh",
+        BlockRule::Stage,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "anticipated_committed_benefit_per_mwh",
+        BlockRule::Stage,
+        EntityRule::NotAggregated,
+    ),
 ];
 
 static THERMALS_SCHEMA: LazyLock<Arc<Schema>> = LazyLock::new(|| Arc::new(build_thermals_schema()));
@@ -700,6 +808,31 @@ pub(crate) const EXCHANGES_RULES: &[ColumnRule] = &[
     column_rule("losses_mw", BlockRule::HoursWeightedMean, EntityRule::Sum),
     column_rule("losses_mwh", BlockRule::Sum, EntityRule::Sum),
     column_rule("exchange_cost", BlockRule::Sum, EntityRule::Sum),
+    column_rule(
+        "direct_capacity_mw",
+        BlockRule::HoursWeightedMean,
+        EntityRule::Sum,
+    ),
+    column_rule(
+        "reverse_capacity_mw",
+        BlockRule::HoursWeightedMean,
+        EntityRule::Sum,
+    ),
+    column_rule(
+        "loading_percent",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "direct_exchange_benefit_per_mwh",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "reverse_exchange_benefit_per_mwh",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
 ];
 
 static EXCHANGES_SCHEMA: LazyLock<Arc<Schema>> =
@@ -923,6 +1056,11 @@ pub(crate) const IN_TRANSIT_RULES: &[ColumnRule] = &[
         BlockRule::NotAggregated,
         EntityRule::NotAggregated,
     ),
+    column_rule(
+        "in_transit_water_value_per_hm3",
+        BlockRule::NotAggregated,
+        EntityRule::NotAggregated,
+    ),
 ];
 
 static IN_TRANSIT_SCHEMA: LazyLock<Arc<Schema>> =
@@ -1007,6 +1145,11 @@ pub(crate) const ANTICIPATED_LANES_RULES: &[ColumnRule] = &[
         BlockRule::NotAggregated,
         EntityRule::NotAggregated,
     ),
+    column_rule(
+        "anticipated_decision_benefit_per_mwh",
+        BlockRule::NotAggregated,
+        EntityRule::NotAggregated,
+    ),
 ];
 
 static ANTICIPATED_LANES_SCHEMA: LazyLock<Arc<Schema>> =
@@ -1021,7 +1164,7 @@ pub(crate) fn anticipated_lanes_schema() -> Arc<Schema> {
     Arc::clone(&ANTICIPATED_LANES_SCHEMA)
 }
 
-fn build_anticipated_in_transit_schema() -> Schema {
+pub(crate) fn build_anticipated_in_transit_schema() -> Schema {
     let mut fields = simulation_row_prefix();
     fields.extend([
         Field::new("thermal_id", DataType::Int32, false),
@@ -1032,6 +1175,19 @@ fn build_anticipated_in_transit_schema() -> Schema {
     ]);
     Schema::new(fields)
 }
+
+pub(crate) const ANTICIPATED_IN_TRANSIT_RULES: &[ColumnRule] = &[
+    column_rule(
+        "committed_mw",
+        BlockRule::NotAggregated,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "committed_benefit_per_mwh",
+        BlockRule::NotAggregated,
+        EntityRule::NotAggregated,
+    ),
+];
 
 static ANTICIPATED_IN_TRANSIT_SCHEMA: LazyLock<Arc<Schema>> =
     LazyLock::new(|| Arc::new(build_anticipated_in_transit_schema()));
@@ -1064,6 +1220,16 @@ pub(crate) const GENERIC_VIOLATIONS_RULES: &[ColumnRule] = &[
         EntityRule::NotAggregated,
     ),
     column_rule("slack_cost", BlockRule::Sum, EntityRule::NotAggregated),
+    column_rule(
+        "bound_lower_marginal_cost",
+        BlockRule::NotAggregated,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "bound_upper_benefit",
+        BlockRule::NotAggregated,
+        EntityRule::NotAggregated,
+    ),
 ];
 
 static GENERIC_VIOLATIONS_SCHEMA: LazyLock<Arc<Schema>> =
@@ -1884,6 +2050,630 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         csv_label: None,
         metadata_from: Some("scenario_summary"),
         schema_fn: forward_pass_summary_schema,
+    },
+    SchemaRegistryEntry {
+        name: "statistics_costs",
+        csv_label: Some("statistics_costs"),
+        metadata_from: Some("costs"),
+        schema_fn: || {
+            statistics_table_schema(
+                &COSTS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_hydros",
+        csv_label: Some("statistics_hydros"),
+        metadata_from: Some("hydros"),
+        schema_fn: || {
+            statistics_table_schema(
+                &HYDROS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_system_hydros",
+        csv_label: Some("statistics_system_hydros"),
+        metadata_from: Some("hydros"),
+        schema_fn: || {
+            statistics_table_schema(
+                &HYDROS_STATISTICS,
+                TableKind::System,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_hydro_bus_generation",
+        csv_label: Some("statistics_hydro_bus_generation"),
+        metadata_from: Some("hydro_bus_generation"),
+        schema_fn: || {
+            statistics_table_schema(
+                &HYDRO_BUS_GENERATION_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_by_bus_hydro_bus_generation",
+        csv_label: Some("statistics_by_bus_hydro_bus_generation"),
+        metadata_from: Some("hydro_bus_generation"),
+        schema_fn: || {
+            statistics_table_schema(
+                &HYDRO_BUS_GENERATION_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_thermals",
+        csv_label: Some("statistics_thermals"),
+        metadata_from: Some("thermals"),
+        schema_fn: || {
+            statistics_table_schema(
+                &THERMALS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_by_bus_thermals",
+        csv_label: Some("statistics_by_bus_thermals"),
+        metadata_from: Some("thermals"),
+        schema_fn: || {
+            statistics_table_schema(
+                &THERMALS_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_system_thermals",
+        csv_label: Some("statistics_system_thermals"),
+        metadata_from: Some("thermals"),
+        schema_fn: || {
+            statistics_table_schema(
+                &THERMALS_STATISTICS,
+                TableKind::System,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_exchanges",
+        csv_label: Some("statistics_exchanges"),
+        metadata_from: Some("exchanges"),
+        schema_fn: || {
+            statistics_table_schema(
+                &EXCHANGES_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_system_exchanges",
+        csv_label: Some("statistics_system_exchanges"),
+        metadata_from: Some("exchanges"),
+        schema_fn: || {
+            statistics_table_schema(
+                &EXCHANGES_STATISTICS,
+                TableKind::System,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_buses",
+        csv_label: Some("statistics_buses"),
+        metadata_from: Some("buses"),
+        schema_fn: || {
+            statistics_table_schema(
+                &BUSES_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_system_buses",
+        csv_label: Some("statistics_system_buses"),
+        metadata_from: Some("buses"),
+        schema_fn: || {
+            statistics_table_schema(
+                &BUSES_STATISTICS,
+                TableKind::System,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_pumping_stations",
+        csv_label: Some("statistics_pumping_stations"),
+        metadata_from: Some("pumping_stations"),
+        schema_fn: || {
+            statistics_table_schema(
+                &PUMPING_STATIONS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_by_bus_pumping_stations",
+        csv_label: Some("statistics_by_bus_pumping_stations"),
+        metadata_from: Some("pumping_stations"),
+        schema_fn: || {
+            statistics_table_schema(
+                &PUMPING_STATIONS_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_system_pumping_stations",
+        csv_label: Some("statistics_system_pumping_stations"),
+        metadata_from: Some("pumping_stations"),
+        schema_fn: || {
+            statistics_table_schema(
+                &PUMPING_STATIONS_STATISTICS,
+                TableKind::System,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_contracts",
+        csv_label: Some("statistics_contracts"),
+        metadata_from: Some("contracts"),
+        schema_fn: || {
+            statistics_table_schema(
+                &CONTRACTS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_by_bus_contracts",
+        csv_label: Some("statistics_by_bus_contracts"),
+        metadata_from: Some("contracts"),
+        schema_fn: || {
+            statistics_table_schema(
+                &CONTRACTS_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_system_contracts",
+        csv_label: Some("statistics_system_contracts"),
+        metadata_from: Some("contracts"),
+        schema_fn: || {
+            statistics_table_schema(
+                &CONTRACTS_STATISTICS,
+                TableKind::System,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_non_controllables",
+        csv_label: Some("statistics_non_controllables"),
+        metadata_from: Some("non_controllables"),
+        schema_fn: || {
+            statistics_table_schema(
+                &NON_CONTROLLABLES_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_by_bus_non_controllables",
+        csv_label: Some("statistics_by_bus_non_controllables"),
+        metadata_from: Some("non_controllables"),
+        schema_fn: || {
+            statistics_table_schema(
+                &NON_CONTROLLABLES_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_system_non_controllables",
+        csv_label: Some("statistics_system_non_controllables"),
+        metadata_from: Some("non_controllables"),
+        schema_fn: || {
+            statistics_table_schema(
+                &NON_CONTROLLABLES_STATISTICS,
+                TableKind::System,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_in_transit",
+        csv_label: Some("statistics_in_transit"),
+        metadata_from: Some("in_transit"),
+        schema_fn: || {
+            statistics_table_schema(
+                &IN_TRANSIT_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_generic_violations",
+        csv_label: Some("statistics_generic_violations"),
+        metadata_from: Some("generic_violations"),
+        schema_fn: || {
+            statistics_table_schema(
+                &GENERIC_VIOLATIONS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_anticipated_lanes",
+        csv_label: Some("statistics_anticipated_lanes"),
+        metadata_from: Some("anticipated_lanes"),
+        schema_fn: || {
+            statistics_table_schema(
+                &ANTICIPATED_LANES_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_anticipated_in_transit",
+        csv_label: Some("statistics_anticipated_in_transit"),
+        metadata_from: Some("anticipated_in_transit"),
+        schema_fn: || {
+            statistics_table_schema(
+                &ANTICIPATED_IN_TRANSIT_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "statistics_scenario_summary",
+        csv_label: Some("statistics_scenario_summary"),
+        metadata_from: Some("scenario_summary"),
+        schema_fn: || {
+            statistics_table_schema(
+                &SCENARIO_SUMMARY_STATISTICS,
+                TableKind::Summary,
+                StatisticsTree::Simulation,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_costs",
+        csv_label: None,
+        metadata_from: Some("costs"),
+        schema_fn: || {
+            statistics_table_schema(
+                &COSTS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_hydros",
+        csv_label: None,
+        metadata_from: Some("hydros"),
+        schema_fn: || {
+            statistics_table_schema(
+                &HYDROS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_system_hydros",
+        csv_label: None,
+        metadata_from: Some("hydros"),
+        schema_fn: || {
+            statistics_table_schema(
+                &HYDROS_STATISTICS,
+                TableKind::System,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_hydro_bus_generation",
+        csv_label: None,
+        metadata_from: Some("hydro_bus_generation"),
+        schema_fn: || {
+            statistics_table_schema(
+                &HYDRO_BUS_GENERATION_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_by_bus_hydro_bus_generation",
+        csv_label: None,
+        metadata_from: Some("hydro_bus_generation"),
+        schema_fn: || {
+            statistics_table_schema(
+                &HYDRO_BUS_GENERATION_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_thermals",
+        csv_label: None,
+        metadata_from: Some("thermals"),
+        schema_fn: || {
+            statistics_table_schema(
+                &THERMALS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_by_bus_thermals",
+        csv_label: None,
+        metadata_from: Some("thermals"),
+        schema_fn: || {
+            statistics_table_schema(
+                &THERMALS_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_system_thermals",
+        csv_label: None,
+        metadata_from: Some("thermals"),
+        schema_fn: || {
+            statistics_table_schema(
+                &THERMALS_STATISTICS,
+                TableKind::System,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_exchanges",
+        csv_label: None,
+        metadata_from: Some("exchanges"),
+        schema_fn: || {
+            statistics_table_schema(
+                &EXCHANGES_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_system_exchanges",
+        csv_label: None,
+        metadata_from: Some("exchanges"),
+        schema_fn: || {
+            statistics_table_schema(
+                &EXCHANGES_STATISTICS,
+                TableKind::System,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_buses",
+        csv_label: None,
+        metadata_from: Some("buses"),
+        schema_fn: || {
+            statistics_table_schema(
+                &BUSES_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_system_buses",
+        csv_label: None,
+        metadata_from: Some("buses"),
+        schema_fn: || {
+            statistics_table_schema(
+                &BUSES_STATISTICS,
+                TableKind::System,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_pumping_stations",
+        csv_label: None,
+        metadata_from: Some("pumping_stations"),
+        schema_fn: || {
+            statistics_table_schema(
+                &PUMPING_STATIONS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_by_bus_pumping_stations",
+        csv_label: None,
+        metadata_from: Some("pumping_stations"),
+        schema_fn: || {
+            statistics_table_schema(
+                &PUMPING_STATIONS_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_system_pumping_stations",
+        csv_label: None,
+        metadata_from: Some("pumping_stations"),
+        schema_fn: || {
+            statistics_table_schema(
+                &PUMPING_STATIONS_STATISTICS,
+                TableKind::System,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_contracts",
+        csv_label: None,
+        metadata_from: Some("contracts"),
+        schema_fn: || {
+            statistics_table_schema(
+                &CONTRACTS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_by_bus_contracts",
+        csv_label: None,
+        metadata_from: Some("contracts"),
+        schema_fn: || {
+            statistics_table_schema(
+                &CONTRACTS_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_system_contracts",
+        csv_label: None,
+        metadata_from: Some("contracts"),
+        schema_fn: || {
+            statistics_table_schema(
+                &CONTRACTS_STATISTICS,
+                TableKind::System,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_non_controllables",
+        csv_label: None,
+        metadata_from: Some("non_controllables"),
+        schema_fn: || {
+            statistics_table_schema(
+                &NON_CONTROLLABLES_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_by_bus_non_controllables",
+        csv_label: None,
+        metadata_from: Some("non_controllables"),
+        schema_fn: || {
+            statistics_table_schema(
+                &NON_CONTROLLABLES_STATISTICS,
+                TableKind::ByBus,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_system_non_controllables",
+        csv_label: None,
+        metadata_from: Some("non_controllables"),
+        schema_fn: || {
+            statistics_table_schema(
+                &NON_CONTROLLABLES_STATISTICS,
+                TableKind::System,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_in_transit",
+        csv_label: None,
+        metadata_from: Some("in_transit"),
+        schema_fn: || {
+            statistics_table_schema(
+                &IN_TRANSIT_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_generic_violations",
+        csv_label: None,
+        metadata_from: Some("generic_violations"),
+        schema_fn: || {
+            statistics_table_schema(
+                &GENERIC_VIOLATIONS_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_anticipated_lanes",
+        csv_label: None,
+        metadata_from: Some("anticipated_lanes"),
+        schema_fn: || {
+            statistics_table_schema(
+                &ANTICIPATED_LANES_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_anticipated_in_transit",
+        csv_label: None,
+        metadata_from: Some("anticipated_in_transit"),
+        schema_fn: || {
+            statistics_table_schema(
+                &ANTICIPATED_IN_TRANSIT_STATISTICS,
+                TableKind::Entity,
+                StatisticsTree::ForwardPasses,
+            )
+        },
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_statistics_summary",
+        csv_label: None,
+        metadata_from: Some("scenario_summary"),
+        schema_fn: || {
+            statistics_table_schema(
+                &SCENARIO_SUMMARY_STATISTICS,
+                TableKind::Summary,
+                StatisticsTree::ForwardPasses,
+            )
+        },
     },
 ];
 
@@ -2887,7 +3677,7 @@ mod tests {
     /// the same change.
     #[test]
     fn output_schema_registry_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_SCHEMA_COUNT: usize = 58;
+        const EXPECTED_SCHEMA_COUNT: usize = 110;
         assert_eq!(
             OUTPUT_SCHEMAS.len(),
             EXPECTED_SCHEMA_COUNT,
@@ -2916,6 +3706,104 @@ mod tests {
                 entry.name
             );
             seen_names.push(entry.name);
+        }
+    }
+
+    #[test]
+    fn simulation_statistics_rows_take_the_engine_schema_and_their_raw_family_metadata() {
+        use std::path::Path;
+
+        use crate::output::file_registry::OUTPUT_FILES;
+        use crate::output::statistics::{RawLayout, STATISTICS_FAMILIES, statistics_table_file};
+
+        let file_row = |path: &str| {
+            OUTPUT_FILES
+                .iter()
+                .find(|row| row.path == path)
+                .unwrap_or_else(|| panic!("{path}: no OUTPUT_FILES row"))
+        };
+        for family in STATISTICS_FAMILIES {
+            let raw = match family.layout {
+                RawLayout::ScenarioPartitions => {
+                    file_row(&format!("simulation/{}", family.subpath))
+                }
+                RawLayout::ScenarioRows => {
+                    file_row(&format!("simulation/{}.parquet", family.subpath))
+                }
+            };
+            for kind in family.table_kinds() {
+                let path = statistics_table_file(
+                    Path::new(""),
+                    StatisticsTree::Simulation,
+                    kind,
+                    family.subpath,
+                    None,
+                )
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+                let name = file_row(&path).schema;
+                let entry = schema_entry(name).unwrap_or_else(|| panic!("{name}: no row"));
+                assert_eq!(entry.metadata_from, Some(raw.schema), "{name}");
+                assert_eq!(entry.csv_label, Some(name), "{name}");
+                assert_eq!(
+                    (entry.schema_fn)().fields(),
+                    statistics_table_schema(family, kind, StatisticsTree::Simulation).fields(),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn forward_statistics_rows_take_the_engine_schema_and_their_raw_family_metadata() {
+        use std::path::Path;
+
+        use crate::output::file_registry::OUTPUT_FILES;
+        use crate::output::statistics::{RawLayout, STATISTICS_FAMILIES, statistics_table_file};
+
+        let file_row = |path: &str| {
+            OUTPUT_FILES
+                .iter()
+                .find(|row| row.path == path)
+                .unwrap_or_else(|| panic!("{path}: no OUTPUT_FILES row"))
+        };
+        for family in STATISTICS_FAMILIES {
+            let raw = match family.layout {
+                RawLayout::ScenarioPartitions => {
+                    file_row(&format!("simulation/{}", family.subpath))
+                }
+                RawLayout::ScenarioRows => {
+                    file_row(&format!("simulation/{}.parquet", family.subpath))
+                }
+            };
+            for kind in family.table_kinds() {
+                let file = statistics_table_file(
+                    Path::new(""),
+                    StatisticsTree::ForwardPasses,
+                    kind,
+                    family.subpath,
+                    Some(1),
+                );
+                let path = file
+                    .parent()
+                    .and_then(Path::parent)
+                    .expect("a dataset directory")
+                    .iter()
+                    .map(|part| part.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let name = file_row(&path).schema;
+                let entry = schema_entry(name).unwrap_or_else(|| panic!("{name}: no row"));
+                assert_eq!(entry.metadata_from, Some(raw.schema), "{name}");
+                assert_eq!(entry.csv_label, None, "{name}");
+                assert_eq!(
+                    (entry.schema_fn)().fields(),
+                    statistics_table_schema(family, kind, StatisticsTree::ForwardPasses).fields(),
+                    "{name}"
+                );
+            }
         }
     }
 
@@ -3070,6 +3958,10 @@ mod tests {
                 "generation_cost",
                 "anticipated_committed_mw",
                 "anticipated_decision_mw",
+                "min_generation_marginal_cost_per_mwh",
+                "max_generation_benefit_per_mwh",
+                "anticipated_decision_benefit_per_mwh",
+                "anticipated_committed_benefit_per_mwh",
             ]
         );
         assert!(is_nullable(&schema, "block_id"));
@@ -3162,14 +4054,11 @@ mod tests {
             ["generation_mw", "generation_mwh", "generation_cost"]
         );
         for (table, keys) in [
-            (
-                AggregatedTable::ByBus,
-                &["stage_id", "block_id", "bus_id"][..],
-            ),
-            (AggregatedTable::System, &["stage_id", "block_id"][..]),
+            (TableKind::ByBus, &["stage_id", "block_id", "bus_id"][..]),
+            (TableKind::System, &["stage_id", "block_id"][..]),
         ] {
             for tree in TREES {
-                let schema = aggregated_statistics_schema(thermals, table, tree);
+                let schema = statistics_table_schema(thermals, table, tree);
                 let mut expected = vec![
                     ("statistic", DataType::Utf8, false),
                     ("quantile", DataType::Float64, true),
@@ -3198,18 +4087,10 @@ mod tests {
             for tree in TREES {
                 let mut schemas = vec![with_statistic_identity(family, tree)];
                 if family.by_bus.is_some() {
-                    schemas.push(aggregated_statistics_schema(
-                        family,
-                        AggregatedTable::ByBus,
-                        tree,
-                    ));
+                    schemas.push(statistics_table_schema(family, TableKind::ByBus, tree));
                 }
                 if family.system {
-                    schemas.push(aggregated_statistics_schema(
-                        family,
-                        AggregatedTable::System,
-                        tree,
-                    ));
+                    schemas.push(statistics_table_schema(family, TableKind::System, tree));
                 }
                 for schema in schemas {
                     let mut names = field_names(&schema);

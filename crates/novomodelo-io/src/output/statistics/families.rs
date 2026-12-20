@@ -2,9 +2,10 @@ use arrow::datatypes::Schema;
 
 use super::ColumnRule;
 use crate::output::schemas::{
-    ANTICIPATED_LANES_RULES, BUSES_RULES, CONTRACTS_RULES, COSTS_RULES, EXCHANGES_RULES,
-    GENERIC_VIOLATIONS_RULES, HYDRO_BUS_GENERATION_RULES, HYDROS_RULES, IN_TRANSIT_RULES,
-    NON_CONTROLLABLES_RULES, PUMPING_STATIONS_RULES, SCENARIO_SUMMARY_RULES, THERMALS_RULES,
+    ANTICIPATED_IN_TRANSIT_RULES, ANTICIPATED_LANES_RULES, BUSES_RULES, CONTRACTS_RULES,
+    COSTS_RULES, EXCHANGES_RULES, GENERIC_VIOLATIONS_RULES, HYDRO_BUS_GENERATION_RULES,
+    HYDROS_RULES, IN_TRANSIT_RULES, NON_CONTROLLABLES_RULES, PUMPING_STATIONS_RULES,
+    SCENARIO_SUMMARY_RULES, THERMALS_RULES, build_anticipated_in_transit_schema,
     build_anticipated_lanes_schema, build_buses_schema, build_contracts_schema, build_costs_schema,
     build_exchanges_schema, build_generic_violations_schema, build_hydro_bus_generation_schema,
     build_hydros_schema, build_in_transit_schema, build_non_controllables_schema,
@@ -46,11 +47,24 @@ pub(crate) enum StatisticsTree {
     ForwardPasses,
 }
 
-/// The cross-entity tables of a family, written under `by_bus/` and `system/`.
+/// The four statistics tables: per entity, summed per bus, summed over the system, and the scenario summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AggregatedTable {
+pub(crate) enum TableKind {
+    Entity,
     ByBus,
     System,
+    Summary,
+}
+
+impl TableKind {
+    /// The key columns the table is sorted by, written with and recorded under.
+    pub(crate) fn key_columns(self, family: &FamilyStatistics) -> &'static [&'static str] {
+        match self {
+            Self::Entity | Self::Summary => family.keys,
+            Self::ByBus => &["stage_id", "block_id", "bus_id"],
+            Self::System => &["stage_id", "block_id"],
+        }
+    }
 }
 
 /// Why a non-key column is dropped from the statistics output.
@@ -80,6 +94,7 @@ pub(crate) enum FamilyExclusion {
     SeedFamily,
     StateFamily,
     PathFamily,
+    SolveDependentFamily,
 }
 
 impl FamilyExclusion {
@@ -89,6 +104,7 @@ impl FamilyExclusion {
             Self::SeedFamily => "seed_family",
             Self::StateFamily => "state_family",
             Self::PathFamily => "path_family",
+            Self::SolveDependentFamily => "solve_dependent_family",
         }
     }
 }
@@ -110,163 +126,221 @@ pub(crate) struct FamilyStatistics {
     pub(crate) system: bool,
 }
 
+impl FamilyStatistics {
+    /// The family's tables, in the order the engine hands them to its sink.
+    pub(crate) fn table_kinds(&self) -> Vec<TableKind> {
+        if self.layout == RawLayout::ScenarioRows {
+            return vec![TableKind::Summary];
+        }
+        let mut kinds = vec![TableKind::Entity];
+        if self.by_bus.is_some() {
+            kinds.push(TableKind::ByBus);
+        }
+        if self.system {
+            kinds.push(TableKind::System);
+        }
+        kinds
+    }
+}
+
 pub(crate) const EXCLUDED_FAMILIES: &[(&str, FamilyExclusion)] = &[
     ("generic_activation", FamilyExclusion::BooleanFamily),
     ("transit_seed", FamilyExclusion::SeedFamily),
     ("inflow_lags", FamilyExclusion::StateFamily),
     ("paths", FamilyExclusion::PathFamily),
+    ("fpha_active_planes", FamilyExclusion::SolveDependentFamily),
+    ("cut_weights", FamilyExclusion::SolveDependentFamily),
 ];
 
+pub(crate) const COSTS_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "costs",
+    schema: build_costs_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id"],
+    accompanying: &[],
+    excluded: &[],
+    rules: COSTS_RULES,
+    by_bus: None,
+    system: false,
+};
+
+pub(crate) const HYDROS_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "hydros",
+    schema: build_hydros_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "hydro_id"],
+    accompanying: &[],
+    excluded: &[
+        ("storage_binding_code", ColumnExclusion::CodeColumn),
+        ("operative_state_code", ColumnExclusion::CodeColumn),
+    ],
+    rules: HYDROS_RULES,
+    by_bus: None,
+    system: true,
+};
+
+pub(crate) const HYDRO_BUS_GENERATION_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "hydro_bus_generation",
+    schema: build_hydro_bus_generation_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "hydro_id", "bus_id"],
+    accompanying: &[],
+    excluded: &[],
+    rules: HYDRO_BUS_GENERATION_RULES,
+    by_bus: Some(BusSource::RowColumn("bus_id")),
+    system: false,
+};
+
+pub(crate) const THERMALS_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "thermals",
+    schema: build_thermals_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "thermal_id"],
+    accompanying: &[],
+    excluded: &[
+        ("is_anticipated", ColumnExclusion::BooleanColumn),
+        ("operative_state_code", ColumnExclusion::CodeColumn),
+    ],
+    rules: THERMALS_RULES,
+    by_bus: Some(BusSource::OwningBus(EntityKind::Thermal)),
+    system: true,
+};
+
+pub(crate) const EXCHANGES_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "exchanges",
+    schema: build_exchanges_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "line_id"],
+    accompanying: &[],
+    excluded: &[("operative_state_code", ColumnExclusion::CodeColumn)],
+    rules: EXCHANGES_RULES,
+    by_bus: None,
+    system: true,
+};
+
+pub(crate) const BUSES_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "buses",
+    schema: build_buses_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "bus_id"],
+    accompanying: &[],
+    excluded: &[],
+    rules: BUSES_RULES,
+    by_bus: None,
+    system: true,
+};
+
+pub(crate) const PUMPING_STATIONS_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "pumping_stations",
+    schema: build_pumping_stations_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "pumping_station_id"],
+    accompanying: &[],
+    excluded: &[("operative_state_code", ColumnExclusion::CodeColumn)],
+    rules: PUMPING_STATIONS_RULES,
+    by_bus: Some(BusSource::OwningBus(EntityKind::PumpingStation)),
+    system: true,
+};
+
+pub(crate) const CONTRACTS_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "contracts",
+    schema: build_contracts_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "contract_id"],
+    accompanying: &[],
+    excluded: &[("operative_state_code", ColumnExclusion::CodeColumn)],
+    rules: CONTRACTS_RULES,
+    by_bus: Some(BusSource::OwningBus(EntityKind::Contract)),
+    system: true,
+};
+
+pub(crate) const NON_CONTROLLABLES_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "non_controllables",
+    schema: build_non_controllables_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "non_controllable_id"],
+    accompanying: &[],
+    excluded: &[("operative_state_code", ColumnExclusion::CodeColumn)],
+    rules: NON_CONTROLLABLES_RULES,
+    by_bus: Some(BusSource::OwningBus(EntityKind::NonControllable)),
+    system: true,
+};
+
+pub(crate) const IN_TRANSIT_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "in_transit",
+    schema: build_in_transit_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "hydro_id", "lag"],
+    accompanying: &["arrival_start_date", "arrival_end_date"],
+    excluded: &[],
+    rules: IN_TRANSIT_RULES,
+    by_bus: None,
+    system: false,
+};
+
+pub(crate) const GENERIC_VIOLATIONS_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "violations/generic",
+    schema: build_generic_violations_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "block_id", "constraint_id"],
+    accompanying: &[],
+    excluded: &[],
+    rules: GENERIC_VIOLATIONS_RULES,
+    by_bus: None,
+    system: false,
+};
+
+pub(crate) const ANTICIPATED_LANES_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "anticipated_lanes",
+    schema: build_anticipated_lanes_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "thermal_id", "delivery_start_date"],
+    accompanying: &["delivery_end_date"],
+    excluded: &[],
+    rules: ANTICIPATED_LANES_RULES,
+    by_bus: None,
+    system: false,
+};
+
+pub(crate) const ANTICIPATED_IN_TRANSIT_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "anticipated_in_transit",
+    schema: build_anticipated_in_transit_schema,
+    layout: RawLayout::ScenarioPartitions,
+    keys: &["stage_id", "thermal_id", "delivery_start_date"],
+    accompanying: &["delivery_end_date"],
+    excluded: &[],
+    rules: ANTICIPATED_IN_TRANSIT_RULES,
+    by_bus: None,
+    system: false,
+};
+
+pub(crate) const SCENARIO_SUMMARY_STATISTICS: FamilyStatistics = FamilyStatistics {
+    subpath: "scenario_summary",
+    schema: scenario_summary_schema,
+    layout: RawLayout::ScenarioRows,
+    keys: &[],
+    accompanying: &[],
+    excluded: &[("probability", ColumnExclusion::WeightColumn)],
+    rules: SCENARIO_SUMMARY_RULES,
+    by_bus: None,
+    system: false,
+};
+
 pub(crate) const STATISTICS_FAMILIES: &[FamilyStatistics] = &[
-    FamilyStatistics {
-        subpath: "costs",
-        schema: build_costs_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id"],
-        accompanying: &[],
-        excluded: &[],
-        rules: COSTS_RULES,
-        by_bus: None,
-        system: false,
-    },
-    FamilyStatistics {
-        subpath: "hydros",
-        schema: build_hydros_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "hydro_id"],
-        accompanying: &[],
-        excluded: &[
-            ("storage_binding_code", ColumnExclusion::CodeColumn),
-            ("operative_state_code", ColumnExclusion::CodeColumn),
-        ],
-        rules: HYDROS_RULES,
-        by_bus: None,
-        system: true,
-    },
-    FamilyStatistics {
-        subpath: "hydro_bus_generation",
-        schema: build_hydro_bus_generation_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "hydro_id", "bus_id"],
-        accompanying: &[],
-        excluded: &[],
-        rules: HYDRO_BUS_GENERATION_RULES,
-        by_bus: Some(BusSource::RowColumn("bus_id")),
-        system: false,
-    },
-    FamilyStatistics {
-        subpath: "thermals",
-        schema: build_thermals_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "thermal_id"],
-        accompanying: &[],
-        excluded: &[
-            ("is_anticipated", ColumnExclusion::BooleanColumn),
-            ("operative_state_code", ColumnExclusion::CodeColumn),
-        ],
-        rules: THERMALS_RULES,
-        by_bus: Some(BusSource::OwningBus(EntityKind::Thermal)),
-        system: true,
-    },
-    FamilyStatistics {
-        subpath: "exchanges",
-        schema: build_exchanges_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "line_id"],
-        accompanying: &[],
-        excluded: &[("operative_state_code", ColumnExclusion::CodeColumn)],
-        rules: EXCHANGES_RULES,
-        by_bus: None,
-        system: true,
-    },
-    FamilyStatistics {
-        subpath: "buses",
-        schema: build_buses_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "bus_id"],
-        accompanying: &[],
-        excluded: &[],
-        rules: BUSES_RULES,
-        by_bus: None,
-        system: true,
-    },
-    FamilyStatistics {
-        subpath: "pumping_stations",
-        schema: build_pumping_stations_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "pumping_station_id"],
-        accompanying: &[],
-        excluded: &[("operative_state_code", ColumnExclusion::CodeColumn)],
-        rules: PUMPING_STATIONS_RULES,
-        by_bus: Some(BusSource::OwningBus(EntityKind::PumpingStation)),
-        system: true,
-    },
-    FamilyStatistics {
-        subpath: "contracts",
-        schema: build_contracts_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "contract_id"],
-        accompanying: &[],
-        excluded: &[("operative_state_code", ColumnExclusion::CodeColumn)],
-        rules: CONTRACTS_RULES,
-        by_bus: Some(BusSource::OwningBus(EntityKind::Contract)),
-        system: true,
-    },
-    FamilyStatistics {
-        subpath: "non_controllables",
-        schema: build_non_controllables_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "non_controllable_id"],
-        accompanying: &[],
-        excluded: &[("operative_state_code", ColumnExclusion::CodeColumn)],
-        rules: NON_CONTROLLABLES_RULES,
-        by_bus: Some(BusSource::OwningBus(EntityKind::NonControllable)),
-        system: true,
-    },
-    FamilyStatistics {
-        subpath: "in_transit",
-        schema: build_in_transit_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "hydro_id", "lag"],
-        accompanying: &["arrival_start_date", "arrival_end_date"],
-        excluded: &[],
-        rules: IN_TRANSIT_RULES,
-        by_bus: None,
-        system: false,
-    },
-    FamilyStatistics {
-        subpath: "violations/generic",
-        schema: build_generic_violations_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "block_id", "constraint_id"],
-        accompanying: &[],
-        excluded: &[],
-        rules: GENERIC_VIOLATIONS_RULES,
-        by_bus: None,
-        system: false,
-    },
-    FamilyStatistics {
-        subpath: "anticipated_lanes",
-        schema: build_anticipated_lanes_schema,
-        layout: RawLayout::ScenarioPartitions,
-        keys: &["stage_id", "thermal_id", "delivery_start_date"],
-        accompanying: &["delivery_end_date"],
-        excluded: &[],
-        rules: ANTICIPATED_LANES_RULES,
-        by_bus: None,
-        system: false,
-    },
-    FamilyStatistics {
-        subpath: "scenario_summary",
-        schema: scenario_summary_schema,
-        layout: RawLayout::ScenarioRows,
-        keys: &[],
-        accompanying: &[],
-        excluded: &[("probability", ColumnExclusion::WeightColumn)],
-        rules: SCENARIO_SUMMARY_RULES,
-        by_bus: None,
-        system: false,
-    },
+    COSTS_STATISTICS,
+    HYDROS_STATISTICS,
+    HYDRO_BUS_GENERATION_STATISTICS,
+    THERMALS_STATISTICS,
+    EXCHANGES_STATISTICS,
+    BUSES_STATISTICS,
+    PUMPING_STATIONS_STATISTICS,
+    CONTRACTS_STATISTICS,
+    NON_CONTROLLABLES_STATISTICS,
+    IN_TRANSIT_STATISTICS,
+    GENERIC_VIOLATIONS_STATISTICS,
+    ANTICIPATED_LANES_STATISTICS,
+    ANTICIPATED_IN_TRANSIT_STATISTICS,
+    SCENARIO_SUMMARY_STATISTICS,
 ];
 
 #[cfg(test)]
@@ -275,8 +349,12 @@ mod tests {
     use arrow::datatypes::DataType;
 
     use super::{
-        BusSource, ColumnExclusion, EXCLUDED_FAMILIES, EntityKind, FamilyStatistics, RawLayout,
-        STATISTICS_FAMILIES,
+        ANTICIPATED_IN_TRANSIT_STATISTICS, ANTICIPATED_LANES_STATISTICS, BUSES_STATISTICS,
+        BusSource, CONTRACTS_STATISTICS, COSTS_STATISTICS, ColumnExclusion, EXCHANGES_STATISTICS,
+        EXCLUDED_FAMILIES, EntityKind, FamilyStatistics, GENERIC_VIOLATIONS_STATISTICS,
+        HYDRO_BUS_GENERATION_STATISTICS, HYDROS_STATISTICS, IN_TRANSIT_STATISTICS,
+        NON_CONTROLLABLES_STATISTICS, PUMPING_STATIONS_STATISTICS, RawLayout,
+        SCENARIO_SUMMARY_STATISTICS, STATISTICS_FAMILIES, THERMALS_STATISTICS, TableKind,
     };
     use crate::output::simulation_writer::simulation_family_subpaths;
     use crate::output::statistics::{BlockRule, EntityRule};
@@ -474,6 +552,133 @@ mod tests {
     }
 
     #[test]
+    fn the_dual_export_columns_carry_their_published_rules() {
+        use BlockRule::{
+            HoursWeightedMean as Hwm, NotAggregated, Stage,
+            StageElseHoursWeightedMean as StageElseHwm,
+        };
+        use EntityRule::{NotAggregated as NoEntity, Sum as EntitySum};
+
+        let table: &[(&str, &[&str], BlockRule, EntityRule)] = &[
+            (
+                "hydros",
+                &[
+                    "min_outflow_marginal_cost_per_hm3",
+                    "max_outflow_benefit_per_hm3",
+                    "min_turbined_marginal_cost_per_hm3",
+                    "max_turbined_benefit_per_hm3",
+                    "min_generation_marginal_cost_per_mwh",
+                    "max_generation_benefit_per_mwh",
+                ],
+                Hwm,
+                NoEntity,
+            ),
+            (
+                "hydros",
+                &[
+                    "min_storage_marginal_cost_per_hm3",
+                    "max_storage_benefit_per_hm3",
+                    "filling_target_marginal_cost_per_hm3",
+                ],
+                Stage,
+                NoEntity,
+            ),
+            (
+                "hydros",
+                &["evaporation_marginal_cost_per_hm3"],
+                StageElseHwm,
+                NoEntity,
+            ),
+            (
+                "hydro_bus_generation",
+                &[
+                    "min_turbined_marginal_cost_per_hm3",
+                    "max_turbined_benefit_per_hm3",
+                    "min_generation_marginal_cost_per_mwh",
+                    "max_generation_benefit_per_mwh",
+                ],
+                Hwm,
+                NoEntity,
+            ),
+            (
+                "thermals",
+                &[
+                    "min_generation_marginal_cost_per_mwh",
+                    "max_generation_benefit_per_mwh",
+                ],
+                Hwm,
+                NoEntity,
+            ),
+            (
+                "thermals",
+                &[
+                    "anticipated_decision_benefit_per_mwh",
+                    "anticipated_committed_benefit_per_mwh",
+                ],
+                Stage,
+                NoEntity,
+            ),
+            (
+                "exchanges",
+                &["direct_capacity_mw", "reverse_capacity_mw"],
+                Hwm,
+                EntitySum,
+            ),
+            (
+                "exchanges",
+                &[
+                    "loading_percent",
+                    "direct_exchange_benefit_per_mwh",
+                    "reverse_exchange_benefit_per_mwh",
+                ],
+                Hwm,
+                NoEntity,
+            ),
+            (
+                "in_transit",
+                &["in_transit_water_value_per_hm3"],
+                NotAggregated,
+                NoEntity,
+            ),
+            (
+                "violations/generic",
+                &["bound_lower_marginal_cost", "bound_upper_benefit"],
+                NotAggregated,
+                NoEntity,
+            ),
+            (
+                "anticipated_lanes",
+                &["anticipated_decision_benefit_per_mwh"],
+                NotAggregated,
+                NoEntity,
+            ),
+            (
+                "anticipated_in_transit",
+                &["committed_mw", "committed_benefit_per_mwh"],
+                NotAggregated,
+                NoEntity,
+            ),
+        ];
+        for &(subpath, columns, block, entity) in table {
+            for &column in columns {
+                assert_eq!(
+                    rule_of(subpath, column),
+                    Some((block, entity)),
+                    "{subpath}.{column}"
+                );
+            }
+        }
+
+        let in_transit = family("anticipated_in_transit");
+        assert_eq!(
+            in_transit.keys,
+            ["stage_id", "thermal_id", "delivery_start_date"]
+        );
+        assert_eq!(in_transit.accompanying, ["delivery_end_date"]);
+        assert_eq!(in_transit.rules.len(), 2);
+    }
+
+    #[test]
     fn hydros_and_thermals_rules_read_the_rows_their_column_classes_name() {
         let tables = [
             ("hydros", HYDRO_COLUMN_CLASSES),
@@ -544,6 +749,40 @@ mod tests {
     }
 
     #[test]
+    fn table_kinds_follow_the_layout_bus_source_and_system_flag() {
+        use TableKind::{ByBus, Entity, Summary, System};
+        assert_eq!(COSTS_STATISTICS.table_kinds(), [Entity]);
+        assert_eq!(HYDROS_STATISTICS.table_kinds(), [Entity, System]);
+        assert_eq!(
+            HYDRO_BUS_GENERATION_STATISTICS.table_kinds(),
+            [Entity, ByBus]
+        );
+        assert_eq!(THERMALS_STATISTICS.table_kinds(), [Entity, ByBus, System]);
+        assert_eq!(SCENARIO_SUMMARY_STATISTICS.table_kinds(), [Summary]);
+
+        let named = [
+            COSTS_STATISTICS,
+            HYDROS_STATISTICS,
+            HYDRO_BUS_GENERATION_STATISTICS,
+            THERMALS_STATISTICS,
+            EXCHANGES_STATISTICS,
+            BUSES_STATISTICS,
+            PUMPING_STATIONS_STATISTICS,
+            CONTRACTS_STATISTICS,
+            NON_CONTROLLABLES_STATISTICS,
+            IN_TRANSIT_STATISTICS,
+            GENERIC_VIOLATIONS_STATISTICS,
+            ANTICIPATED_LANES_STATISTICS,
+            ANTICIPATED_IN_TRANSIT_STATISTICS,
+            SCENARIO_SUMMARY_STATISTICS,
+        ];
+        let subpaths = |families: &[FamilyStatistics]| -> Vec<&'static str> {
+            families.iter().map(|f| f.subpath).collect()
+        };
+        assert_eq!(subpaths(STATISTICS_FAMILIES), subpaths(&named));
+    }
+
+    #[test]
     fn exclusion_tokens_are_the_published_vocabulary() {
         let columns: Vec<&str> = [
             ColumnExclusion::CodeColumn,
@@ -561,7 +800,9 @@ mod tests {
                 "boolean_family",
                 "seed_family",
                 "state_family",
-                "path_family"
+                "path_family",
+                "solve_dependent_family",
+                "solve_dependent_family",
             ]
         );
     }

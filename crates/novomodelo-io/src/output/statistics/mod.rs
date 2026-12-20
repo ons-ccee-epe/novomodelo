@@ -13,17 +13,20 @@ mod scenarios;
 mod table_writer;
 mod tile;
 
-use std::fs;
-use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
 pub use context::StatisticsContext;
-use engine::{TableKind, TableResult, compute_tree};
+use engine::{TableResult, compute_tree};
 pub use error::{StatisticsError, StatisticsErrorClass};
 pub(crate) use families::{
-    AggregatedTable, FamilyStatistics, RawLayout, STATISTICS_FAMILIES, StatisticsTree,
+    ANTICIPATED_IN_TRANSIT_STATISTICS, ANTICIPATED_LANES_STATISTICS, BUSES_STATISTICS,
+    CONTRACTS_STATISTICS, COSTS_STATISTICS, EXCHANGES_STATISTICS, FamilyStatistics,
+    GENERIC_VIOLATIONS_STATISTICS, HYDRO_BUS_GENERATION_STATISTICS, HYDROS_STATISTICS,
+    IN_TRANSIT_STATISTICS, NON_CONTROLLABLES_STATISTICS, PUMPING_STATIONS_STATISTICS, RawLayout,
+    SCENARIO_SUMMARY_STATISTICS, STATISTICS_FAMILIES, StatisticsTree, THERMALS_STATISTICS,
+    TableKind,
 };
 use metadata::{
     ExclusionRecord, RunRecord, TableRecord, run_record, statistics_metadata,
@@ -32,14 +35,14 @@ use metadata::{
 pub(crate) use rules::{BlockRule, ColumnRule, EntityRule};
 pub use scenarios::StatisticsWarning;
 use scenarios::{RawTree, resolve_scenario_set};
-use table_writer::{statistics_table_file, write_table};
+use table_writer::write_table;
+pub(crate) use table_writer::{remove_statistics_tree, statistics_root, statistics_table_file};
 use tile::TileWidth;
 
 use super::atomic::ensure_parent_dir;
 use super::error::OutputError;
 use super::forward_pass_writer::read_committed_iterations;
-use super::results_writer::remove_success_marker;
-use super::schemas::{aggregated_statistics_schema, with_statistic_identity};
+use super::schemas::statistics_table_schema;
 
 /// What a statistics run reports besides the files it writes.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,16 +58,16 @@ pub struct StatisticsReport {
 ///
 /// # Errors
 ///
-/// Any [`StatisticsError`] of the raw tree or of a write, and
-/// [`StatisticsError::Io`] when the earlier tree cannot be removed.
+/// Any [`StatisticsError`] of the raw tree or of a write. A failure to remove the
+/// earlier tree is a [`StatisticsError::Write`] of an [`OutputError::IoError`].
 pub fn write_simulation_statistics(
     output_dir: &Path,
     context: &StatisticsContext,
     source_completed_at: &str,
     threads: NonZeroUsize,
 ) -> Result<StatisticsReport, StatisticsError> {
-    let statistics_dir = output_dir.join("simulation").join("statistics");
-    remove_statistics_tree(&statistics_dir)?;
+    let statistics_dir = statistics_root(output_dir, StatisticsTree::Simulation);
+    remove_statistics_tree(output_dir, StatisticsTree::Simulation)?;
 
     let (set, warnings) = resolve_scenario_set(output_dir, RawTree::Simulation)?;
     let mut records = Vec::new();
@@ -95,18 +98,16 @@ pub fn write_simulation_statistics(
 /// # Errors
 ///
 /// Any [`StatisticsError`] of a raw tree or of a write, and [`StatisticsError::Io`]
-/// when the earlier tree cannot be removed or the export's `metadata.json` cannot be read.
+/// when the export's `metadata.json` cannot be read. A failure to remove the earlier
+/// tree is a [`StatisticsError::Write`] of an [`OutputError::IoError`].
 pub fn write_forward_pass_statistics(
     output_dir: &Path,
     context: &StatisticsContext,
     source_completed_at: &str,
     threads: NonZeroUsize,
 ) -> Result<StatisticsReport, StatisticsError> {
-    let statistics_dir = output_dir
-        .join("training")
-        .join("forward_passes")
-        .join("statistics");
-    remove_statistics_tree(&statistics_dir)?;
+    let statistics_dir = statistics_root(output_dir, StatisticsTree::ForwardPasses);
+    remove_statistics_tree(output_dir, StatisticsTree::ForwardPasses)?;
 
     let committed = read_committed_iterations(output_dir).map_err(|error| match error {
         OutputError::IoError { path, source } => StatisticsError::Io { path, source },
@@ -137,18 +138,6 @@ pub fn write_forward_pass_statistics(
     Ok(StatisticsReport { warnings })
 }
 
-fn remove_statistics_tree(statistics_dir: &Path) -> Result<(), StatisticsError> {
-    remove_success_marker(statistics_dir)?;
-    match fs::remove_dir_all(statistics_dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(StatisticsError::Io {
-            path: statistics_dir.to_owned(),
-            source,
-        }),
-    }
-}
-
 fn write_run_metadata(
     statistics_dir: &Path,
     source_completed_at: &str,
@@ -174,22 +163,13 @@ fn write_statistics_table(
     let family = table.family;
     let relative =
         statistics_table_file(Path::new(""), tree, table.kind, family.subpath, iteration);
-    let schema = match table.kind {
-        TableKind::Entity | TableKind::Summary => with_statistic_identity(family, tree),
-        TableKind::ByBus => aggregated_statistics_schema(family, AggregatedTable::ByBus, tree),
-        TableKind::System => aggregated_statistics_schema(family, AggregatedTable::System, tree),
-    };
+    let schema = statistics_table_schema(family, table.kind, tree);
     let rows = write_table(
         &output_dir.join(&relative),
         Arc::new(schema),
         table,
         iteration,
     )?;
-    let keys = match table.kind {
-        TableKind::Entity | TableKind::Summary => family.keys.to_vec(),
-        TableKind::ByBus => vec!["stage_id", "block_id", "bus_id"],
-        TableKind::System => vec!["stage_id", "block_id"],
-    };
     Ok(TableRecord {
         path: relative
             .iter()
@@ -197,7 +177,7 @@ fn write_statistics_table(
             .collect::<Vec<_>>()
             .join("/"),
         family: family.subpath,
-        keys,
+        keys: table.kind.key_columns(family).to_vec(),
         excluded_columns: family
             .excluded
             .iter()

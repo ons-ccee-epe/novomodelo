@@ -84,6 +84,7 @@ use crate::output::schemas::{
 use crate::output::solver_stats_writer::{
     SIMULATION_SOLVER_DIR, SOLVER_ITERATIONS_FILE, SOLVER_RETRY_HISTOGRAM_FILE,
 };
+use crate::output::statistics::{StatisticsTree, remove_statistics_tree};
 
 // Payload types (mirrors solver simulation result types)
 
@@ -1568,7 +1569,8 @@ pub fn write_scenario_summary(
     write_parquet_atomic(&sim_dir.join(SCENARIO_SUMMARY_FILE), &batch)
 }
 
-/// Remove an earlier run's simulation outputs under `output_dir`: every family's
+/// Remove an earlier run's simulation outputs under `output_dir`: the
+/// `simulation/statistics/` tree, its `_SUCCESS` first, every family's
 /// per-scenario partition tree, `solver/iterations.parquet`,
 /// `solver/retry_histogram.parquet`, `paths.parquet`, `scenario_summary.parquet`
 /// and `metadata.json`, plus `solver/` and a nested family's parents when that
@@ -1581,6 +1583,7 @@ pub fn write_scenario_summary(
 /// removed, such as a regular file at a family path or a directory at a file
 /// path: the entry is not one this writer wrote.
 pub fn remove_simulation_outputs(output_dir: &Path) -> Result<(), OutputError> {
+    remove_statistics_tree(output_dir, StatisticsTree::Simulation)?;
     let sim_dir = output_dir.join("simulation");
     for subpath in simulation_family_subpaths() {
         let family_dir = sim_dir.join(subpath);
@@ -5483,6 +5486,12 @@ mod tests {
             "paths.parquet",
             "scenario_summary.parquet",
             "metadata.json",
+            "statistics/hydros.parquet",
+            "statistics/by_bus/thermals.parquet",
+            "statistics/violations/generic.parquet",
+            "statistics/scenario_summary.parquet",
+            "statistics/metadata.json",
+            "statistics/_SUCCESS",
         ];
         let kept = [
             "_SUCCESS",
@@ -5502,6 +5511,7 @@ mod tests {
             "pumping_stations",
             "violations",
             "generic_activation",
+            "statistics",
         ]) {
             assert!(
                 !sim.join(relative).exists(),
@@ -5548,6 +5558,7 @@ mod tests {
             ("costs", false, "costs"),
             ("paths.parquet", true, "paths.parquet"),
             ("solver", false, "solver/iterations.parquet"),
+            ("statistics/_SUCCESS", true, "statistics/_SUCCESS"),
         ] {
             let tmp = tempfile::tempdir().expect("tempdir must succeed");
             let sim = tmp.path().join("simulation");

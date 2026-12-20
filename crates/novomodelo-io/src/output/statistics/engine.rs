@@ -16,17 +16,9 @@ use super::scenarios::{RawTree, ScenarioSet};
 use super::tile::{Tile, TileWidth, WORKING_SET_BOUND_BYTES, plan_tiles, read_tile, tile_width};
 use super::{
     EntityRule, FamilyStatistics, RawLayout, STATISTICS_FAMILIES, StatisticsContext,
-    StatisticsError,
+    StatisticsError, TableKind,
 };
 use crate::output::schemas::SCENARIO_SUMMARY_RULES;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TableKind {
-    Entity,
-    ByBus,
-    System,
-    Summary,
-}
 
 /// The statistics of one output table: `values[measure * rows + row]` in `measures`
 /// order, with one `keys` row and one `sample_count` per output row.
@@ -242,22 +234,33 @@ fn family_tables(
         system: system_plan,
         ..
     } = plan;
-    let mut tables = vec![entity.finish(family, TableKind::Entity, entity_plan.keys, entity_names)];
-    for (kind, grouped) in [
-        (TableKind::ByBus, by_bus.zip(by_bus_plan)),
-        (TableKind::System, system.zip(system_plan)),
-    ] {
-        if let Some((values, plan)) = grouped {
-            tables.push(values.finish(family, kind, plan.keys, summed_names.clone()));
+    let mut entity = Some((entity, entity_plan.keys, entity_names));
+    let mut by_bus = by_bus
+        .zip(by_bus_plan)
+        .map(|(values, plan)| (values, plan.keys, summed_names.clone()));
+    let mut system = system
+        .zip(system_plan)
+        .map(|(values, plan)| (values, plan.keys, summed_names));
+    let mut tables = Vec::new();
+    for kind in family.table_kinds() {
+        let table = match kind {
+            TableKind::Entity => entity.take(),
+            TableKind::ByBus => by_bus.take(),
+            TableKind::System => system.take(),
+            TableKind::Summary => None,
+        };
+        if let Some((values, keys, names)) = table {
+            tables.push(values.finish(family, kind, keys, names));
         }
     }
     Ok(tables)
 }
 
-fn summary_table(set: &ScenarioSet, scratches: &mut [EstimatorScratch]) -> Option<TableResult> {
-    let family = STATISTICS_FAMILIES
-        .iter()
-        .find(|family| family.layout == RawLayout::ScenarioRows)?;
+fn summary_table(
+    family: &'static FamilyStatistics,
+    set: &ScenarioSet,
+    scratches: &mut [EstimatorScratch],
+) -> TableResult {
     let measures = set.summary_columns.len();
     let series = TableSeries {
         rows: 1,
@@ -271,13 +274,14 @@ fn summary_table(set: &ScenarioSet, scratches: &mut [EstimatorScratch]) -> Optio
         .map(|rule| rule.column)
         .collect();
     let no_keys = RecordBatch::from(StructArray::new_empty_fields(1, None));
-    Some(values.finish(family, TableKind::Summary, no_keys, names))
+    values.finish(family, TableKind::Summary, no_keys, names)
 }
 
-/// Computes the statistics tables of `tree` and passes each to `sink`: a family's
-/// entity, by-bus and system tables right after its last tile and before the next
-/// family is read, so no family's results stay in memory while a later one is
-/// tiled, then the scenario summary table.
+/// Computes the statistics tables of `tree` and passes each to `sink`, walking
+/// `STATISTICS_FAMILIES` in order and each family's tables in
+/// [`FamilyStatistics::table_kinds`] order. A family's tables are passed right
+/// after its last tile and before the next family is read, so no family's results
+/// stay in memory while a later one is tiled.
 ///
 /// # Errors
 ///
@@ -298,13 +302,26 @@ where
     let mut scratches: Vec<EstimatorScratch> = (0..threads.get())
         .map(|_| EstimatorScratch::with_capacity(set.ids.len()))
         .collect();
-    for &family in &set.families {
-        let layout = verify_family(output_dir, tree, set, family)?;
-        for table in family_tables(&layout, context, set, threads, width, &mut scratches)? {
-            sink(table)?;
+    for family in STATISTICS_FAMILIES {
+        match family.layout {
+            RawLayout::ScenarioRows => sink(summary_table(family, set, &mut scratches))?,
+            RawLayout::ScenarioPartitions => {
+                if set
+                    .families
+                    .iter()
+                    .any(|read| read.subpath == family.subpath)
+                {
+                    let layout = verify_family(output_dir, tree, set, family)?;
+                    for table in
+                        family_tables(&layout, context, set, threads, width, &mut scratches)?
+                    {
+                        sink(table)?;
+                    }
+                }
+            }
         }
     }
-    summary_table(set, &mut scratches).map_or(Ok(()), sink)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -825,6 +842,46 @@ mod tests {
             received,
             [("hydros", TableKind::Entity), ("hydros", TableKind::System)]
         );
+    }
+
+    #[test]
+    fn the_sink_receives_the_tables_in_family_and_table_kind_order() {
+        let dir = TempDir::new().expect("temp dir");
+        let set = write_tree(&dir, &uniform(&[0, 1, 2]), &FAMILIES, &varied);
+
+        let tables = run(&dir, &set, &study_context(), 2, TileWidth::FromBound).expect("computes");
+
+        let received: Vec<_> = tables.iter().map(|t| (t.family.subpath, t.kind)).collect();
+        assert_eq!(
+            received,
+            [
+                ("hydros", TableKind::Entity),
+                ("hydros", TableKind::System),
+                ("thermals", TableKind::Entity),
+                ("thermals", TableKind::ByBus),
+                ("thermals", TableKind::System),
+                ("buses", TableKind::Entity),
+                ("buses", TableKind::System),
+                ("scenario_summary", TableKind::Summary),
+            ]
+        );
+        let registry: Vec<_> = STATISTICS_FAMILIES
+            .iter()
+            .filter(|family| {
+                family.layout == RawLayout::ScenarioRows
+                    || set
+                        .families
+                        .iter()
+                        .any(|read| read.subpath == family.subpath)
+            })
+            .flat_map(|family| {
+                family
+                    .table_kinds()
+                    .into_iter()
+                    .map(|kind| (family.subpath, kind))
+            })
+            .collect();
+        assert_eq!(received, registry);
     }
 
     #[test]

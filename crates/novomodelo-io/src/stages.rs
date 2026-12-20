@@ -56,6 +56,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use crate::LoadError;
+use crate::compensated_sum::NeumaierSum;
 use crate::schema_reason::SchemaReason;
 use crate::schema_reason::common::CommonReason;
 use crate::schema_reason::stages::{StagesReason, WeightSumDefect};
@@ -1028,28 +1029,18 @@ fn convert_policy_graph(raw: RawPolicyGraph, path: &Path) -> Result<HorizonGraph
 
 /// Scale `weights` in place so they sum to 1.0 within 1 ULP, dividing each by the
 /// Neumaier compensated sum of the slice in its given order; the caller supplies the
-/// slice already in canonical order. The one weight vector normalized today is a
-/// source's out-edge probabilities; within-node weighted opening vectors, when added,
-/// normalize through this same routine unchanged — hence the generic slice rather than
-/// an out-edge-specific signature.
+/// slice already in canonical order.
 ///
 /// # Errors
 ///
 /// [`WeightSumDefect`] when the compensated sum is zero or non-finite — a vector that
 /// cannot be scaled to 1.0.
 fn normalize_weights(weights: &mut [f64]) -> Result<(), WeightSumDefect> {
-    let mut sum = 0.0_f64;
-    let mut compensation = 0.0_f64;
+    let mut sum = NeumaierSum::new();
     for &w in weights.iter() {
-        let t = sum + w;
-        if sum.abs() >= w.abs() {
-            compensation += (sum - t) + w;
-        } else {
-            compensation += (w - t) + sum;
-        }
-        sum = t;
+        sum.add(w);
     }
-    let total = sum + compensation;
+    let total = sum.total();
     if !total.is_finite() {
         return Err(WeightSumDefect::NonFinite);
     }

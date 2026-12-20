@@ -266,6 +266,14 @@ mod tests {
     {
       "name": "paths",
       "reason": "path_family"
+    },
+    {
+      "name": "fpha_active_planes",
+      "reason": "solve_dependent_family"
+    },
+    {
+      "name": "cut_weights",
+      "reason": "solve_dependent_family"
     }
   ],
   "runs": [
@@ -430,6 +438,8 @@ mod tests {
                 {"name": "transit_seed", "reason": "seed_family"},
                 {"name": "inflow_lags", "reason": "state_family"},
                 {"name": "paths", "reason": "path_family"},
+                {"name": "fpha_active_planes", "reason": "solve_dependent_family"},
+                {"name": "cut_weights", "reason": "solve_dependent_family"},
             ])
         );
         let hydros = &parsed["runs"][0]["tables"][0];

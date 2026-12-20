@@ -490,8 +490,8 @@ pub struct SimulationTransitSeedResult {
 /// Generic constraint violation for one (stage, block, constraint) tuple.
 ///
 /// Corresponds to one row in the violations/generic output schema
-/// (output-schemas.md SS5.11). Only entries with non-zero slack values
-/// are included.
+/// (output-schemas.md SS5.11). A stage has one record per generic-constraint row, and a
+/// row whose slack is zero, or that has no slack, is included with zero values.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SimulationGenericViolationResult {
     /// Stage index (0-based).
@@ -654,8 +654,7 @@ pub struct SimulationStageResult {
     /// Empty if no travel-time arc is declared (`n_buckets == 0`).
     pub transit_buckets: Vec<SimulationTransitBucketResult>,
     /// Generic constraint violation records for this stage.
-    /// Empty if no generic constraints exist or no violations occurred.
-    /// Only non-zero violations are included.
+    /// Empty if no generic constraints exist.
     pub generic_violations: Vec<SimulationGenericViolationResult>,
     /// Generic constraint activation records for this stage, one per row its solve bounds.
     pub generic_activation: Vec<SimulationGenericActivationResult>,

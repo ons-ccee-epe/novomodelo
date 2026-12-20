@@ -26,12 +26,14 @@ pub(crate) enum FileFormat {
 
 /// The phase whose writer produces the file. A `Training` or `Simulation` file
 /// is covered by that phase's `_SUCCESS` marker; a `Setup` file, written before
-/// training, by neither.
+/// training, by neither. A `Statistics` file is covered by the `_SUCCESS` of its
+/// tree's `statistics/` directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WritePhase {
     Setup,
     Training,
     Simulation,
+    Statistics,
 }
 
 #[derive(Debug)]
@@ -204,6 +206,188 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
         schema: "scenario_summary",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/costs.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_costs",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/hydros.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_hydros",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/system/hydros.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_system_hydros",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/hydro_bus_generation.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_hydro_bus_generation",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/by_bus/hydro_bus_generation.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_by_bus_hydro_bus_generation",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/thermals.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_thermals",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/by_bus/thermals.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_by_bus_thermals",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/system/thermals.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_system_thermals",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/exchanges.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_exchanges",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/system/exchanges.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_system_exchanges",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/buses.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_buses",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/system/buses.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_system_buses",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/pumping_stations.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_pumping_stations",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/by_bus/pumping_stations.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_by_bus_pumping_stations",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/system/pumping_stations.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_system_pumping_stations",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/contracts.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_contracts",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/by_bus/contracts.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_by_bus_contracts",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/system/contracts.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_system_contracts",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/non_controllables.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_non_controllables",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/by_bus/non_controllables.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_by_bus_non_controllables",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/system/non_controllables.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_system_non_controllables",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/in_transit.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_in_transit",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/violations/generic.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_generic_violations",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/anticipated_lanes.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_anticipated_lanes",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/anticipated_in_transit.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_anticipated_in_transit",
+    },
+    FileRegistryEntry {
+        path: "simulation/statistics/scenario_summary.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "statistics_scenario_summary",
     },
     FileRegistryEntry {
         path: "training/convergence.parquet",
@@ -543,6 +727,240 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         phase: WritePhase::Training,
         schema: "forward_pass_summary",
     },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/costs",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_costs",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/hydros",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_hydros",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/system/hydros",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_system_hydros",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/hydro_bus_generation",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_hydro_bus_generation",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/by_bus/hydro_bus_generation",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_by_bus_hydro_bus_generation",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/thermals",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_thermals",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/by_bus/thermals",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_by_bus_thermals",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/system/thermals",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_system_thermals",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/exchanges",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_exchanges",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/system/exchanges",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_system_exchanges",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/buses",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_buses",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/system/buses",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_system_buses",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/pumping_stations",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_pumping_stations",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/by_bus/pumping_stations",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_by_bus_pumping_stations",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/system/pumping_stations",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_system_pumping_stations",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/contracts",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_contracts",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/by_bus/contracts",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_by_bus_contracts",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/system/contracts",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_system_contracts",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/non_controllables",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_non_controllables",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/by_bus/non_controllables",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_by_bus_non_controllables",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/system/non_controllables",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_system_non_controllables",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/in_transit",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_in_transit",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/violations/generic",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_generic_violations",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/anticipated_lanes",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_anticipated_lanes",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/anticipated_in_transit",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_anticipated_in_transit",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/statistics/summary",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Statistics,
+        schema: "forward_pass_statistics_summary",
+    },
 ];
 
 #[cfg(test)]
@@ -551,9 +969,14 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field};
 
+    use std::path::Path;
+
     use super::*;
     use crate::output::schemas::{OUTPUT_SCHEMAS, schema_entry, with_forward_pass_identity};
     use crate::output::simulation_writer::simulation_family_subpaths;
+    use crate::output::statistics::{
+        RawLayout, STATISTICS_FAMILIES, StatisticsTree, TableKind, statistics_table_file,
+    };
     use crate::validation::structural::input_file_relative_paths;
 
     #[track_caller]
@@ -610,7 +1033,7 @@ mod tests {
 
     #[test]
     fn every_output_file_names_a_registry_schema_and_every_schema_backs_a_file() {
-        const EXPECTED_FILE_COUNT: usize = 60;
+        const EXPECTED_FILE_COUNT: usize = 112;
         let mut problems: Vec<String> = Vec::new();
         if OUTPUT_FILES.len() != EXPECTED_FILE_COUNT {
             problems.push(format!(
@@ -685,6 +1108,131 @@ mod tests {
             problems.push(format!("{extra}: Hive entry that is no simulation family"));
         }
         assert_no_problems("Hive entry", &problems);
+    }
+
+    #[test]
+    fn every_simulation_statistics_table_has_one_registry_row_at_its_writer_path() {
+        let mut problems: Vec<String> = Vec::new();
+        let mut tables = 0;
+        for family in STATISTICS_FAMILIES {
+            let raw_path = match family.layout {
+                RawLayout::ScenarioPartitions => format!("simulation/{}", family.subpath),
+                RawLayout::ScenarioRows => format!("simulation/{}.parquet", family.subpath),
+            };
+            let Some(raw) = unique_file_row(&raw_path, &mut problems) else {
+                continue;
+            };
+            for kind in family.table_kinds() {
+                tables += 1;
+                let path = statistics_table_file(
+                    Path::new(""),
+                    StatisticsTree::Simulation,
+                    kind,
+                    family.subpath,
+                    None,
+                )
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+                let schema = match kind {
+                    TableKind::Entity | TableKind::Summary => format!("statistics_{}", raw.schema),
+                    TableKind::ByBus => format!("statistics_by_bus_{}", raw.schema),
+                    TableKind::System => format!("statistics_system_{}", raw.schema),
+                };
+                let Some(row) = unique_file_row(&path, &mut problems) else {
+                    continue;
+                };
+                if row.layout != FileLayout::File
+                    || row.format != FileFormat::Parquet
+                    || row.phase != WritePhase::Statistics
+                    || row.schema != schema
+                {
+                    problems.push(format!(
+                        "{path}: {row:?}, expected a Parquet File in phase Statistics backed by \
+                         {schema:?}"
+                    ));
+                }
+            }
+        }
+        let statistics_rows = OUTPUT_FILES
+            .iter()
+            .filter(|row| {
+                row.phase == WritePhase::Statistics && row.path.starts_with("simulation/")
+            })
+            .count();
+        if statistics_rows != tables {
+            problems.push(format!(
+                "{statistics_rows} simulation rows in phase Statistics, expected one per table: \
+                 {tables}"
+            ));
+        }
+        assert_no_problems("statistics entry", &problems);
+    }
+
+    #[test]
+    fn every_forward_statistics_table_has_one_registry_row_at_its_dataset_dir() {
+        let mut problems: Vec<String> = Vec::new();
+        let mut tables = 0;
+        for family in STATISTICS_FAMILIES {
+            let raw_path = match family.layout {
+                RawLayout::ScenarioPartitions => format!("simulation/{}", family.subpath),
+                RawLayout::ScenarioRows => format!("simulation/{}.parquet", family.subpath),
+            };
+            let Some(raw) = unique_file_row(&raw_path, &mut problems) else {
+                continue;
+            };
+            for kind in family.table_kinds() {
+                tables += 1;
+                let file = statistics_table_file(
+                    Path::new(""),
+                    StatisticsTree::ForwardPasses,
+                    kind,
+                    family.subpath,
+                    Some(1),
+                );
+                let parts: Vec<String> = file
+                    .iter()
+                    .map(|part| part.to_string_lossy().into_owned())
+                    .collect();
+                let path = parts[..parts.len() - 2].join("/");
+                let schema = match kind {
+                    TableKind::Entity => format!("forward_pass_statistics_{}", raw.schema),
+                    TableKind::ByBus => format!("forward_pass_statistics_by_bus_{}", raw.schema),
+                    TableKind::System => format!("forward_pass_statistics_system_{}", raw.schema),
+                    TableKind::Summary => "forward_pass_statistics_summary".to_owned(),
+                };
+                let Some(row) = unique_file_row(&path, &mut problems) else {
+                    continue;
+                };
+                if row.layout
+                    != (FileLayout::Hive {
+                        partition_by: &["iteration"],
+                    })
+                    || row.format != FileFormat::Parquet
+                    || row.phase != WritePhase::Statistics
+                    || row.schema != schema
+                {
+                    problems.push(format!(
+                        "{path}: {row:?}, expected a Parquet Hive dataset by iteration in phase \
+                         Statistics backed by {schema:?}"
+                    ));
+                }
+            }
+        }
+        let forward_rows = OUTPUT_FILES
+            .iter()
+            .filter(|row| {
+                row.phase == WritePhase::Statistics
+                    && row.path.starts_with("training/forward_passes/statistics/")
+            })
+            .count();
+        if forward_rows != tables {
+            problems.push(format!(
+                "{forward_rows} forward rows in phase Statistics, expected one per table: {tables}"
+            ));
+        }
+        assert_no_problems("forward statistics entry", &problems);
     }
 
     fn unique_file_row(

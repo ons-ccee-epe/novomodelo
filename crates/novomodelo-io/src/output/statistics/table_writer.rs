@@ -1,5 +1,7 @@
 //! The statistics table files: their paths, and one row group per statistic.
 
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,11 +12,39 @@ use arrow::record_batch::RecordBatch;
 
 use super::StatisticsError;
 use super::StatisticsTree;
-use super::engine::{TableKind, TableResult};
+use super::TableKind;
+use super::engine::TableResult;
 use super::estimators::STATISTICS;
 use crate::output::OutputError;
 use crate::output::atomic::write_parquet_batches_atomic;
 use crate::output::parquet_config::STATISTICS_WRITER_PROPERTIES;
+use crate::output::results_writer::remove_success_marker;
+
+/// The directory that holds every table of a statistics tree.
+pub(crate) fn statistics_root(output_dir: &Path, tree: StatisticsTree) -> PathBuf {
+    match tree {
+        StatisticsTree::Simulation => output_dir.join("simulation").join("statistics"),
+        StatisticsTree::ForwardPasses => output_dir
+            .join("training")
+            .join("forward_passes")
+            .join("statistics"),
+    }
+}
+
+/// Removes a statistics tree, its `_SUCCESS` first so that a crash between the two
+/// steps never leaves a marker over a half-removed tree.
+pub(crate) fn remove_statistics_tree(
+    output_dir: &Path,
+    tree: StatisticsTree,
+) -> Result<(), OutputError> {
+    let root = statistics_root(output_dir, tree);
+    remove_success_marker(&root)?;
+    match fs::remove_dir_all(&root) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(OutputError::io(&root, e)),
+    }
+}
 
 /// The file of one statistics table under `output_dir`; `iteration` names the
 /// partition of a forward table and is ignored for a simulation one.
@@ -35,26 +65,13 @@ pub(crate) fn statistics_table_file(
             StatisticsTree::ForwardPasses => "summary".to_owned(),
         },
     };
+    let root = statistics_root(output_dir, tree);
     match tree {
-        StatisticsTree::Simulation => output_dir
-            .join("simulation")
-            .join("statistics")
-            .join(format!("{table}.parquet")),
-        StatisticsTree::ForwardPasses => output_dir
-            .join("training")
-            .join("forward_passes")
-            .join("statistics")
+        StatisticsTree::Simulation => root.join(format!("{table}.parquet")),
+        StatisticsTree::ForwardPasses => root
             .join(table)
             .join(format!("iteration={:04}", iteration.unwrap_or_default()))
             .join("data.parquet"),
-    }
-}
-
-fn sort_keys(result: &TableResult) -> &'static [&'static str] {
-    match result.kind {
-        TableKind::Entity | TableKind::Summary => result.family.keys,
-        TableKind::ByBus => &["stage_id", "block_id", "bus_id"],
-        TableKind::System => &["stage_id", "block_id"],
     }
 }
 
@@ -65,7 +82,9 @@ fn mismatch(result: &TableResult, message: impl Into<String>) -> OutputError {
 #[allow(clippy::cast_possible_truncation)]
 fn sorted_rows(result: &TableResult) -> Result<UInt32Array, OutputError> {
     let rows = result.keys.num_rows();
-    let columns = sort_keys(result)
+    let columns = result
+        .kind
+        .key_columns(result.family)
         .iter()
         .map(|&name| {
             let values = result
@@ -218,10 +237,11 @@ mod tests {
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use tempfile::TempDir;
 
-    use super::{statistics_table_file, write_table};
+    use super::{statistics_root, statistics_table_file, write_table};
     use crate::output::parquet_config::WRITER_PROPERTIES;
     use crate::output::schemas::with_statistic_identity;
-    use crate::output::statistics::engine::{TableKind, TableResult};
+    use crate::output::statistics::TableKind;
+    use crate::output::statistics::engine::TableResult;
     use crate::output::statistics::estimators::STATISTICS;
     use crate::output::statistics::{FamilyStatistics, STATISTICS_FAMILIES, StatisticsTree};
 
@@ -386,6 +406,39 @@ mod tests {
             for (r, &s) in source.iter().enumerate() {
                 assert_eq!(counts.value(r), s as i32);
                 assert_eq!(second.value(r), (5 + s) as f64 + g as f64 / 100.0);
+            }
+        }
+    }
+
+    #[test]
+    fn statistics_root_is_the_parent_tree_of_every_table_file() {
+        let out = Path::new("/out");
+        assert_eq!(
+            statistics_root(out, StatisticsTree::Simulation),
+            Path::new("/out/simulation/statistics")
+        );
+        assert_eq!(
+            statistics_root(out, StatisticsTree::ForwardPasses),
+            Path::new("/out/training/forward_passes/statistics")
+        );
+        for (tree, iteration) in [
+            (StatisticsTree::Simulation, None),
+            (StatisticsTree::ForwardPasses, Some(3)),
+        ] {
+            for kind in [
+                TableKind::Entity,
+                TableKind::ByBus,
+                TableKind::System,
+                TableKind::Summary,
+            ] {
+                for subpath in ["hydros", "violations/generic"] {
+                    let file = statistics_table_file(out, tree, kind, subpath, iteration);
+                    assert!(
+                        file.starts_with(statistics_root(out, tree)),
+                        "{} must lie under the {tree:?} root",
+                        file.display()
+                    );
+                }
             }
         }
     }
