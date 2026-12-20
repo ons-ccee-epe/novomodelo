@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   training iterations it selects (`last`, `every` or `list`) to
   `training/forward_passes/`, in the layout of `simulation/`. It is refused when
   `training.enabled` is false; a failed write stops the run.
+- `exports.statistics` in `config.json` writes statistics across scenarios to
+  `simulation/statistics/` and `training/forward_passes/statistics/`, each
+  refused without its source. A scenario missing an output file is left out,
+  with a warning on stderr. Rerunning a phase removes its earlier statistics.
 - `exports.duals` in `config.json` picks the limit prices a run writes:
   `default`, `selected` (the default plus `families`) or `all`. `selected` and
   `all` need `simulation.enabled` or `exports.forward_passes`.
@@ -64,6 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `exchanges`, `thermals`, `hydros`, `hydro_bus_generation`, `in_transit`,
   `anticipated_lanes` and `violations/generic` gain price columns after the
   existing ones.
+- `training/dictionaries/variables.csv` and `forward_passes.csv` gain
+  `block_aggregation` and `entity_aggregation` columns after the existing ones.
+  They also document the statistics tables, with or without
+  `exports.statistics`.
 
 ### Fixed
 
