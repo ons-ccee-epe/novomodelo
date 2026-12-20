@@ -21,7 +21,6 @@ import pathlib
 import shutil
 
 import pyarrow as pa
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
@@ -162,7 +161,7 @@ def test_python_energy_columns_are_nonzero_on_the_stage_row(
     stage row must hold a value and at least one must be non-zero.
     """
     table = _read_hydros(d02_python_output)
-    stage_rows = table.filter(pc.is_null(table.column("block_id")))
+    stage_rows = table.filter(table.column("block_id").is_null())
     assert stage_rows.num_rows > 0, "D02 must write stage rows"
     for col in ENERGY_COLUMNS:
         values = stage_rows.column(col).to_pylist()

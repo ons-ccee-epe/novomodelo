@@ -172,7 +172,6 @@ def test_hydro_slack_values_nonzero_on_violations(d20_output: pathlib.Path) -> N
     have non-zero ``outflow_slack_below_m3s`` and ``turbined_slack_m3s`` on a
     block row, where both columns sit."""
     import pyarrow as pa
-    import pyarrow.compute as pc
 
     hydros_dir = d20_output / "simulation" / "hydros"
     parquets = sorted(hydros_dir.rglob("*.parquet"))
@@ -184,7 +183,7 @@ def test_hydro_slack_values_nonzero_on_violations(d20_output: pathlib.Path) -> N
     tables = [pq.ParquetFile(p).read() for p in parquets]
     table: pa.Table = pa.concat_tables(tables)
 
-    block_rows = table.filter(pc.is_valid(table.column("block_id")))
+    block_rows = table.filter(table.column("block_id").is_valid())
     outflow_below = block_rows.column("outflow_slack_below_m3s").to_pylist()
     turbined_slack = block_rows.column("turbined_slack_m3s").to_pylist()
 
