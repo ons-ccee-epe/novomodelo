@@ -6,7 +6,10 @@ use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::ValidationError;
 use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::Diagnostic;
-use novomodelo_io::{ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason};
+use novomodelo_io::{
+    ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason, StatisticsError,
+    StatisticsWarning,
+};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
 use novomodelo_sddp::{
@@ -710,6 +713,10 @@ impl ErrorText for En {
         err.to_string()
     }
 
+    fn statistics_error(&self, err: &StatisticsError) -> String {
+        err.to_string()
+    }
+
     fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String {
         format!("Validation: {errors} errors, {warnings} warnings in {path}")
     }
@@ -1277,6 +1284,10 @@ impl PayloadText for En {
     }
 
     fn policy_load_warning(&self, warning: &PolicyLoadWarning) -> String {
+        warning.to_string()
+    }
+
+    fn statistics_warning(&self, warning: &StatisticsWarning) -> String {
         warning.to_string()
     }
 

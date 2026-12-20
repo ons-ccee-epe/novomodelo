@@ -11,6 +11,23 @@ OutputError::SchemaError = schema error in convergence.parquet, column iteration
 OutputError::ManifestError = manifest error for policy: missing field
 OutputError::ForeignEntry = refusing to write a checkpoint: out/policy/notes.txt, found in out/policy, is not part of a checkpoint (manifest.bin, metadata.json, cuts/, basis/, states/); move it elsewhere or write the checkpoint to another directory
 
+# case: statistics-error
+StatisticsError::Io = I/O error accessing out/simulation/costs: no such file
+StatisticsError::Parquet = cannot decode out/simulation/costs: invalid footer
+StatisticsError::Write = I/O error accessing out/statistics/costs.parquet: no such file
+StatisticsError::NonFiniteValue = non-finite value in column total_cost of scenario 3 in out/simulation/costs
+StatisticsError::MixedWeights = scenario weights are present in some scenarios and absent in others in out/simulation/costs
+StatisticsError::CensusWeightSum = census weights sum to 0.9, not 1, in out/simulation/costs
+StatisticsError::MissingCensusScenario = scenario 3 of the census has no costs output
+StatisticsError::NoScenarioLeft = no scenario left to aggregate in out/simulation/costs
+StatisticsError::DuplicateScenarioId = duplicate scenario id 3 in out/simulation/costs
+StatisticsError::NegativeScenarioId = negative scenario id -1 in out/simulation/costs
+StatisticsError::UnexpectedSchema = unexpected schema in out/simulation/costs: column total_cost has type Utf8
+StatisticsError::RowCountMismatch = out/simulation/costs has 11 rows, expected 12
+StatisticsError::ColumnMismatch = column stage_id differs from the first scenario at row 4 in out/simulation/costs
+StatisticsError::UnknownBlock = block 5 of stage 2 is not declared by the study
+StatisticsError::UnknownOwningBus = thermals entity 7 has an owning bus the study does not declare
+
 # case: comm-error
 CommError::CollectiveFailed = collective operation 'allgatherv' failed with MPI error code 1: timed out
 CommError::InvalidBufferSize = invalid buffer size for 'allreduce': expected 8 elements, got 6

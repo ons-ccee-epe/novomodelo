@@ -1,5 +1,6 @@
 //! The scenarios a statistics run covers and the weights they carry.
 
+use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -85,6 +86,108 @@ pub enum StatisticsWarning {
         /// Subpath of the family.
         subpath: &'static str,
     },
+}
+
+impl fmt::Display for StatisticsWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ExcludedScenarios {
+                iteration,
+                scenario_ids,
+            } => {
+                let ids = scenario_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let one = scenario_ids.len() == 1;
+                match iteration {
+                    None if one => write!(
+                        f,
+                        "statistics exclude scenario {ids}, which lacks an output file that other scenarios have"
+                    ),
+                    None => write!(
+                        f,
+                        "statistics exclude scenarios {ids}, which lack an output file that other scenarios have"
+                    ),
+                    Some(i) if one => write!(
+                        f,
+                        "statistics of iteration {i} exclude forward pass {ids}, which lacks an output file that other forward passes have"
+                    ),
+                    Some(i) => write!(
+                        f,
+                        "statistics of iteration {i} exclude forward passes {ids}, which lack an output file that other forward passes have"
+                    ),
+                }
+            }
+            Self::AbsentFamily {
+                iteration: None,
+                subpath,
+            } => write!(
+                f,
+                "no scenario has an output file in {subpath}, so its statistics table is not written"
+            ),
+            Self::AbsentFamily {
+                iteration: Some(i),
+                subpath,
+            } => write!(
+                f,
+                "no forward pass of iteration {i} has an output file in {subpath}, so its statistics table is not written"
+            ),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl StatisticsWarning {
+    /// One warning per message shape, named `<Variant>::<Shape>`.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "ExcludedScenarios::OneScenario",
+                Self::ExcludedScenarios {
+                    iteration: None,
+                    scenario_ids: vec![3],
+                },
+            ),
+            (
+                "ExcludedScenarios::Scenarios",
+                Self::ExcludedScenarios {
+                    iteration: None,
+                    scenario_ids: vec![1, 3],
+                },
+            ),
+            (
+                "ExcludedScenarios::OneForwardPass",
+                Self::ExcludedScenarios {
+                    iteration: Some(2),
+                    scenario_ids: vec![1],
+                },
+            ),
+            (
+                "ExcludedScenarios::ForwardPasses",
+                Self::ExcludedScenarios {
+                    iteration: Some(2),
+                    scenario_ids: vec![0, 1],
+                },
+            ),
+            (
+                "AbsentFamily::Simulation",
+                Self::AbsentFamily {
+                    iteration: None,
+                    subpath: "violations/generic",
+                },
+            ),
+            (
+                "AbsentFamily::ForwardPasses",
+                Self::AbsentFamily {
+                    iteration: Some(2),
+                    subpath: "pumping_stations",
+                },
+            ),
+        ]
+    }
 }
 
 struct RawSummary {
@@ -455,6 +558,23 @@ mod tests {
                 iteration: iteration(tree),
                 scenario_ids: vec![2],
             }));
+        }
+    }
+
+    #[test]
+    fn warnings_name_their_iteration_and_scenarios() {
+        let expected = [
+            "statistics exclude scenario 3, which lacks an output file that other scenarios have",
+            "statistics exclude scenarios 1, 3, which lack an output file that other scenarios have",
+            "statistics of iteration 2 exclude forward pass 1, which lacks an output file that other forward passes have",
+            "statistics of iteration 2 exclude forward passes 0, 1, which lack an output file that other forward passes have",
+            "no scenario has an output file in violations/generic, so its statistics table is not written",
+            "no forward pass of iteration 2 has an output file in pumping_stations, so its statistics table is not written",
+        ];
+        let samples = StatisticsWarning::samples();
+        assert_eq!(samples.len(), expected.len());
+        for ((name, warning), text) in samples.iter().zip(expected) {
+            assert_eq!(warning.to_string(), text, "{name}");
         }
     }
 

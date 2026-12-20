@@ -8,7 +8,10 @@ use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::ValidationError;
 use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::Diagnostic;
-use novomodelo_io::{ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason};
+use novomodelo_io::{
+    ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason, StatisticsError,
+    StatisticsWarning,
+};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
 use novomodelo_sddp::{
@@ -293,6 +296,7 @@ pub trait ErrorText {
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String;
     fn load_error(&self, err: &LoadError) -> String;
     fn output_error(&self, err: &OutputError) -> String;
+    fn statistics_error(&self, err: &StatisticsError) -> String;
     fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String;
     fn validate_serialize_error(&self, err: impl Display) -> String;
     fn case_dir_not_found(&self, path: impl Display) -> String;
@@ -567,6 +571,9 @@ pub trait PayloadText {
 
     /// A warning the policy load raised; entity types, ids and config keys stay verbatim.
     fn policy_load_warning(&self, warning: &PolicyLoadWarning) -> String;
+
+    /// A warning of the statistics step; ids and output subpaths stay verbatim.
+    fn statistics_warning(&self, warning: &StatisticsWarning) -> String;
 
     /// A warning about the inflow residual model; config keys and values stay verbatim.
     fn inflow_residual_warning(&self, warning: &InflowResidualWarning) -> String;

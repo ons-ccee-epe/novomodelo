@@ -3,6 +3,7 @@
 //! Python-parity contract: every file written here must also be written by
 //! `novomodelo-python`'s `run.rs`; the two writers must stay mirrored.
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use console::Term;
@@ -15,17 +16,23 @@ use novomodelo_io::FPHA_HYPERPLANES_FILE;
 use novomodelo_io::OutputContext;
 use novomodelo_io::SimulationOutput;
 use novomodelo_io::SolverStatsRow;
+use novomodelo_io::StatisticsContext;
+use novomodelo_io::StatisticsReport;
 use novomodelo_io::TrainingOutput;
 use novomodelo_io::config::DualsExportConfig;
 use novomodelo_io::output::simulation_writer::{
     SimulationPathRecord, write_paths, write_scenario_summary,
 };
+use novomodelo_io::read_simulation_metadata;
+use novomodelo_io::read_training_metadata;
 use novomodelo_io::write_evaporation_models;
+use novomodelo_io::write_forward_pass_statistics;
 use novomodelo_io::write_fpha_deviation_points;
 use novomodelo_io::write_fpha_hyperplanes;
 use novomodelo_io::write_row_selection_records;
 use novomodelo_io::write_simulation_results;
 use novomodelo_io::write_simulation_solver_stats;
+use novomodelo_io::write_simulation_statistics;
 use novomodelo_io::write_solver_stats;
 use novomodelo_io::write_success_marker;
 use novomodelo_io::write_training_results;
@@ -216,4 +223,29 @@ pub(super) fn write_simulation_outputs(args: &WriteSimulationArgs<'_>) -> Result
     }
 
     Ok(())
+}
+
+/// Write `simulation/statistics/` from the simulation tree on disk, then its `_SUCCESS`.
+pub(super) fn write_simulation_statistics_outputs(
+    output_dir: &Path,
+    context: &StatisticsContext,
+    threads: NonZeroUsize,
+) -> Result<StatisticsReport, CliError> {
+    let source = read_simulation_metadata(&output_dir.join("simulation/metadata.json"))?;
+    let report = write_simulation_statistics(output_dir, context, &source.completed_at, threads)?;
+    write_success_marker(&output_dir.join("simulation/statistics"))?;
+    Ok(report)
+}
+
+/// Write `training/forward_passes/statistics/` from the forward export on disk, then
+/// its `_SUCCESS`.
+pub(super) fn write_forward_pass_statistics_outputs(
+    output_dir: &Path,
+    context: &StatisticsContext,
+    threads: NonZeroUsize,
+) -> Result<StatisticsReport, CliError> {
+    let source = read_training_metadata(&output_dir.join("training/metadata.json"))?;
+    let report = write_forward_pass_statistics(output_dir, context, &source.completed_at, threads)?;
+    write_success_marker(&output_dir.join("training/forward_passes/statistics"))?;
+    Ok(report)
 }

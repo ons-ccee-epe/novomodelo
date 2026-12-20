@@ -96,8 +96,9 @@ Published release binaries are English.
 - Free-form details that some errors carry, printed as received inside a
   translated frame: the reason of an invalid reservoir-filling setting, the
   detail of a violated file constraint, the reason of a missing scenario
-  source, the message of an invalid forebay table, and the operation named by
-  an oversized MPI payload.
+  source, the message of an invalid forebay table, the operation named by
+  an oversized MPI payload, and the message of an unexpected schema in a
+  statistics input file.
 - Row addresses such as `HydroBoundsRow[3]` in the parentheses before a finding.
 - The state-family names of the boundary reconciliation report, printed as the
   report's tokens: `storage`, `inflow-lag`, `transit-bucket`, `anticipated` and

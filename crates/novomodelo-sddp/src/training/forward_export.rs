@@ -17,8 +17,8 @@ use novomodelo_io::output::simulation_writer::ScenarioWritePayload;
 use novomodelo_io::output::{
     ExportedIterations, FORWARD_PASSES_ENTITY, ForwardPassExportMetadata, ForwardPassFamilySink,
     ForwardPassPathRow, ForwardPassSummaryRow, remove_forward_pass_iteration,
-    scan_forward_pass_iterations, write_forward_pass_dictionary, write_forward_pass_metadata,
-    write_forward_pass_paths, write_forward_pass_summary,
+    remove_forward_pass_statistics, scan_forward_pass_iterations, write_forward_pass_dictionary,
+    write_forward_pass_metadata, write_forward_pass_paths, write_forward_pass_summary,
 };
 use novomodelo_stochastic::ClassDraws;
 
@@ -404,7 +404,8 @@ fn write_committed(
 /// `start_iteration` would itself have produced, and rewrites the key-on sidecars to match.
 /// Kept are the committed iterations up to `start_iteration` the selection still retains
 /// there; every other iteration, uncommitted ones included, is removed. A fresh start
-/// (`start_iteration` of 0) keeps none.
+/// (`start_iteration` of 0) keeps none. It also removes the statistics tree derived from
+/// the export.
 ///
 /// Every rank must call it, before the first iteration; only rank 0 touches the tree and
 /// holds the kept list in `progress.committed`.
@@ -412,7 +413,8 @@ fn write_committed(
 /// # Errors
 ///
 /// [`ForwardPassExportError::WriteFailed`] on rank 0 when the tree cannot be scanned, pruned
-/// or rewritten, and the peer failure from [`reconcile_error_flag`] on every other rank.
+/// or rewritten or the statistics tree cannot be removed, and the peer failure from
+/// [`reconcile_error_flag`] on every other rank.
 pub(crate) fn prepare_export_tree<C: Communicator>(
     export: &ForwardPassExport,
     progress: &mut ExportProgress,
@@ -434,6 +436,7 @@ fn prune_to_resume_point(
 ) -> Result<Vec<u64>, SddpError> {
     let write_failed = write_failed_at(start_iteration);
     let output_dir = export.output_dir();
+    remove_forward_pass_statistics(output_dir).map_err(write_failed)?;
     let scan = scan_forward_pass_iterations(output_dir).map_err(write_failed)?;
     let kept: Vec<u64> = scan
         .committed

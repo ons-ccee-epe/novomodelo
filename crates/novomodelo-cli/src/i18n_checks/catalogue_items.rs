@@ -4,7 +4,7 @@ use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::{EntityId, EntityLabel};
 use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::{Diagnostic, StructuralDiagnostic};
-use novomodelo_io::{ConstraintReason, LoadError, OutputError, ParseDetail};
+use novomodelo_io::{ConstraintReason, LoadError, OutputError, ParseDetail, StatisticsError};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_stochastic::{
@@ -22,7 +22,7 @@ use crate::i18n::{
 use super::registries::{
     core_validation_error_sample, dropped_source_detail_sample, inflow_residual_warning_sample,
     json_syntax_sample, par_order_detail_sample, policy_load_warning_sample, schema_reason_sample,
-    validation_reason_sample,
+    statistics_warning_sample, validation_reason_sample,
 };
 use super::{Case, assert_area_golden, named_sample, pt_br_sources};
 
@@ -291,6 +291,9 @@ fn error_cases() -> Vec<Case> {
             "hydros",
             "unsupported field type"
         ))),
+        method!(statistics_error(&StatisticsError::NoScenarioLeft {
+            path: "out/simulation/costs".into()
+        })),
         method!(validation_header(1, 2, "/case/dir")),
         method!(validate_serialize_error("boom")),
         method!(case_dir_not_found("/case/dir")),
@@ -527,6 +530,9 @@ fn payload_cases() -> Vec<Case> {
         ))),
         method!(policy_load_warning(&policy_load_warning_sample(
             "ManifestUnverifiable"
+        ))),
+        method!(statistics_warning(&statistics_warning_sample(
+            "ExcludedScenarios::ForwardPasses"
         ))),
         method!(inflow_residual_warning(&inflow_residual_warning_sample(
             "NegativeInflowPossible"

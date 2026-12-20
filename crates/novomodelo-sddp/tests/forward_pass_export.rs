@@ -27,6 +27,7 @@ use arrow::array::Array;
 use arrow::datatypes::{Float64Type, Int32Type};
 use novomodelo_comm::Communicator;
 use novomodelo_core::{System, TrainingEvent};
+use novomodelo_io::OutputError;
 use novomodelo_io::config::{
     CheckpointingConfig, DualsExportConfig, ForwardPassesExportConfig, IterationSelection,
     SimulationSelection, StoppingRuleConfig, TrainingSelection,
@@ -440,6 +441,87 @@ fn fresh_start_removes_every_earlier_iteration() {
         ["iteration=0001"]
     );
     assert!(dictionary_file(out.path()).exists());
+}
+
+fn seed_statistics_tree(out: &Path) {
+    let statistics = export_root(out).join("statistics");
+    for file in [
+        "_SUCCESS",
+        "metadata.json",
+        "hydros/iteration=0001/data.parquet",
+        "summary/iteration=0002/data.parquet",
+    ] {
+        seed_file(&statistics.join(file));
+    }
+}
+
+#[test]
+fn a_training_start_removes_the_forward_statistics_tree() {
+    let fresh = TempDir::new().unwrap();
+    seed_interrupted_run(fresh.path());
+    seed_statistics_tree(fresh.path());
+
+    let outcome = train_with(
+        Some(list_selection(vec![1])),
+        FORWARD_PASSES,
+        vec![StoppingRuleConfig::IterationLimit { limit: 1 }],
+        None,
+        fresh.path(),
+    )
+    .0;
+
+    assert_trained(outcome);
+    assert!(!export_root(fresh.path()).join("statistics").exists());
+
+    let resumed = TempDir::new().unwrap();
+    seed_interrupted_run(resumed.path());
+    seed_statistics_tree(resumed.path());
+    let kept: Vec<(PathBuf, Vec<u8>)> = [1, 2]
+        .into_iter()
+        .flat_map(|iteration| committed_files(resumed.path(), iteration))
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    let (system, mut setup) = export_setup(
+        Some(list_selection(vec![1, 2, 3, 5])),
+        FORWARD_PASSES,
+        vec![StoppingRuleConfig::IterationLimit { limit: ITERATIONS }],
+        CheckpointingConfig::default(),
+    );
+    setup.set_resume_point(2, vec![0.0; 2]);
+
+    let (outcome, _) = train_setup(&system, &mut setup, None, resumed.path());
+
+    assert_trained(outcome);
+    assert!(!export_root(resumed.path()).join("statistics").exists());
+    for (path, bytes) in &kept {
+        assert_eq!(&fs::read(path).unwrap(), bytes, "{}", path.display());
+    }
+    assert_eq!(
+        iteration_partitions(&export_root(resumed.path())),
+        ["iteration=0001", "iteration=0002", "iteration=0003"]
+    );
+}
+
+#[test]
+fn a_forward_statistics_marker_that_cannot_be_removed_fails_before_the_prune() {
+    let out = TempDir::new().unwrap();
+    seed_interrupted_run(out.path());
+    fs::create_dir_all(export_root(out.path()).join("statistics/_SUCCESS")).unwrap();
+
+    let outcome = train_exporting(Some(recorded_iterations_1_and_2()), out.path());
+
+    let Some(SddpError::ForwardPassExport(ForwardPassExportError::WriteFailed {
+        iteration: 0,
+        source: OutputError::IoError { path, .. },
+    })) = outcome.error
+    else {
+        panic!("unexpected outcome error: {:?}", outcome.error);
+    };
+    assert!(path.ends_with("statistics/_SUCCESS"), "{}", path.display());
+    assert!(pass_file(out.path(), "costs", 3, 7).is_file());
 }
 
 #[test]

@@ -8,6 +8,10 @@ use novomodelo_io::HostLayout;
 use novomodelo_io::OutputContext;
 use novomodelo_io::PolicyMode;
 use novomodelo_io::SetupTimings;
+use novomodelo_io::StatisticsContext;
+use novomodelo_io::StatisticsReport;
+use novomodelo_io::StatisticsWarning;
+use novomodelo_io::config::StatisticsExportConfig;
 use novomodelo_io::now_iso8601;
 use novomodelo_sddp::SolverStatsDelta;
 use novomodelo_sddp::StudySetup;
@@ -25,6 +29,7 @@ mod setup;
 mod simulation;
 mod training;
 
+use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -34,7 +39,7 @@ use console::Term;
 use novomodelo_comm::{BackendKind, Communicator, ExecutionTopology};
 
 use crate::error::{CliError, ExitCode};
-use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
+use crate::i18n::{Active as T, CommandText, ErrorText, HelpText, PayloadText};
 
 /// Communication backend selected by `--comm-backend`.
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -59,7 +64,10 @@ impl From<CommBackendArg> for BackendKind {
 }
 
 use graceful_stop::{SignalWindow, agree_post_write, failure_code, into_agreed_result};
-use outputs::{WriteTrainingArgs, write_training_outputs};
+use outputs::{
+    WriteTrainingArgs, write_forward_pass_statistics_outputs, write_simulation_statistics_outputs,
+    write_training_outputs,
+};
 use policy::{apply_training_policy, load_policy_for_simulation};
 use setup::{LoadBroadcastResult, broadcast_and_build_setup, run_pre_training, setup_communicator};
 use simulation::{run_simulation_phase, skip_simulation_phase};
@@ -183,14 +191,87 @@ pub fn execute(args: &RunArgs) -> Result<RunOutcome, CliError> {
         e.format_error(&ctx.stderr);
         ctx.comm.abort(e.exit_code());
     }
-    result
+    let (outcome, statistics) = result?;
+    // Past the abort block: a step error on rank 0 must return, not abort the
+    // peers already waiting in finalize.
+    if let Some(request) = &statistics {
+        run_statistics_step(&ctx, request)?;
+    }
+    Ok(outcome)
+}
+
+fn run_statistics_step<C: Communicator>(
+    ctx: &RunContext<C>,
+    request: &StatisticsRequest,
+) -> Result<(), CliError> {
+    let threads = NonZeroUsize::new(ctx.n_threads).unwrap_or(NonZeroUsize::MIN);
+    if request.phases.simulation {
+        let report =
+            write_simulation_statistics_outputs(&ctx.output_dir, &request.context, threads)?;
+        print_statistics_warnings(ctx, &report);
+    }
+    if request.phases.forward_passes {
+        let report =
+            write_forward_pass_statistics_outputs(&ctx.output_dir, &request.context, threads)?;
+        print_statistics_warnings(ctx, &report);
+    }
+    Ok(())
+}
+
+fn print_statistics_warnings<C: Communicator>(ctx: &RunContext<C>, report: &StatisticsReport) {
+    if ctx.quiet {
+        return;
+    }
+    for warning in &report.warnings {
+        match warning {
+            StatisticsWarning::ExcludedScenarios { .. } => {
+                let _ = ctx.stderr.write_line(&format!(
+                    "{} {}",
+                    T::WARNING_LABEL,
+                    T.statistics_warning(warning)
+                ));
+            }
+            StatisticsWarning::AbsentFamily { .. } => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StatisticsPhases {
+    simulation: bool,
+    forward_passes: bool,
+}
+
+impl StatisticsPhases {
+    fn resolve(
+        flags: Option<StatisticsExportConfig>,
+        trained: bool,
+        simulated: bool,
+        outcome: RunOutcome,
+        is_root: bool,
+    ) -> Option<Self> {
+        if !is_root || outcome != RunOutcome::Completed {
+            return None;
+        }
+        let flags = flags?;
+        let phases = Self {
+            simulation: flags.simulation && simulated,
+            forward_passes: flags.forward_passes && trained,
+        };
+        (phases.simulation || phases.forward_passes).then_some(phases)
+    }
+}
+
+struct StatisticsRequest {
+    context: StatisticsContext,
+    phases: StatisticsPhases,
 }
 
 fn execute_inner<C: Communicator>(
     ctx: &RunContext<C>,
     args: &RunArgs,
     signals: &SignalWindow,
-) -> Result<RunOutcome, CliError> {
+) -> Result<(RunOutcome, Option<StatisticsRequest>), CliError> {
     let LoadBroadcastResult {
         system,
         mut setup,
@@ -216,7 +297,9 @@ fn execute_inner<C: Communicator>(
 
     let hostname = ctx.topology.leader_hostname().to_string();
 
-    match RunPhasePlan::resolve(training_enabled, setup.simulation_config.n_scenarios > 0) {
+    let simulated = setup.simulation_config.n_scenarios > 0;
+    let plan = RunPhasePlan::resolve(training_enabled, simulated);
+    let outcome = match plan {
         RunPhasePlan::TrainedThenSimulated => train_then_simulate(
             ctx,
             signals,
@@ -245,7 +328,22 @@ fn execute_inner<C: Communicator>(
             }
             Ok(RunOutcome::Completed)
         }
-    }
+    }?;
+
+    let statistics = StatisticsPhases::resolve(
+        root_config
+            .as_ref()
+            .and_then(|config| config.exports.statistics),
+        plan == RunPhasePlan::TrainedThenSimulated,
+        simulated,
+        outcome,
+        ctx.is_root,
+    )
+    .map(|phases| StatisticsRequest {
+        context: StatisticsContext::new(&system),
+        phases,
+    });
+    Ok((outcome, statistics))
 }
 
 fn train_then_simulate<C: Communicator>(
@@ -453,10 +551,11 @@ fn host_layouts(topology: &ExecutionTopology) -> Vec<HostLayout> {
 )]
 mod tests {
     use super::setup::resolve_thread_count;
-    use super::{RunOutcome, check_stats_overflow, host_layouts, parse_threads};
+    use super::{RunOutcome, StatisticsPhases, check_stats_overflow, host_layouts, parse_threads};
     use crate::i18n::en::En;
     use crate::i18n::{Active as T, CommandText, ErrorText};
     use novomodelo_comm::{BackendKind, ExecutionTopology, HostInfo};
+    use novomodelo_io::config::StatisticsExportConfig;
     use novomodelo_sddp::{SolverStatsDelta, delta_to_stats_row};
 
     fn topology_with_hosts(hosts: Vec<HostInfo>) -> ExecutionTopology {
@@ -506,6 +605,72 @@ mod tests {
         SolverStatsDelta {
             lp_solves,
             ..SolverStatsDelta::default()
+        }
+    }
+
+    fn flags(simulation: bool, forward_passes: bool) -> StatisticsExportConfig {
+        StatisticsExportConfig {
+            simulation,
+            forward_passes,
+        }
+    }
+
+    fn phases(simulation: bool, forward_passes: bool) -> StatisticsPhases {
+        StatisticsPhases {
+            simulation,
+            forward_passes,
+        }
+    }
+
+    #[test]
+    fn statistics_phases_follow_the_flags_and_the_phases_that_ran() {
+        let rows = [
+            (
+                Some(flags(true, true)),
+                true,
+                true,
+                Some(phases(true, true)),
+            ),
+            (
+                Some(flags(true, true)),
+                true,
+                false,
+                Some(phases(false, true)),
+            ),
+            (
+                Some(flags(true, false)),
+                false,
+                true,
+                Some(phases(true, false)),
+            ),
+            (
+                Some(flags(false, true)),
+                true,
+                true,
+                Some(phases(false, true)),
+            ),
+        ];
+        for (flags, trained, simulated, expected) in rows {
+            let got =
+                StatisticsPhases::resolve(flags, trained, simulated, RunOutcome::Completed, true);
+            assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
+    fn statistics_phases_are_none_unless_rank_zero_completed_a_requested_phase() {
+        let both = Some(flags(true, true));
+        let rows = [
+            (both, RunOutcome::StoppedOnRequest, true),
+            (both, RunOutcome::Completed, false),
+            (None, RunOutcome::Completed, true),
+            (Some(flags(false, false)), RunOutcome::Completed, true),
+        ];
+        for (flags, outcome, is_root) in rows {
+            assert_eq!(
+                StatisticsPhases::resolve(flags, true, true, outcome, is_root),
+                None
+            );
         }
     }
 

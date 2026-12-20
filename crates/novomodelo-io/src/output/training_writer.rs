@@ -32,6 +32,7 @@ use crate::output::simulation_writer::{remove_dir_if_empty, remove_file_if_prese
 use crate::output::solver_stats_writer::{
     SOLVER_ITERATIONS_FILE, SOLVER_RETRY_HISTOGRAM_FILE, TRAINING_SOLVER_DIR,
 };
+use crate::output::statistics::remove_forward_pass_statistics;
 
 pub(crate) const CUT_SELECTION_FILE: &str = "training/cut_selection/iterations.parquet";
 
@@ -396,8 +397,9 @@ fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 10] {
 
 /// Remove from under `output_dir` the training outputs a run writes only when it
 /// has rows for them or a boundary policy to reconcile, together with each of
-/// their directories this leaves empty. Callers invoke it before the training
-/// phase's first write, after removing the stale training `_SUCCESS` marker.
+/// their directories this leaves empty, and the forward-pass statistics tree.
+/// Callers invoke it before the training phase's first write, after removing the
+/// stale training `_SUCCESS` marker.
 ///
 /// # Errors
 ///
@@ -414,6 +416,7 @@ pub fn remove_conditional_training_outputs(output_dir: &Path) -> Result<(), Outp
     for dir in files.iter().filter_map(|file| file.parent()) {
         remove_dir_if_empty(dir)?;
     }
+    remove_forward_pass_statistics(output_dir)?;
     Ok(())
 }
 
@@ -1278,6 +1281,43 @@ mod tests {
             );
             assert!(root.join(blocker).exists(), "{blocker} must be kept");
         }
+    }
+
+    #[test]
+    fn conditional_training_output_remover_clears_the_forward_statistics_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let raw = "training/forward_passes/summary/iteration=0001/data.parquet";
+        for relative in [
+            "training/forward_passes/statistics/_SUCCESS",
+            "training/forward_passes/statistics/metadata.json",
+            "training/forward_passes/statistics/summary/iteration=0001/data.parquet",
+            raw,
+        ] {
+            seed_stale_file(root, relative);
+        }
+
+        remove_conditional_training_outputs(root).unwrap();
+
+        assert!(!root.join("training/forward_passes/statistics").exists());
+        assert_eq!(std::fs::read(root.join(raw)).unwrap(), b"stale");
+    }
+
+    #[test]
+    fn conditional_training_output_remover_reports_a_forward_statistics_marker_it_cannot_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let tree = root.join("training/forward_passes/statistics");
+        std::fs::create_dir_all(tree.join("_SUCCESS")).unwrap();
+        seed_stale_file(root, "training/forward_passes/statistics/metadata.json");
+
+        let err = remove_conditional_training_outputs(root).unwrap_err();
+
+        assert!(
+            matches!(&err, OutputError::IoError { path, .. } if path.ends_with("statistics/_SUCCESS")),
+            "expected an IoError naming statistics/_SUCCESS, got {err:?}"
+        );
+        assert!(tree.join("metadata.json").is_file());
     }
 
     #[test]

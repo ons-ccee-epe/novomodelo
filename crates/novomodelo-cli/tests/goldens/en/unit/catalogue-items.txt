@@ -157,6 +157,7 @@ forward_pass_export_write_prefix = forward-pass export write failed at iteration
 lp_infeasible = LP infeasible at stage 12, iteration 3, scenario 47
 load_error = parse error in stages.json: unexpected end of input
 output_error = serialization error for entity hydros: unsupported field type
+statistics_error = no scenario left to aggregate in out/simulation/costs
 validation_header = Validation: 1 errors, 2 warnings in /case/dir
 validate_serialize_error = failed to serialize validate output: boom
 case_dir_not_found = case directory not found: /case/dir
@@ -343,6 +344,7 @@ core_validation_error = hydro cascade contains a cycle: [1, 2, 3]
 constraint_reason = manifest indicates inflow_seasonal_stats.parquet is present but system.inflow_models() is empty; no user stats available for partial estimation
 validation_reason = modeling.inflow_residual.distribution = "lognormal_3p" does not support policy_graph.nodes[].scenario_id (node 4, stage 2); training.scenario_source.inflow.scheme = "external"; simulation.scenario_source.inflow.scheme = "historical"; stages[].sampling_method = "historical_residuals" (stage 3); training.selection.method = "enumerated"; simulation.selection.method = "enumerated"
 policy_load_warning = entity manifest absent (source slots: 0, current slots: 2); slot identity could not be verified, relying on state_dimension alone
+statistics_warning = statistics of iteration 2 exclude forward passes 0, 1, which lack an output file that other forward passes have
 inflow_residual_warning = modeling.inflow_residual.distribution = "lognormal_3p" with modeling.inflow_non_negativity.method = "none": an inflow that takes the normal residual can be negative
 boundary_dropped_detail = 3 source slot(s) price entities this study does not model (storage: 2, anticipated: 1); source-study ids: storage 4, 7; anticipated 2 @ [2025-01-01, 2025-02-01)
 invalid_correlation_reason = no 'default' profile found and 3 profiles exist; add a profile named 'default' or reduce to a single profile

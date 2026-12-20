@@ -88,6 +88,15 @@ pub fn write_simulation_statistics(
     Ok(StatisticsReport { warnings })
 }
 
+/// Removes the forward-pass statistics tree, its `_SUCCESS` first, and accepts a missing tree.
+///
+/// # Errors
+///
+/// [`OutputError::IoError`] at the first path that cannot be removed.
+pub fn remove_forward_pass_statistics(output_dir: &Path) -> Result<(), OutputError> {
+    remove_statistics_tree(output_dir, StatisticsTree::ForwardPasses)
+}
+
 /// Writes `training/forward_passes/statistics/` under `output_dir`, replacing any
 /// earlier tree, for each iteration in `committed_iterations` of the forward export's
 /// `metadata.json`, and leaves `_SUCCESS` to the caller. An iteration on disk that

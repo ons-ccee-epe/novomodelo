@@ -8,6 +8,8 @@ use console::Term;
 use novomodelo_comm::BackendError;
 use novomodelo_io::LoadError;
 use novomodelo_io::OutputError;
+use novomodelo_io::StatisticsError;
+use novomodelo_io::StatisticsErrorClass;
 use novomodelo_sddp::ErrorClass;
 use novomodelo_sddp::ForwardPassExportError;
 use novomodelo_sddp::SddpError;
@@ -298,6 +300,24 @@ impl From<novomodelo_io::OutputError> for CliError {
     }
 }
 
+impl From<StatisticsError> for CliError {
+    fn from(err: StatisticsError) -> Self {
+        match (err.class(), err) {
+            (
+                StatisticsErrorClass::Io,
+                StatisticsError::Io { path, source }
+                | StatisticsError::Write(OutputError::IoError { path, source }),
+            ) => Self::Io {
+                source,
+                context: path.display().to_string(),
+            },
+            (_, other) => Self::Internal {
+                message: T.statistics_error(&other),
+            },
+        }
+    }
+}
+
 impl From<novomodelo_comm::BackendError> for CliError {
     fn from(err: BackendError) -> Self {
         Self::Internal {
@@ -561,6 +581,47 @@ mod tests {
             message: "channel closed unexpectedly".to_string(),
         };
         assert_eq!(err.exit_code(), 4);
+    }
+
+    #[test]
+    fn statistics_errors_take_the_exit_code_of_their_class() {
+        let path = || std::path::PathBuf::from("simulation/hydros/scenario_id=0000/data.parquet");
+        let cases = [
+            (
+                StatisticsError::Io {
+                    path: path(),
+                    source: Error::other("disk"),
+                },
+                2,
+            ),
+            (
+                StatisticsError::Write(OutputError::io(path(), Error::other("disk"))),
+                2,
+            ),
+            (StatisticsError::NoScenarioLeft { path: path() }, 4),
+            (
+                StatisticsError::Write(OutputError::ForeignEntry {
+                    dir: "out".into(),
+                    entry: "out/x".into(),
+                }),
+                4,
+            ),
+        ];
+        for (err, code) in cases {
+            let rendered = err.to_string();
+            assert_eq!(CliError::from(err).exit_code(), code, "{rendered}");
+        }
+    }
+
+    #[test]
+    fn statistics_errors_render_through_the_catalogue() {
+        let err = || StatisticsError::NoScenarioLeft {
+            path: std::path::PathBuf::from("out/simulation/costs"),
+        };
+        assert!(matches!(
+            CliError::from(err()),
+            CliError::Internal { message } if message == T.statistics_error(&err())
+        ));
     }
 
     #[test]

@@ -11,6 +11,23 @@ OutputError::SchemaError = erro de esquema em convergence.parquet, coluna iterat
 OutputError::ManifestError = erro de manifesto para policy: missing field
 OutputError::ForeignEntry = gravação do checkpoint recusada: out/policy/notes.txt, encontrado em out/policy, não faz parte de um checkpoint (manifest.bin, metadata.json, cuts/, basis/, states/); mova-o para outro local ou grave o checkpoint em outro diretório
 
+# case: statistics-error
+StatisticsError::Io = erro de E/S ao acessar out/simulation/costs: no such file
+StatisticsError::Parquet = não foi possível decodificar out/simulation/costs: invalid footer
+StatisticsError::Write = erro de E/S ao acessar out/statistics/costs.parquet: no such file
+StatisticsError::NonFiniteValue = valor não finito na coluna total_cost do cenário 3 em out/simulation/costs
+StatisticsError::MixedWeights = os pesos dos cenários estão presentes em alguns cenários e ausentes em outros em out/simulation/costs
+StatisticsError::CensusWeightSum = os pesos do censo somam 0.9, não 1, em out/simulation/costs
+StatisticsError::MissingCensusScenario = o cenário 3 do censo não tem saída costs
+StatisticsError::NoScenarioLeft = nenhum cenário restou para agregar em out/simulation/costs
+StatisticsError::DuplicateScenarioId = id de cenário 3 duplicado em out/simulation/costs
+StatisticsError::NegativeScenarioId = id de cenário -1 negativo em out/simulation/costs
+StatisticsError::UnexpectedSchema = esquema inesperado em out/simulation/costs: column total_cost has type Utf8
+StatisticsError::RowCountMismatch = out/simulation/costs tem 11 linhas, eram esperadas 12
+StatisticsError::ColumnMismatch = a coluna stage_id difere da do primeiro cenário na linha 4 em out/simulation/costs
+StatisticsError::UnknownBlock = o patamar 5 do estágio 2 não é declarado pelo estudo
+StatisticsError::UnknownOwningBus = a entidade 7 de thermals pertence a um barramento que o estudo não declara
+
 # case: comm-error
 CommError::CollectiveFailed = falha na operação coletiva 'allgatherv' com código de erro MPI 1: timed out
 CommError::InvalidBufferSize = tamanho de buffer inválido para 'allreduce': esperava-se 8 elementos, recebeu-se 6

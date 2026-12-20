@@ -2,7 +2,7 @@ use std::fmt::Display;
 use std::num::IntErrorKind;
 
 use novomodelo_comm::{BackendError, CommError};
-use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
+use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION, StatisticsError};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{ForwardPassExportError, SddpError, SimulationError};
 use novomodelo_stochastic::StochasticError;
@@ -390,6 +390,73 @@ impl ErrorText for PtBr {
                  outro local ou grave o checkpoint em outro diretório",
                 entry.display(),
                 dir.display()
+            ),
+        }
+    }
+
+    fn statistics_error(&self, err: &StatisticsError) -> String {
+        match err {
+            StatisticsError::Io { path, source } => {
+                format!("erro de E/S ao acessar {}: {source}", path.display())
+            }
+            StatisticsError::Parquet { path, message } => {
+                format!("não foi possível decodificar {}: {message}", path.display())
+            }
+            StatisticsError::Write(inner) => self.output_error(inner),
+            StatisticsError::NonFiniteValue {
+                path,
+                column,
+                scenario_id,
+            } => format!(
+                "valor não finito na coluna {column} do cenário {scenario_id} em {}",
+                path.display()
+            ),
+            StatisticsError::MixedWeights { path } => format!(
+                "os pesos dos cenários estão presentes em alguns cenários e ausentes em outros em {}",
+                path.display()
+            ),
+            StatisticsError::CensusWeightSum { path, sum } => {
+                format!(
+                    "os pesos do censo somam {sum}, não 1, em {}",
+                    path.display()
+                )
+            }
+            StatisticsError::MissingCensusScenario {
+                family,
+                scenario_id,
+            } => format!("o cenário {scenario_id} do censo não tem saída {family}"),
+            StatisticsError::NoScenarioLeft { path } => {
+                format!("nenhum cenário restou para agregar em {}", path.display())
+            }
+            StatisticsError::DuplicateScenarioId { path, scenario_id } => {
+                format!(
+                    "id de cenário {scenario_id} duplicado em {}",
+                    path.display()
+                )
+            }
+            StatisticsError::NegativeScenarioId { path, scenario_id } => {
+                format!("id de cenário {scenario_id} negativo em {}", path.display())
+            }
+            StatisticsError::UnexpectedSchema { path, message } => {
+                format!("esquema inesperado em {}: {message}", path.display())
+            }
+            StatisticsError::RowCountMismatch {
+                path,
+                expected,
+                found,
+            } => format!(
+                "{} tem {found} linhas, eram esperadas {expected}",
+                path.display()
+            ),
+            StatisticsError::ColumnMismatch { path, column, row } => format!(
+                "a coluna {column} difere da do primeiro cenário na linha {row} em {}",
+                path.display()
+            ),
+            StatisticsError::UnknownBlock { stage_id, block_id } => {
+                format!("o patamar {block_id} do estágio {stage_id} não é declarado pelo estudo")
+            }
+            StatisticsError::UnknownOwningBus { family, entity_id } => format!(
+                "a entidade {entity_id} de {family} pertence a um barramento que o estudo não declara"
             ),
         }
     }

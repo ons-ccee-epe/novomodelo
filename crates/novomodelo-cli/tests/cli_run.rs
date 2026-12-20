@@ -49,6 +49,8 @@ use common::{
 mod forward_pass_export;
 #[path = "cli_run/scenario_constraint_case.rs"]
 mod scenario_constraint_case;
+#[path = "cli_run/statistics.rs"]
+mod statistics;
 
 #[test]
 fn valid_case_exits_0() {

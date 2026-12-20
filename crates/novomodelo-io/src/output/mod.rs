@@ -79,7 +79,7 @@ pub use software::{SOFTWARE_NAME, SOFTWARE_VERSION, SoftwareIdentity, policy_che
 pub use solver_stats_writer::{SolverStatsRow, write_simulation_solver_stats, write_solver_stats};
 pub use statistics::{
     StatisticsContext, StatisticsError, StatisticsErrorClass, StatisticsReport, StatisticsWarning,
-    write_forward_pass_statistics, write_simulation_statistics,
+    remove_forward_pass_statistics, write_forward_pass_statistics, write_simulation_statistics,
 };
 use statistics::{StatisticsTree, statistics_root};
 pub use stochastic::{
@@ -115,6 +115,10 @@ pub(crate) fn cleared_output_dirs() -> Vec<(PathBuf, Clearing)> {
         statistics_root(Path::new(""), StatisticsTree::Simulation),
         Clearing::WholeTree,
     )];
+    let forward_statistics_tree = [(
+        statistics_root(Path::new(""), StatisticsTree::ForwardPasses),
+        Clearing::WholeTree,
+    )];
     let solver_dirs = [SIMULATION_SOLVER_DIR, TRAINING_SOLVER_DIR]
         .into_iter()
         .map(|dir| (PathBuf::from(dir), Clearing::NamedFiles));
@@ -137,6 +141,7 @@ pub(crate) fn cleared_output_dirs() -> Vec<(PathBuf, Clearing)> {
         .chain(statistics_tree)
         .chain(solver_dirs)
         .chain(named_file_dirs)
+        .chain(forward_statistics_tree)
     {
         if cleared.iter().all(|(listed, _)| *listed != dir) {
             cleared.push((dir, clearing));
@@ -612,7 +617,10 @@ mod tests {
             .collect();
         let family_trees: Vec<PathBuf> = simulation_family_subpaths()
             .map(|subpath| Path::new("simulation").join(subpath))
-            .chain([PathBuf::from("simulation/statistics")])
+            .chain([
+                PathBuf::from("simulation/statistics"),
+                PathBuf::from("training/forward_passes/statistics"),
+            ])
             .collect();
         assert_eq!(whole_trees, family_trees);
 
