@@ -25,7 +25,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyTuple, PyType};
 
-use novomodelo_io::{LoadError, OutputError};
+use novomodelo_io::{LoadError, OutputError, StatisticsError, StatisticsErrorClass};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{ErrorClass, ForwardPassExportError, SddpError};
 
@@ -179,6 +179,8 @@ pub(crate) enum ErrorSource<'a> {
     },
     /// A full-FCF policy-load failure (warm-start, resume or simulation-only).
     PolicyLoad(&'a FullFcfLoadError),
+    /// A failure of the statistics step, classified by [`StatisticsError::class`].
+    Statistics(&'a StatisticsError),
     /// A string-prefixed message from run/study with no typed source.
     Message(String),
 }
@@ -260,6 +262,21 @@ fn convert_error_with(py: Python<'_>, source: ErrorSource<'_>) -> PyErr {
                 }
             };
             exception_for_class(py, err.class(), &message)
+        }
+        ErrorSource::Statistics(err) => {
+            let message = err.to_string();
+            match err.class() {
+                StatisticsErrorClass::Io => match err {
+                    StatisticsError::Io { source, .. }
+                    | StatisticsError::Write(OutputError::IoError { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        PyFileNotFoundError::new_err(message)
+                    }
+                    _ => case_io_error(py, &message),
+                },
+                StatisticsErrorClass::Internal => new_leaf_err(py, &INTERNAL_ERROR, &message),
+            }
         }
         ErrorSource::Message(msg) => message_prefix_to_pyerr(py, &msg),
     }
@@ -457,7 +474,7 @@ mod tests {
         VALIDATION_ERROR, convert_error_with,
     };
     use novomodelo_comm::CommError;
-    use novomodelo_io::{LoadError, OutputError};
+    use novomodelo_io::{LoadError, OutputError, StatisticsError};
     use novomodelo_sddp::ForwardPassExportError;
     use novomodelo_sddp::SddpError;
     use novomodelo_sddp::SimulationError;
@@ -599,6 +616,60 @@ mod tests {
                 assert_leaf(py, &err, leaf);
                 let rendered: String = err.value(py).str().unwrap().extract().unwrap();
                 assert_eq!(rendered, message);
+            }
+        });
+    }
+
+    #[test]
+    fn convert_error_statistics_follows_the_error_class() {
+        Python::initialize();
+        Python::attach(|py| {
+            let path = std::path::PathBuf::from("out/simulation/statistics/metadata.json");
+            let io = |kind| std::io::Error::from(kind);
+            let cases = [
+                (
+                    StatisticsError::Io {
+                        path: path.clone(),
+                        source: io(std::io::ErrorKind::PermissionDenied),
+                    },
+                    Some(&CASE_IO_ERROR),
+                ),
+                (
+                    StatisticsError::Io {
+                        path: path.clone(),
+                        source: io(std::io::ErrorKind::NotFound),
+                    },
+                    None,
+                ),
+                (
+                    StatisticsError::Write(OutputError::io(
+                        &path,
+                        io(std::io::ErrorKind::PermissionDenied),
+                    )),
+                    Some(&CASE_IO_ERROR),
+                ),
+                (
+                    StatisticsError::NoScenarioLeft { path: path.clone() },
+                    Some(&INTERNAL_ERROR),
+                ),
+                (
+                    StatisticsError::Write(OutputError::ForeignEntry {
+                        dir: path.clone(),
+                        entry: path.join("notes.txt"),
+                    }),
+                    Some(&INTERNAL_ERROR),
+                ),
+            ];
+            for (error, leaf) in &cases {
+                let err = convert_error_with(py, ErrorSource::Statistics(error));
+                match leaf {
+                    Some(leaf) => assert_leaf(py, &err, leaf),
+                    None => assert!(
+                        err.is_instance_of::<pyo3::exceptions::PyFileNotFoundError>(py),
+                        "{err:?}"
+                    ),
+                }
+                assert_eq!(err.value(py).to_string(), error.to_string());
             }
         });
     }

@@ -21,6 +21,8 @@ use pyo3::exceptions::{PyIndexError, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use novomodelo_io::StatisticsContext;
+use novomodelo_io::config::StatisticsExportConfig;
 use novomodelo_io::remove_conditional_training_outputs;
 use novomodelo_io::remove_success_marker;
 use novomodelo_sddp::policy::full_fcf_load::{
@@ -33,32 +35,20 @@ use novomodelo_sddp::{
 };
 
 use crate::convert::pydict_to_json_map;
-use crate::errors::{ErrorSource, OUTPUT_WRITE_ERROR_PREFIX, convert_error};
+use crate::errors::OUTPUT_WRITE_ERROR_PREFIX;
 use crate::io::{ValidateFailure, build_validation_report};
 use crate::model::PySystem;
 use crate::run::{
-    DiagnosticLevel, LoadedStudy, PhaseError, RunError, SimSummary, TrainingPhaseResult,
-    apply_training_policy_mode, build_study_setup, log_diagnostic, resolved_thread_count,
-    run_in_scoped_pool, run_simulation_phase_py, run_training_phase_py,
-    run_training_phase_py_streaming, run_watching_signals, write_skipped_simulation_py,
-    write_training_outputs,
+    DiagnosticLevel, LoadedStudy, PhaseError, RunError, SimSummary, apply_training_policy_mode,
+    build_study_setup, log_diagnostic, resolved_thread_count, run_in_scoped_pool,
+    run_simulation_phase_py, run_training_phase_py, run_training_phase_py_streaming,
+    run_watching_signals, write_skipped_simulation_py, write_training_outputs,
 };
 
-/// Map a [`PhaseError`] to a Python exception through the single
-/// [`convert_error`] mapping site, so `run_via_study` and the `Study` methods map
-/// identically. The `Load` arm maps each [`novomodelo_io::LoadError`] variant to its
-/// typed class; the `Sddp` arm preserves the typed error's structured fields (e.g.
-/// `Infeasible`'s stage/iteration/scenario) as `SolverError` attributes.
+/// Map a [`PhaseError`] to a Python exception through [`RunError::into_pyerr`], so
+/// `run_via_study` and the `Study` methods map identically.
 fn phase_error_to_pyerr(err: PhaseError) -> PyErr {
-    match err {
-        PhaseError::Message(msg) => convert_error(ErrorSource::Message(msg)),
-        PhaseError::Load(err) => convert_error(ErrorSource::Load(&err)),
-        PhaseError::PolicyLoad(err) => convert_error(ErrorSource::PolicyLoad(&err)),
-        PhaseError::Sddp { error, message } => convert_error(ErrorSource::Sddp {
-            error: &error,
-            message,
-        }),
-    }
+    RunError::from(err).into_pyerr()
 }
 
 /// The directory a run or validation reads and writes: `output_dir` as given, or
@@ -271,6 +261,14 @@ impl Study {
         self.config.simulation.enabled && self.setup.simulation_config.n_scenarios > 0
     }
 
+    pub(crate) fn statistics_export(&self) -> Option<StatisticsExportConfig> {
+        self.config.exports.statistics
+    }
+
+    pub(crate) fn statistics_context(&self) -> StatisticsContext {
+        StatisticsContext::new(&self.system)
+    }
+
     /// The structural stochastic summary.
     pub(crate) fn stochastic_summary(&self) -> &StochasticSummary {
         &self.stochastic_summary
@@ -400,10 +398,7 @@ impl Study {
                 Ok::<_, PhaseError>((training, callback_error, policy_dir))
             })
         });
-        let phase_result: Result<(TrainingPhaseResult, Option<PyErr>, PathBuf), PhaseError> =
-            phase_result?;
-
-        let (mut training, callback_error, policy_dir) = phase_result?;
+        let (mut training, callback_error, policy_dir) = phase_result??;
 
         if let Some(err) = callback_error {
             return Err(RunError::Callback(err));
@@ -709,14 +704,7 @@ impl Study {
         match py.detach(|| self.train_native(on_iteration, &shutdown_flag)) {
             Ok((_, Some(interrupt))) => Err(interrupt),
             Ok((policy, None)) => Ok(policy),
-            Err(RunError::Callback(err)) => Err(err),
-            Err(RunError::Load(err)) => Err(convert_error(ErrorSource::Load(&err))),
-            Err(RunError::PolicyLoad(err)) => Err(convert_error(ErrorSource::PolicyLoad(&err))),
-            Err(RunError::Sddp { error, message }) => Err(convert_error(ErrorSource::Sddp {
-                error: &error,
-                message,
-            })),
-            Err(RunError::Message(m)) => Err(convert_error(ErrorSource::Message(m))),
+            Err(err) => Err(err.into_pyerr()),
         }
     }
 
@@ -747,7 +735,7 @@ impl Study {
     #[allow(clippy::needless_pass_by_value)]
     fn load_policy(&self, py: Python<'_>, output_dir: Option<PathBuf>) -> PyResult<Policy> {
         py.detach(|| self.load_policy_native(output_dir))
-            .map_err(|err| convert_error(ErrorSource::PolicyLoad(&err)))
+            .map_err(|err| RunError::from(err).into_pyerr())
     }
 
     /// Run the simulation phase against this study's in-memory [`StudySetup`]

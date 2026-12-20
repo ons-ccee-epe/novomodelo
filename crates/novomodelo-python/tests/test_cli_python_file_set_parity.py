@@ -56,6 +56,11 @@ The sixth case (`forward_export`) is a copy of `examples/1dtoy` with three
 iterations and `exports.forward_passes` set to iterations 1 and 2. It is here to
 check that both write paths emit the forward-pass export, which only a run with
 that key writes.
+
+The seventh case (`statistics`) is a copy of `examples/1dtoy` with
+`exports.statistics` on for the simulation and the forward passes. It is here to
+check that both write paths emit the two statistics trees.
+`test_statistics_output_parity.py` compares their bytes.
 """
 
 from __future__ import annotations
@@ -281,8 +286,50 @@ def forward_export_python_output(
     return output_dir
 
 
+@pytest.fixture(scope="module")
+def statistics_case(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    """Copy 1dtoy with the forward-pass export and both statistics trees on."""
+    case_dir = tmp_path_factory.mktemp("statistics_case")
+    shutil.copytree(TOY_CASE, case_dir, dirs_exist_ok=True)
+    config_path = case_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["training"]["selection"]["forward_passes"] = 2
+    config["training"]["stopping_rules"] = [{"type": "iteration_limit", "limit": 3}]
+    config["simulation"]["selection"]["num_scenarios"] = 8
+    config["exports"] = {
+        "forward_passes": {"iterations": {"method": "list", "values": [1, 2]}},
+        "statistics": {"simulation": True, "forward_passes": True},
+    }
+    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    return case_dir
+
+
+@pytest.fixture(scope="module")
+def statistics_cli_output(
+    tmp_path_factory: pytest.TempPathFactory,
+    statistics_case: pathlib.Path,
+    cli_binary: pathlib.Path,
+) -> pathlib.Path:
+    """Run the statistics case through the compiled CLI binary."""
+    output_dir = tmp_path_factory.mktemp("statistics_cli_out")
+    run_cli(statistics_case, output_dir, cli_binary)
+    return output_dir
+
+
+@pytest.fixture(scope="module")
+def statistics_python_output(
+    tmp_path_factory: pytest.TempPathFactory, statistics_case: pathlib.Path
+) -> pathlib.Path:
+    """Run the statistics case through the module-level Python bindings entry point."""
+    import novomodelo.run
+
+    output_dir = tmp_path_factory.mktemp("statistics_python_out")
+    novomodelo.run.run(str(statistics_case), output_dir=str(output_dir))
+    return output_dir
+
+
 @pytest.mark.parametrize(
-    "case", ["d28", "d57", "d59", "d60", "boundary", "forward_export"]
+    "case", ["d28", "d57", "d59", "d60", "boundary", "forward_export", "statistics"]
 )
 def test_cli_python_output_file_sets_are_equal(
     case: str, request: pytest.FixtureRequest
@@ -419,6 +466,31 @@ def test_forward_export_case_writes_the_export_on_both_paths(
         assert list(root.glob(costs_glob)), (
             f"forward-export output {root} has no file matching {costs_glob}"
         )
+
+
+def test_statistics_case_writes_both_statistics_trees_on_both_paths(
+    statistics_cli_output: pathlib.Path,
+    statistics_python_output: pathlib.Path,
+) -> None:
+    """Both write paths emit the simulation and forward-pass statistics trees.
+
+    Non-vacuity check for the statistics file-set case: without these paths on
+    both sides, the file-set equality test would pass on a case that never
+    wrote a statistics tree.
+    """
+    expected = (
+        "simulation/statistics/_SUCCESS",
+        "simulation/statistics/metadata.json",
+        "simulation/statistics/scenario_summary.parquet",
+        "training/forward_passes/statistics/_SUCCESS",
+        "training/forward_passes/statistics/metadata.json",
+        "training/forward_passes/statistics/summary/iteration=0001/data.parquet",
+        "training/forward_passes/statistics/summary/iteration=0002/data.parquet",
+    )
+    for root in (statistics_cli_output, statistics_python_output):
+        files = relative_files(root)
+        for rel in expected:
+            assert rel in files, f"statistics output {root} is missing {rel}"
 
 
 def test_case_exercises_the_drift_prone_output_surface(

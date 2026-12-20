@@ -19,6 +19,7 @@
 //! initialized here. For distributed runs, launch `mpiexec novomodelo` as a
 //! subprocess.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::Map;
@@ -66,6 +67,10 @@ use novomodelo_io::PolicyMode::WarmStart;
 use novomodelo_io::ReportEntry;
 use novomodelo_io::SetupTimings;
 use novomodelo_io::SolverStatsRow;
+use novomodelo_io::StatisticsContext;
+use novomodelo_io::StatisticsError;
+use novomodelo_io::StatisticsReport;
+use novomodelo_io::StatisticsWarning;
 use novomodelo_io::TrainingOutput;
 use novomodelo_io::config::DualsExportConfig;
 use novomodelo_io::get_hostname;
@@ -77,11 +82,14 @@ use novomodelo_io::output::write_evaporation_models;
 use novomodelo_io::output::write_fpha_deviation_points;
 use novomodelo_io::output::write_fpha_hyperplanes;
 use novomodelo_io::parse_config;
+use novomodelo_io::read_simulation_metadata;
+use novomodelo_io::read_training_metadata;
 use novomodelo_io::remove_simulation_outputs;
 use novomodelo_io::remove_success_marker;
 use novomodelo_io::validate_case_with_artifacts;
 use novomodelo_io::write_boundary_reconciliation;
 use novomodelo_io::write_fixed_delivery;
+use novomodelo_io::write_forward_pass_statistics;
 use novomodelo_io::write_generic_constraint_echo;
 use novomodelo_io::write_hydro_model_summary;
 use novomodelo_io::write_provenance_report;
@@ -89,6 +97,7 @@ use novomodelo_io::write_row_selection_records;
 use novomodelo_io::write_scaling_report;
 use novomodelo_io::write_simulation_results;
 use novomodelo_io::write_simulation_solver_stats;
+use novomodelo_io::write_simulation_statistics;
 use novomodelo_io::write_skipped_simulation_results;
 use novomodelo_io::write_solver_stats;
 use novomodelo_io::write_success_marker;
@@ -148,6 +157,9 @@ pub(crate) enum RunError {
     /// A typed policy-load failure, carried verbatim so the mapping site can pick
     /// the per-step class.
     PolicyLoad(FullFcfLoadError),
+    /// A failure of the statistics step, carried verbatim so the mapping site can
+    /// pick the class from [`StatisticsError::class`].
+    Statistics(StatisticsError),
     /// A typed SDDP failure carried verbatim with its descriptive message, so the
     /// mapping site can attach structured fields (e.g. `Infeasible`'s
     /// stage/iteration/scenario) without losing the message text.
@@ -165,6 +177,12 @@ impl From<String> for RunError {
     }
 }
 
+impl From<StatisticsError> for RunError {
+    fn from(err: StatisticsError) -> Self {
+        RunError::Statistics(err)
+    }
+}
+
 impl From<FullFcfLoadError> for RunError {
     fn from(err: FullFcfLoadError) -> Self {
         RunError::PolicyLoad(err)
@@ -178,6 +196,23 @@ impl From<PhaseError> for RunError {
             PhaseError::Load(err) => RunError::Load(err),
             PhaseError::PolicyLoad(err) => RunError::PolicyLoad(err),
             PhaseError::Sddp { error, message } => RunError::Sddp { error, message },
+        }
+    }
+}
+
+impl RunError {
+    pub(crate) fn into_pyerr(self) -> PyErr {
+        match self {
+            // `convert_error` would clobber the callback's traceback and type.
+            RunError::Callback(err) => err,
+            RunError::Load(err) => convert_error(ErrorSource::Load(&err)),
+            RunError::PolicyLoad(err) => convert_error(ErrorSource::PolicyLoad(&err)),
+            RunError::Statistics(err) => convert_error(ErrorSource::Statistics(&err)),
+            RunError::Sddp { error, message } => convert_error(ErrorSource::Sddp {
+                error: &error,
+                message,
+            }),
+            RunError::Message(msg) => convert_error(ErrorSource::Message(msg)),
         }
     }
 }
@@ -231,6 +266,7 @@ pub(crate) struct RunSummary {
     stochastic: Option<StochasticSummary>,
     hydro_models: Option<HydroModelSummary>,
     provenance: Option<ModelProvenanceReport>,
+    statistics_warnings: Vec<StatisticsWarning>,
 }
 
 pub(crate) struct SimSummary {
@@ -350,6 +386,52 @@ pub(crate) fn resolved_thread_count(threads: Option<u32>) -> usize {
     threads.map_or(1, |t| t as usize)
 }
 
+fn write_simulation_statistics_outputs(
+    output_dir: &Path,
+    context: &StatisticsContext,
+    threads: NonZeroUsize,
+) -> Result<StatisticsReport, StatisticsError> {
+    let source = read_simulation_metadata(&output_dir.join("simulation/metadata.json"))?;
+    let report = write_simulation_statistics(output_dir, context, &source.completed_at, threads)?;
+    write_success_marker(&output_dir.join("simulation/statistics"))?;
+    Ok(report)
+}
+
+fn write_forward_pass_statistics_outputs(
+    output_dir: &Path,
+    context: &StatisticsContext,
+    threads: NonZeroUsize,
+) -> Result<StatisticsReport, StatisticsError> {
+    let source = read_training_metadata(&output_dir.join("training/metadata.json"))?;
+    let report = write_forward_pass_statistics(output_dir, context, &source.completed_at, threads)?;
+    write_success_marker(&output_dir.join("training/forward_passes/statistics"))?;
+    Ok(report)
+}
+
+fn run_statistics_step(
+    study: &crate::study::Study,
+    output_dir: &Path,
+    threads: Option<u32>,
+    simulation: bool,
+    forward_passes: bool,
+) -> Result<Vec<StatisticsWarning>, StatisticsError> {
+    if !simulation && !forward_passes {
+        return Ok(Vec::new());
+    }
+    let context = study.statistics_context();
+    let workers = NonZeroUsize::new(resolved_thread_count(threads)).unwrap_or(NonZeroUsize::MIN);
+    let mut warnings = Vec::new();
+    if simulation {
+        warnings
+            .extend(write_simulation_statistics_outputs(output_dir, &context, workers)?.warnings);
+    }
+    if forward_passes {
+        warnings
+            .extend(write_forward_pass_statistics_outputs(output_dir, &context, workers)?.warnings);
+    }
+    Ok(warnings)
+}
+
 /// Result of the training phase within `run_via_study`.
 pub(crate) struct TrainingPhaseResult {
     pub result: TrainingResult,
@@ -457,7 +539,7 @@ pub(crate) fn run_training_phase_py(
 ///
 /// # Errors
 ///
-/// Returns `Err(String)` on `HiGHS` init failure, a `train` error, or a drain
+/// Returns a [`PhaseError`] on `HiGHS` init failure, a `train` error, or a drain
 /// thread panic. A captured callback `PyErr` is NOT an
 /// error here — it is returned alongside the phase result so the caller can
 /// propagate it *after* writing artifacts.
@@ -1268,6 +1350,7 @@ pub(crate) fn run_via_study(
     let mut study = Study::new_native(case_dir, Some(output_dir.clone()), threads, overrides)?;
 
     let should_simulate = study.simulation_enabled();
+    let flags = study.statistics_export().unwrap_or_default();
     // Fixed at Study construction and never mutated by train_native/simulate_native
     // (only `setup` is), so it is safe to read once regardless of which arm runs.
     let stochastic = Some(study.stochastic_summary().clone());
@@ -1287,12 +1370,16 @@ pub(crate) fn run_via_study(
             let shutdown_flag = Arc::new(AtomicUsize::new(0));
             let (policy, interrupt) = study.train_native(on_iteration, &shutdown_flag)?;
 
+            let mut simulated = false;
             let simulation = match PostTrainingSimulation::resolve(
                 should_simulate,
                 &policy.training_result().stop_decision,
                 shutdown_flag.load(Ordering::Relaxed),
             ) {
-                PostTrainingSimulation::Run => Some(study.simulate_native(&policy, None)?),
+                PostTrainingSimulation::Run => {
+                    simulated = true;
+                    Some(study.simulate_native(&policy, None)?)
+                }
                 PostTrainingSimulation::SkipAfterSignalStop => {
                     Some(study.skip_simulation_native()?)
                 }
@@ -1301,6 +1388,13 @@ pub(crate) fn run_via_study(
             if let Some(err) = interrupt {
                 return Err(RunError::Callback(err));
             }
+            let statistics_warnings = run_statistics_step(
+                &study,
+                &output_dir,
+                threads,
+                flags.simulation && simulated,
+                flags.forward_passes,
+            )?;
 
             let result = policy.training_result();
             Ok(RunSummary {
@@ -1315,11 +1409,14 @@ pub(crate) fn run_via_study(
                 stochastic,
                 hydro_models,
                 provenance,
+                statistics_warnings,
             })
         }
         RunPhasePlan::SimulateFromPolicy => {
             let policy = study.load_policy_native(None)?;
             let simulation = Some(study.simulate_native(&policy, None)?);
+            let statistics_warnings =
+                run_statistics_step(&study, &output_dir, threads, flags.simulation, false)?;
 
             let result = policy.training_result();
             Ok(RunSummary {
@@ -1334,6 +1431,7 @@ pub(crate) fn run_via_study(
                 stochastic,
                 hydro_models,
                 provenance,
+                statistics_warnings,
             })
         }
         RunPhasePlan::Nothing => Ok(RunSummary {
@@ -1348,6 +1446,7 @@ pub(crate) fn run_via_study(
             stochastic,
             hydro_models,
             provenance,
+            statistics_warnings: Vec::new(),
         }),
     }
 }
@@ -1549,6 +1648,15 @@ fn iteration_summary_to_dict<'py>(
 /// Diagnostics go to the `novomodelo` logger of the `logging` module: simulation
 /// write, stochastic export and policy validation warnings at `WARNING`, the
 /// boundary cut summary at `INFO`.
+///
+/// When `exports.statistics` asks for a tree and its source phase ran, the run
+/// writes `simulation/statistics/` or `training/forward_passes/statistics/` after the
+/// phases, each tree ending with its `_SUCCESS` marker. A run stopped by a signal
+/// during training writes neither. Each warning of the statistics step is raised
+/// with `warnings.warn` as a `UserWarning` once the statistics trees are written.
+/// A failed step raises `CaseIoError`, `FileNotFoundError` or `InternalError`. A
+/// Ctrl-C that arrives while the statistics step runs is handled once the step
+/// finishes.
 // needless_pass_by_value: PyO3's from-Python extraction hands over owned values,
 // so the `PathBuf`/`Py<PyAny>` arguments cannot be borrowed at this boundary.
 #[allow(clippy::needless_pass_by_value)]
@@ -1581,64 +1689,51 @@ pub fn run(
         run_via_study(&case_dir, resolved_output, threads, overrides, on_iteration)
     });
 
-    match result {
-        Ok(summary) => {
-            let dict = PyDict::new(py);
-            dict.set_item("converged", summary.converged)?;
-            dict.set_item("iterations", summary.iterations)?;
-            dict.set_item("lower_bound", summary.lower_bound)?;
-            dict.set_item("upper_bound", summary.upper_bound)?;
-            dict.set_item("gap_percent", summary.gap_percent)?;
-            dict.set_item("total_time_ms", summary.total_time_ms)?;
-            dict.set_item("output_dir", summary.output_dir.to_string_lossy().as_ref())?;
-
-            dict.set_item(
-                "simulation",
-                if let Some(sim) = summary.simulation {
-                    let sim_dict = PyDict::new(py);
-                    sim_dict.set_item("n_scenarios", sim.n_scenarios)?;
-                    sim_dict.set_item("completed", sim.completed)?;
-                    sim_dict.set_item("failed", sim.failed)?;
-                    sim_dict.into()
-                } else {
-                    py.None()
-                },
-            )?;
-
-            dict.set_item(
-                "stochastic",
-                optional_summary_dict(py, summary.stochastic.as_ref(), stochastic_summary_to_dict)?,
-            )?;
-            dict.set_item(
-                "hydro_models",
-                optional_summary_dict(
-                    py,
-                    summary.hydro_models.as_ref(),
-                    hydro_model_summary_to_dict,
-                )?,
-            )?;
-            dict.set_item(
-                "provenance",
-                optional_summary_dict(py, summary.provenance.as_ref(), provenance_to_dict)?,
-            )?;
-
-            Ok(dict.into())
-        }
-        // Returned verbatim, NOT routed through `convert_error` — that would
-        // clobber the callback's original traceback/type.
-        Err(RunError::Callback(err)) => Err(err),
-        // Case-load failures: map via the typed lane so each `LoadError` variant
-        // reaches its appropriate class (`CaseIoError` / `ValidationError` / etc.).
-        Err(RunError::Load(err)) => Err(convert_error(ErrorSource::Load(&err))),
-        Err(RunError::PolicyLoad(err)) => Err(convert_error(ErrorSource::PolicyLoad(&err))),
-        // Routed through the single mapping site so structured fields (e.g.
-        // `Infeasible`) reach Python as `SolverError` attributes.
-        Err(RunError::Sddp { error, message }) => Err(convert_error(ErrorSource::Sddp {
-            error: &error,
-            message,
-        })),
-        Err(RunError::Message(msg)) => Err(convert_error(ErrorSource::Message(msg))),
+    let summary = result.map_err(RunError::into_pyerr)?;
+    let warn = py.import("warnings")?.getattr("warn")?;
+    for warning in &summary.statistics_warnings {
+        warn.call1((warning.to_string(), py.get_type::<PyUserWarning>()))?;
     }
+    let dict = PyDict::new(py);
+    dict.set_item("converged", summary.converged)?;
+    dict.set_item("iterations", summary.iterations)?;
+    dict.set_item("lower_bound", summary.lower_bound)?;
+    dict.set_item("upper_bound", summary.upper_bound)?;
+    dict.set_item("gap_percent", summary.gap_percent)?;
+    dict.set_item("total_time_ms", summary.total_time_ms)?;
+    dict.set_item("output_dir", summary.output_dir.to_string_lossy().as_ref())?;
+
+    dict.set_item(
+        "simulation",
+        if let Some(sim) = summary.simulation {
+            let sim_dict = PyDict::new(py);
+            sim_dict.set_item("n_scenarios", sim.n_scenarios)?;
+            sim_dict.set_item("completed", sim.completed)?;
+            sim_dict.set_item("failed", sim.failed)?;
+            sim_dict.into()
+        } else {
+            py.None()
+        },
+    )?;
+
+    dict.set_item(
+        "stochastic",
+        optional_summary_dict(py, summary.stochastic.as_ref(), stochastic_summary_to_dict)?,
+    )?;
+    dict.set_item(
+        "hydro_models",
+        optional_summary_dict(
+            py,
+            summary.hydro_models.as_ref(),
+            hydro_model_summary_to_dict,
+        )?,
+    )?;
+    dict.set_item(
+        "provenance",
+        optional_summary_dict(py, summary.provenance.as_ref(), provenance_to_dict)?,
+    )?;
+
+    Ok(dict.into())
 }
 
 #[cfg(test)]
