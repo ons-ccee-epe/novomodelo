@@ -1,5 +1,5 @@
-//! Selectors over simulation result rows that read a value by its row role, a block row or a
-//! stage row, whichever layout the extraction writes.
+//! Selectors over simulation result rows that read a value by its row role, a block row or the
+//! stage row.
 
 #![expect(
     clippy::panic,
@@ -21,8 +21,8 @@ use crate::simulation::types::{SimulationHydroResult, SimulationThermalResult};
     clippy::expect_used,
     reason = "a null here fails the calling test at the caller's line"
 )]
-pub fn held(value: impl Into<Option<f64>>) -> f64 {
-    value.into().expect("the row holds no value")
+pub fn held(value: Option<f64>) -> f64 {
+    value.expect("the row holds no value")
 }
 
 /// [`held`] for an `i8` code column.
@@ -38,12 +38,6 @@ pub fn held(value: impl Into<Option<f64>>) -> f64 {
 )]
 pub fn held_code(value: impl Into<Option<i8>>) -> i8 {
     value.into().expect("the row holds no value")
-}
-
-/// The value as the `Option` a nullable column holds, for a comparison against it.
-#[must_use]
-pub fn optional(value: impl Into<Option<f64>>) -> Option<f64> {
-    value.into()
 }
 
 /// The rows of `hydro_id` with a block, in the order given.
@@ -82,60 +76,49 @@ pub fn hydro_block_row(
     }
 }
 
-/// The stage-level value of a hydro column: the stage row's when the hydro has a row with no
-/// block, otherwise the value every block row holds, which must be equal bit for bit.
+/// The stage-level value of a hydro column, read from its stage row.
 ///
 /// # Panics
 ///
-/// Panics when the hydro has no rows, the value is null, or the block rows differ in bits.
+/// Panics when the hydro has no rows, no stage row, or the stage row's value is null.
 #[must_use]
 #[track_caller]
-pub fn hydro_stage_value<V: Into<Option<f64>>>(
+pub fn hydro_stage_value(
     rows: &[SimulationHydroResult],
     hydro_id: i32,
-    column: impl Fn(&SimulationHydroResult) -> V,
+    column: impl Fn(&SimulationHydroResult) -> Option<f64>,
 ) -> f64 {
     assert!(
         rows.iter().any(|row| row.hydro_id == hydro_id),
         "no rows for hydro {hydro_id}"
     );
-    if let Some(row) = hydro_stage_row(rows, hydro_id) {
-        return present(column(row).into(), format!("hydro {hydro_id} stage row"));
+    match hydro_stage_row(rows, hydro_id) {
+        Some(row) => present(column(row), format!("hydro {hydro_id} stage row")),
+        None => panic!("hydro {hydro_id} has no stage row"),
     }
-    let common = common_bits(
-        format!("hydro {hydro_id}"),
-        hydro_block_rows(rows, hydro_id).map(|row| (row.block_id, column(row).into())),
-    );
-    present(common, format!("hydro {hydro_id}"))
 }
 
-/// The stage-level value of a thermal column, with the two cases of [`hydro_stage_value`]. A
-/// null is a value here: the anticipated columns are null for a thermal that is not anticipated.
+/// The stage-level value of a thermal column, read from its stage row. A null is a value here, and
+/// so is the absence of a stage row: a plain thermal has none, and the anticipated columns are null
+/// for a thermal that is not anticipated.
 ///
 /// # Panics
 ///
-/// Panics when the thermal has no rows or its block rows differ in bits.
+/// Panics when the thermal has no rows.
 #[must_use]
 #[track_caller]
-pub fn thermal_stage_value<V: Into<Option<f64>>>(
+pub fn thermal_stage_value(
     rows: &[SimulationThermalResult],
     thermal_id: i32,
-    column: impl Fn(&SimulationThermalResult) -> V,
+    column: impl Fn(&SimulationThermalResult) -> Option<f64>,
 ) -> Option<f64> {
     assert!(
         rows.iter().any(|row| row.thermal_id == thermal_id),
         "no rows for thermal {thermal_id}"
     );
-    if let Some(row) = rows
-        .iter()
+    rows.iter()
         .find(|row| row.thermal_id == thermal_id && row.block_id.is_none())
-    {
-        return column(row).into();
-    }
-    common_bits(
-        format!("thermal {thermal_id}"),
-        thermal_block_rows(rows, thermal_id).map(|row| (row.block_id, column(row).into())),
-    )
+        .and_then(column)
 }
 
 /// The value of a hydro column at `block`: the block row's when it holds one, otherwise the
@@ -146,18 +129,18 @@ pub fn thermal_stage_value<V: Into<Option<f64>>>(
 /// Panics when the hydro has no row at the block, or neither row holds a value.
 #[must_use]
 #[track_caller]
-pub fn hydro_value_at_block<V: Into<Option<f64>>>(
+pub fn hydro_value_at_block(
     rows: &[SimulationHydroResult],
     hydro_id: i32,
     block: u32,
-    column: impl Fn(&SimulationHydroResult) -> V,
+    column: impl Fn(&SimulationHydroResult) -> Option<f64>,
 ) -> f64 {
-    if let Some(value) = column(hydro_block_row(rows, hydro_id, block)).into() {
+    if let Some(value) = column(hydro_block_row(rows, hydro_id, block)) {
         return value;
     }
     match hydro_stage_row(rows, hydro_id) {
         Some(row) => present(
-            column(row).into(),
+            column(row),
             format!("hydro {hydro_id} block {block} and its stage row"),
         ),
         None => {
@@ -182,73 +165,58 @@ fn present(value: Option<f64>, entity: impl Display) -> f64 {
     }
 }
 
-#[track_caller]
-fn common_bits(
-    entity: impl Display,
-    values: impl Iterator<Item = (Option<u32>, Option<f64>)>,
-) -> Option<f64> {
-    let mut common: Option<Option<f64>> = None;
-    for (block, value) in values {
-        match common {
-            None => common = Some(value),
-            Some(first) => assert_eq!(
-                first.map(f64::to_bits),
-                value.map(f64::to_bits),
-                "{entity} block {block:?}: the block rows differ in bits"
-            ),
-        }
-    }
-    common.flatten()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{held, hydro_block_rows, hydro_stage_value, hydro_value_at_block};
-    use crate::simulation::types::SimulationHydroResult;
+    use super::{
+        held, hydro_block_rows, hydro_stage_value, hydro_value_at_block, thermal_stage_value,
+    };
+    use crate::simulation::types::{SimulationHydroResult, SimulationThermalResult};
+    use novomodelo_io::output::simulation_writer::HydroLimitPrices;
 
     fn row(block_id: Option<u32>, evaporation_m3s: Option<f64>) -> SimulationHydroResult {
         SimulationHydroResult {
             stage_id: 0,
             block_id,
             hydro_id: 7,
-            turbined_m3s: 0.0,
-            spillage_m3s: 0.0,
+            turbined_m3s: Some(0.0),
+            spillage_m3s: Some(0.0),
             evaporation_m3s,
             diverted_inflow_m3s: None,
             diverted_outflow_m3s: None,
-            incremental_inflow_m3s: 0.0,
-            inflow_m3s: 0.0,
-            storage_initial_hm3: 0.0,
-            storage_final_hm3: 0.0,
-            generation_mw: 0.0,
-            equivalent_productivity_mw_per_m3s: 0.0,
-            accumulated_productivity_mw_per_m3s: 0.0,
-            incremental_inflow_energy_mw: 0.0,
-            stored_energy_initial_mwh: 0.0,
-            stored_energy_final_mwh: 0.0,
-            spillage_cost: 0.0,
-            water_value_per_hm3: 0.0,
-            storage_binding_code: 0,
-            operative_state_code: 0,
-            turbined_slack_m3s: 0.0,
-            outflow_slack_below_m3s: 0.0,
-            outflow_slack_above_m3s: 0.0,
-            generation_slack_mw: 0.0,
-            fpha_violation_mw: 0.0,
-            storage_violation_below_hm3: 0.0,
-            filling_target_violation_hm3: 0.0,
-            evaporation_violation_pos_m3s: 0.0,
-            evaporation_violation_neg_m3s: 0.0,
-            inflow_nonnegativity_slack_m3s: 0.0,
-            water_withdrawal_violation_pos_m3s: 0.0,
-            water_withdrawal_violation_neg_m3s: 0.0,
-            integrated_equivalent_productivity_mw_per_m3s: 0.0,
-            integrated_accumulated_productivity_mw_per_m3s: 0.0,
-            stored_energy_initial_mw: 0.0,
-            stored_energy_final_mw: 0.0,
+            incremental_inflow_m3s: Some(0.0),
+            inflow_m3s: Some(0.0),
+            storage_initial_hm3: Some(0.0),
+            storage_final_hm3: Some(0.0),
+            generation_mw: Some(0.0),
+            equivalent_productivity_mw_per_m3s: Some(0.0),
+            accumulated_productivity_mw_per_m3s: Some(0.0),
+            incremental_inflow_energy_mw: Some(0.0),
+            stored_energy_initial_mwh: Some(0.0),
+            stored_energy_final_mwh: Some(0.0),
+            spillage_cost: Some(0.0),
+            water_value_per_hm3: Some(0.0),
+            storage_binding_code: Some(0),
+            operative_state_code: Some(0),
+            turbined_slack_m3s: Some(0.0),
+            outflow_slack_below_m3s: Some(0.0),
+            outflow_slack_above_m3s: Some(0.0),
+            generation_slack_mw: Some(0.0),
+            fpha_violation_mw: Some(0.0),
+            storage_violation_below_hm3: Some(0.0),
+            filling_target_violation_hm3: Some(0.0),
+            evaporation_violation_pos_m3s: Some(0.0),
+            evaporation_violation_neg_m3s: Some(0.0),
+            inflow_nonnegativity_slack_m3s: Some(0.0),
+            water_withdrawal_violation_pos_m3s: Some(0.0),
+            water_withdrawal_violation_neg_m3s: Some(0.0),
+            integrated_equivalent_productivity_mw_per_m3s: Some(0.0),
+            integrated_accumulated_productivity_mw_per_m3s: Some(0.0),
+            stored_energy_initial_mw: Some(0.0),
+            stored_energy_final_mw: Some(0.0),
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
+            limit_prices: HydroLimitPrices::default(),
         }
     }
 
@@ -259,16 +227,54 @@ mod tests {
             .collect()
     }
 
+    fn plain_thermal_blocks() -> Vec<SimulationThermalResult> {
+        (0..3_u32)
+            .map(|block| SimulationThermalResult {
+                stage_id: 0,
+                block_id: Some(block),
+                thermal_id: 4,
+                generation_mw: Some(5.0),
+                generation_cost: Some(0.0),
+                is_anticipated: false,
+                anticipated_committed_mw: None,
+                anticipated_decision_mw: None,
+                operative_state_code: 0,
+                min_generation_marginal_cost_per_mwh: None,
+                max_generation_benefit_per_mwh: None,
+                anticipated_decision_benefit_per_mwh: None,
+                anticipated_committed_benefit_per_mwh: None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn held_reads_a_plain_value_and_a_present_option() {
-        assert_eq!(held(-0.0_f64).to_bits(), (-0.0_f64).to_bits());
+    fn held_reads_a_present_value() {
+        assert_eq!(held(Some(-0.0_f64)).to_bits(), (-0.0_f64).to_bits());
         assert_eq!(held(Some(2.5)).to_bits(), 2.5_f64.to_bits());
+    }
+
+    #[test]
+    #[should_panic(expected = "has no stage row")]
+    fn stage_value_panics_without_a_stage_row() {
+        let rows = blocks([None, None, None]);
+
+        let _ = hydro_stage_value(&rows, 7, |r| r.storage_final_hm3);
+    }
+
+    #[test]
+    fn thermal_stage_value_is_absent_for_a_plain_thermal() {
+        let rows = plain_thermal_blocks();
+
+        assert_eq!(
+            thermal_stage_value(&rows, 4, |r| r.anticipated_decision_mw),
+            None
+        );
     }
 
     #[test]
     #[should_panic(expected = "the row holds no value")]
     fn held_panics_on_a_null_value() {
-        let _ = held(None::<f64>);
+        let _ = held(None);
     }
 
     #[test]
@@ -283,23 +289,6 @@ mod tests {
         assert_eq!(
             hydro_value_at_block(&rows, 7, 1, |r| r.evaporation_m3s).to_bits(),
             7.0_f64.to_bits()
-        );
-    }
-
-    #[test]
-    fn stage_value_of_block_rows_requires_equal_bits() {
-        let equal = blocks([Some(3.0), Some(3.0), Some(3.0)]);
-        assert_eq!(
-            hydro_stage_value(&equal, 7, |r| r.evaporation_m3s).to_bits(),
-            3.0_f64.to_bits()
-        );
-
-        let differing = blocks([Some(3.0), Some(3.0), Some(4.0)]);
-        let outcome =
-            std::panic::catch_unwind(|| hydro_stage_value(&differing, 7, |r| r.evaporation_m3s));
-        assert!(
-            outcome.is_err(),
-            "block rows with two values have no stage value"
         );
     }
 

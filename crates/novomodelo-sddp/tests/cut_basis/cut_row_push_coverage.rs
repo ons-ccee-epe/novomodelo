@@ -790,9 +790,9 @@ fn training_visits(run: &RecordedRun, oracles: &[StageOracle]) -> Vec<Visit> {
     visits
 }
 
-fn sole_hydro_stage_value<V: Into<Option<f64>>>(
+fn sole_hydro_stage_value(
     hydros: &[SimulationHydroResult],
-    column: impl Fn(&SimulationHydroResult) -> V,
+    column: impl Fn(&SimulationHydroResult) -> Option<f64>,
 ) -> f64 {
     let hydro_id = hydros.first().expect("a stage reports its hydro").hydro_id;
     assert!(

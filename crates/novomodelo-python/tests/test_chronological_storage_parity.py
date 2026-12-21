@@ -17,10 +17,16 @@ The durable contracts asserted here:
 - Chronological: within a `(hydro_id, stage_id)` group spanning multiple blocks,
   `storage_initial_hm3` / `storage_final_hm3` are NOT all-equal across block rows
   (per-block storage survived the writer), and the storage-driven
-  `evaporation_m3s` is NOT all-equal across those block rows.
-- Parallel (the symmetric negative): within each such group, storage AND
-  evaporation are identical across block rows, so a regression that leaked
-  per-block resolution into parallel mode fails loudly.
+  `evaporation_m3s` is NOT all-equal across those block rows. The stage row of
+  each hydro, the row with a null `block_id`, comes before its block 0 and holds
+  the stage's initial storage S0 (the first block's) and final storage SK (the
+  last block's).
+- Parallel (the symmetric negative): storage and evaporation are null on every
+  block row and hold one finite value on the stage row, so a regression that
+  leaked per-block resolution into parallel mode fails loudly.
+- The `hydros` parquet schema is unchanged: its column-name set equals exactly
+  the known field set (owned by `hydros_schema()` in novomodelo-io's simulation
+  writer), so per-block resolution added no column.
 
 Run with (from the repo root):
     pytest crates/novomodelo-python/tests/test_chronological_storage_parity.py -v
@@ -67,16 +73,23 @@ def _read_hydro_rows(output_dir: pathlib.Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _rows_of_role(
+    rows: list[dict[str, Any]], *, stage_row: bool
+) -> list[dict[str, Any]]:
+    """Keep the stage rows (null ``block_id``) or the block rows."""
+    return [r for r in rows if (r["block_id"] is None) == stage_row]
+
+
 def _group_by_hydro_stage(
     rows: list[dict[str, Any]],
 ) -> dict[tuple[int, int], list[dict[str, Any]]]:
-    """Group hydro rows by ``(hydro_id, stage_id)``, preserving block order."""
+    """Group block rows by ``(hydro_id, stage_id)``, ordered by block."""
     groups: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for row in rows:
         key = (int(row["hydro_id"]), int(row["stage_id"]))
         groups.setdefault(key, []).append(row)
     for group in groups.values():
-        group.sort(key=lambda r: (r["block_id"] is None, r["block_id"]))
+        group.sort(key=lambda r: r["block_id"])
     return groups
 
 
@@ -118,7 +131,9 @@ def test_chronological_per_block_storage_varies_across_blocks() -> None:
     with tempfile.TemporaryDirectory() as out_dir:
         rows = _run_chronological(pathlib.Path(out_dir))
 
-    groups = _multi_block_groups(_group_by_hydro_stage(rows))
+    groups = _multi_block_groups(
+        _group_by_hydro_stage(_rows_of_role(rows, stage_row=False))
+    )
     assert groups, "the chronological fixture must emit multi-block hydro groups"
 
     varied_initial = [
@@ -156,7 +171,9 @@ def test_chronological_per_block_evaporation_varies_across_blocks() -> None:
     with tempfile.TemporaryDirectory() as out_dir:
         rows = _run_chronological(pathlib.Path(out_dir))
 
-    groups = _multi_block_groups(_group_by_hydro_stage(rows))
+    groups = _multi_block_groups(
+        _group_by_hydro_stage(_rows_of_role(rows, stage_row=False))
+    )
     assert groups, "the chronological fixture must emit multi-block hydro groups"
 
     varied_evap = [
@@ -192,7 +209,9 @@ def test_chronological_study_surface_matches_run_module() -> None:
         study.simulate(policy)
         rows = _read_hydro_rows(out)
 
-    groups = _multi_block_groups(_group_by_hydro_stage(rows))
+    groups = _multi_block_groups(
+        _group_by_hydro_stage(_rows_of_role(rows, stage_row=False))
+    )
     assert groups, "the Study surface must emit multi-block hydro groups"
     varied = [
         key
@@ -255,13 +274,13 @@ def test_chronological_hydros_values_match_cli(
     assert not mismatches, "CLI/Python hydros value mismatch:\n" + "\n".join(mismatches)
 
 
-def test_parallel_per_block_storage_and_evaporation_are_constant() -> None:
-    """Parallel run (symmetric negative): storage and evaporation are block-constant.
+def test_parallel_storage_and_evaporation_are_on_the_stage_row() -> None:
+    """Parallel run (symmetric negative): storage and evaporation sit on the stage row.
 
-    A parallel multi-block run models storage once per stage, so every block row
-    of a `(hydro_id, stage_id)` group repeats the single stage pair and the single
-    stage evaporation. Guards against per-block resolution leaking into parallel
-    output.
+    A parallel multi-block run models storage once per stage, so the block rows
+    of a `(hydro_id, stage_id)` group hold null storage and evaporation and the
+    stage row holds one finite value of each. Guards against per-block resolution
+    leaking into parallel output.
     """
     assert PARALLEL_CASE.is_dir(), f"the parallel fixture must exist at {PARALLEL_CASE}"
 
@@ -272,21 +291,67 @@ def test_parallel_per_block_storage_and_evaporation_are_constant() -> None:
         novomodelo.run.run(str(PARALLEL_CASE), output_dir=out_dir)
         rows = _read_hydro_rows(out)
 
-    groups = _multi_block_groups(_group_by_hydro_stage(rows))
-    assert groups, "the parallel fixture must emit multi-block hydro groups"
+    block_groups = _multi_block_groups(
+        _group_by_hydro_stage(_rows_of_role(rows, stage_row=False))
+    )
+    assert block_groups, "the parallel fixture must emit multi-block hydro groups"
+    columns = ("storage_initial_hm3", "storage_final_hm3", "evaporation_m3s")
 
-    for key, grp in groups.items():
-        assert _all_close([float(r["storage_initial_hm3"]) for r in grp]), (
-            f"parallel storage_initial_hm3 must be identical across block rows "
-            f"for group {key}"
-        )
-        assert _all_close([float(r["storage_final_hm3"]) for r in grp]), (
-            f"parallel storage_final_hm3 must be identical across block rows "
-            f"for group {key}"
-        )
-        evap = [r["evaporation_m3s"] for r in grp]
-        if all(v is not None for v in evap):
-            assert _all_close([float(v) for v in evap]), (
-                f"parallel evaporation_m3s must be identical across block rows "
-                f"for group {key}"
+    for key, grp in block_groups.items():
+        for column in columns:
+            assert all(r[column] is None for r in grp), (
+                f"parallel {column} must be null on the block rows of group {key}"
             )
+
+    stage_rows = _group_by_hydro_stage(_rows_of_role(rows, stage_row=True))
+    assert stage_rows.keys() >= block_groups.keys(), (
+        "every multi-block (hydro_id, stage_id) group must have a stage row"
+    )
+    for key in block_groups:
+        assert len(stage_rows[key]) == 1, f"group {key} must have one stage row"
+        for column in columns:
+            value = stage_rows[key][0][column]
+            assert value is not None and math.isfinite(value), (
+                f"parallel {column} must be finite on the stage row of group {key}, "
+                f"got {value!r}"
+            )
+
+
+def test_chronological_stage_row_precedes_its_blocks_and_spans_their_storage() -> None:
+    """Chronological run: the stage row comes first and spans S0 to SK.
+
+    In file order the stage row of each `(scenario_id, hydro_id, stage_id)` comes
+    before its block 0, its `storage_initial_hm3` is block 0's S0 and its
+    `storage_final_hm3` is the last block's SK.
+    """
+    assert CHRONOLOGICAL_CASE.is_dir(), (
+        f"the chronological fixture must exist at {CHRONOLOGICAL_CASE}"
+    )
+
+    with tempfile.TemporaryDirectory() as out_dir:
+        rows = _run_chronological(pathlib.Path(out_dir))
+
+    by_key: dict[tuple[int, int, int], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = (int(row["scenario_id"]), int(row["hydro_id"]), int(row["stage_id"]))
+        by_key.setdefault(key, []).append(row)
+    assert by_key, "the chronological fixture must emit hydro rows"
+
+    for key, grp in by_key.items():
+        assert grp[0]["block_id"] is None, (
+            f"key {key}: the first row must be the stage row, got block "
+            f"{grp[0]['block_id']!r}"
+        )
+        blocks = grp[1:]
+        assert [r["block_id"] for r in blocks] == sorted(
+            r["block_id"] for r in blocks
+        ), f"key {key}: block rows must follow the stage row in block order"
+        assert blocks and blocks[0]["block_id"] == 0, (
+            f"key {key}: block 0 must follow the stage row"
+        )
+        assert grp[0]["storage_initial_hm3"] == blocks[0]["storage_initial_hm3"], (
+            f"key {key}: stage row S0 must equal block 0's storage_initial_hm3"
+        )
+        assert grp[0]["storage_final_hm3"] == blocks[-1]["storage_final_hm3"], (
+            f"key {key}: stage row SK must equal the last block's storage_final_hm3"
+        )

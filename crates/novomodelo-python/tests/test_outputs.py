@@ -169,7 +169,8 @@ def test_hydro_parquet_has_slack_columns(d20_output: pathlib.Path) -> None:
 
 def test_hydro_slack_values_nonzero_on_violations(d20_output: pathlib.Path) -> None:
     """D20 forces operational violations. At least one scenario/stage must
-    have non-zero ``outflow_slack_below_m3s`` and ``turbined_slack_m3s``."""
+    have non-zero ``outflow_slack_below_m3s`` and ``turbined_slack_m3s`` on a
+    block row, where both columns sit."""
     import pyarrow as pa
 
     hydros_dir = d20_output / "simulation" / "hydros"
@@ -182,8 +183,9 @@ def test_hydro_slack_values_nonzero_on_violations(d20_output: pathlib.Path) -> N
     tables = [pq.ParquetFile(p).read() for p in parquets]
     table: pa.Table = pa.concat_tables(tables)
 
-    outflow_below = table.column("outflow_slack_below_m3s").to_pylist()
-    turbined_slack = table.column("turbined_slack_m3s").to_pylist()
+    block_rows = table.filter(table.column("block_id").is_valid())
+    outflow_below = block_rows.column("outflow_slack_below_m3s").to_pylist()
+    turbined_slack = block_rows.column("turbined_slack_m3s").to_pylist()
 
     assert any(v > 1e-10 for v in outflow_below), (
         "D20: expected non-zero outflow_slack_below_m3s in at least one row. "

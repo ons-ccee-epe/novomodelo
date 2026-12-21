@@ -16,7 +16,6 @@ use crate::common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
 use crate::common::export_tree::{
     self, export_root, iteration_file, primitive_column, read_table, row_count,
 };
-use crate::common::row_layout::optional;
 use crate::common::{StubComm, fresh_system_and_setup_with};
 
 const EXPORTED_ITERATION: u32 = 2;
@@ -230,19 +229,19 @@ fn assert_family_values(out: &Path, records: &[ForwardPassRecord]) {
             &file,
             &hydros,
             "storage_final_hm3",
-            entries().map(|row| optional(row.storage_final_hm3)),
+            entries().map(|row| row.storage_final_hm3),
         );
         assert_f64_column(
             &file,
             &hydros,
             "turbined_m3s",
-            entries().map(|row| optional(row.turbined_m3s)),
+            entries().map(|row| row.turbined_m3s),
         );
         assert_f64_column(
             &file,
             &hydros,
             "water_value_per_hm3",
-            entries().map(|row| optional(row.water_value_per_hm3)),
+            entries().map(|row| row.water_value_per_hm3),
         );
 
         let file = pass_file(out, "buses", record.forward_pass);

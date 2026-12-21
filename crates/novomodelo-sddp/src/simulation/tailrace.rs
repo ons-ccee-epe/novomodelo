@@ -48,8 +48,9 @@ impl SimulationTailrace {
 }
 
 /// Writes the tailrace flow, tailrace level and net head of every hydro with a
-/// production function into its `n_blks` rows, from the same lateral terms the
-/// stage LP's plane rows carry. Hydros without a function keep `None`.
+/// production function into its block rows, from the same lateral terms the
+/// stage LP's plane rows carry. Each hydro owns `n_blks + 1` rows, its stage row
+/// first. Hydros without a function, and rows with an absent input, keep `None`.
 pub(crate) fn fill_tailrace_quantities(
     hydros: &mut [SimulationHydroResult],
     n_blks: usize,
@@ -60,40 +61,65 @@ pub(crate) fn fill_tailrace_quantities(
     if stage_functions.is_empty() {
         return;
     }
-    debug_assert_eq!(hydros.len(), stage_functions.len() * n_blks);
+    let stride = n_blks + 1;
+    debug_assert_eq!(hydros.len(), stage_functions.len() * stride);
     let truncates = inflow_method.truncates();
     for (h, function) in stage_functions.iter().enumerate() {
         let Some(function) = function else {
             continue;
         };
         let terms = &lateral[h];
-        for b in 0..n_blks {
-            let own = &hydros[h * n_blks + b];
-            let q = own.turbined_m3s;
-            let v = f64::midpoint(own.storage_initial_hm3, own.storage_final_hm3);
-            let mut lateral_flow = terms.own_outflow_factor * own.spillage_m3s;
+        'blocks: for b in 0..n_blks {
+            let stage = &hydros[h * stride];
+            let own = &hydros[h * stride + 1 + b];
+            let (Some(q), Some(own_spillage)) = (own.turbined_m3s, own.spillage_m3s) else {
+                continue;
+            };
+            let storage = (
+                own.storage_initial_hm3.or(stage.storage_initial_hm3),
+                own.storage_final_hm3.or(stage.storage_final_hm3),
+            );
+            debug_assert!(
+                storage.0.is_some() && storage.1.is_some(),
+                "hydro position {h} block {b}: neither the block row nor the stage row holds the storage"
+            );
+            let (Some(storage_initial), Some(storage_final)) = storage else {
+                continue;
+            };
+            let v = f64::midpoint(storage_initial, storage_final);
+            let mut lateral_flow = terms.own_outflow_factor * own_spillage;
             for &(j, factor) in &terms.outflow {
                 if is_exact_zero(factor) {
                     continue;
                 }
-                let release = &hydros[j.get() * n_blks + b];
-                lateral_flow += factor * (release.turbined_m3s + release.spillage_m3s);
+                let release = &hydros[j.get() * stride + 1 + b];
+                let (Some(turbined), Some(spillage)) = (release.turbined_m3s, release.spillage_m3s)
+                else {
+                    continue 'blocks;
+                };
+                lateral_flow += factor * (turbined + spillage);
             }
             for &(k, factor) in &terms.incremental_inflow {
                 if is_exact_zero(factor) {
                     continue;
                 }
-                let source = &hydros[k.get() * n_blks + b];
+                let source = &hydros[k.get() * stride];
+                let Some(incremental) = source.incremental_inflow_m3s else {
+                    continue 'blocks;
+                };
                 let inflow = if truncates {
-                    source.incremental_inflow_m3s + source.inflow_nonnegativity_slack_m3s
+                    let Some(slack) = source.inflow_nonnegativity_slack_m3s else {
+                        continue 'blocks;
+                    };
+                    incremental + slack
                 } else {
-                    source.incremental_inflow_m3s
+                    incremental
                 };
                 lateral_flow += factor * inflow;
             }
             let tailrace_flow = function.tailrace_flow(q, lateral_flow);
             let net_head = function.net_head(v, q, lateral_flow);
-            let row = &mut hydros[h * n_blks + b];
+            let row = &mut hydros[h * stride + 1 + b];
             row.tailrace_flow_m3s = Some(tailrace_flow);
             row.tailrace_level_m = Some(function.tailrace_level(tailrace_flow));
             row.net_head_m = Some(net_head);
@@ -212,52 +238,46 @@ mod tests {
         ]
     }
 
-    fn hydro_row(
-        turbined: f64,
-        spillage: f64,
-        storage: (f64, f64),
-        inflow: f64,
-        slack: f64,
-    ) -> SimulationHydroResult {
+    fn empty_row(block_id: Option<u32>) -> SimulationHydroResult {
         SimulationHydroResult {
             stage_id: 0,
-            block_id: Some(0),
+            block_id,
             hydro_id: 0,
-            turbined_m3s: turbined,
-            spillage_m3s: spillage,
+            turbined_m3s: None,
+            spillage_m3s: None,
             evaporation_m3s: None,
             diverted_inflow_m3s: None,
             diverted_outflow_m3s: None,
-            incremental_inflow_m3s: inflow,
-            inflow_m3s: inflow,
-            storage_initial_hm3: storage.0,
-            storage_final_hm3: storage.1,
-            generation_mw: 0.0,
-            equivalent_productivity_mw_per_m3s: 0.0,
-            accumulated_productivity_mw_per_m3s: 0.0,
-            incremental_inflow_energy_mw: 0.0,
-            stored_energy_initial_mwh: 0.0,
-            stored_energy_final_mwh: 0.0,
-            spillage_cost: 0.0,
-            water_value_per_hm3: 0.0,
-            storage_binding_code: 0,
-            operative_state_code: 0,
-            turbined_slack_m3s: 0.0,
-            outflow_slack_below_m3s: 0.0,
-            outflow_slack_above_m3s: 0.0,
-            generation_slack_mw: 0.0,
-            fpha_violation_mw: 0.0,
-            storage_violation_below_hm3: 0.0,
-            filling_target_violation_hm3: 0.0,
-            evaporation_violation_pos_m3s: 0.0,
-            evaporation_violation_neg_m3s: 0.0,
-            inflow_nonnegativity_slack_m3s: slack,
-            water_withdrawal_violation_pos_m3s: 0.0,
-            water_withdrawal_violation_neg_m3s: 0.0,
-            integrated_equivalent_productivity_mw_per_m3s: 0.0,
-            integrated_accumulated_productivity_mw_per_m3s: 0.0,
-            stored_energy_initial_mw: 0.0,
-            stored_energy_final_mw: 0.0,
+            incremental_inflow_m3s: None,
+            inflow_m3s: None,
+            storage_initial_hm3: None,
+            storage_final_hm3: None,
+            generation_mw: None,
+            equivalent_productivity_mw_per_m3s: None,
+            accumulated_productivity_mw_per_m3s: None,
+            incremental_inflow_energy_mw: None,
+            stored_energy_initial_mwh: None,
+            stored_energy_final_mwh: None,
+            spillage_cost: None,
+            water_value_per_hm3: None,
+            storage_binding_code: None,
+            operative_state_code: None,
+            turbined_slack_m3s: None,
+            outflow_slack_below_m3s: None,
+            outflow_slack_above_m3s: None,
+            generation_slack_mw: None,
+            fpha_violation_mw: None,
+            storage_violation_below_hm3: None,
+            filling_target_violation_hm3: None,
+            evaporation_violation_pos_m3s: None,
+            evaporation_violation_neg_m3s: None,
+            inflow_nonnegativity_slack_m3s: None,
+            water_withdrawal_violation_pos_m3s: None,
+            water_withdrawal_violation_neg_m3s: None,
+            integrated_equivalent_productivity_mw_per_m3s: None,
+            integrated_accumulated_productivity_mw_per_m3s: None,
+            stored_energy_initial_mw: None,
+            stored_energy_final_mw: None,
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
@@ -265,11 +285,36 @@ mod tests {
         }
     }
 
+    type BlockInput = (f64, f64, Option<(f64, f64)>);
+
+    /// One plant's rows: the stage row, then a row per block.
+    fn plant_rows(
+        inflow: f64,
+        slack: f64,
+        stage_storage: Option<(f64, f64)>,
+        blocks: &[BlockInput],
+    ) -> Vec<SimulationHydroResult> {
+        let mut stage = empty_row(None);
+        stage.incremental_inflow_m3s = Some(inflow);
+        stage.inflow_nonnegativity_slack_m3s = Some(slack);
+        stage.storage_initial_hm3 = stage_storage.map(|s| s.0);
+        stage.storage_final_hm3 = stage_storage.map(|s| s.1);
+        let mut rows = vec![stage];
+        for (b, &(turbined, spillage, storage)) in blocks.iter().enumerate() {
+            let mut row = empty_row(Some(u32::try_from(b).expect("small block index")));
+            row.turbined_m3s = Some(turbined);
+            row.spillage_m3s = Some(spillage);
+            row.storage_initial_hm3 = storage.map(|s| s.0);
+            row.storage_final_hm3 = storage.map(|s| s.1);
+            rows.push(row);
+        }
+        rows
+    }
+
     fn fixture_rows(slack: f64) -> Vec<SimulationHydroResult> {
-        vec![
-            hydro_row(100.0, 20.0, (400.0, 600.0), 50.0, slack),
-            hydro_row(80.0, 40.0, (0.0, 0.0), 0.0, 0.0),
-        ]
+        let mut rows = plant_rows(50.0, slack, Some((400.0, 600.0)), &[(100.0, 20.0, None)]);
+        rows.extend(plant_rows(0.0, 0.0, None, &[(80.0, 40.0, None)]));
+        rows
     }
 
     fn fill(
@@ -295,13 +340,15 @@ mod tests {
 
         let flow = 1.2 * 100.0 + 1.2 * 20.0 + 0.5 * 120.0 + 0.3 * 50.0;
         let level = 10.0 + 0.001 * flow;
-        assert_eq!(rows[0].tailrace_flow_m3s, Some(219.0));
-        assert_eq!(rows[0].tailrace_flow_m3s, Some(flow));
-        assert_eq!(rows[0].tailrace_level_m, Some(level));
-        assert_eq!(rows[0].net_head_m, Some(150.0 - level - 1.0));
-        assert_eq!(rows[1].tailrace_flow_m3s, None);
-        assert_eq!(rows[1].tailrace_level_m, None);
-        assert_eq!(rows[1].net_head_m, None);
+        assert_eq!(rows[1].tailrace_flow_m3s, Some(219.0));
+        assert_eq!(rows[1].tailrace_flow_m3s, Some(flow));
+        assert_eq!(rows[1].tailrace_level_m, Some(level));
+        assert_eq!(rows[1].net_head_m, Some(150.0 - level - 1.0));
+        for row in [&rows[0], &rows[2], &rows[3]] {
+            assert_eq!(row.tailrace_flow_m3s, None);
+            assert_eq!(row.tailrace_level_m, None);
+            assert_eq!(row.net_head_m, None);
+        }
     }
 
     #[test]
@@ -319,18 +366,19 @@ mod tests {
 
             fill(&mut rows, 1, &lateral(0.5), method);
 
-            assert_eq!(rows[0].tailrace_flow_m3s, Some(expected), "{method:?}");
+            assert_eq!(rows[1].tailrace_flow_m3s, Some(expected), "{method:?}");
         }
     }
 
     #[test]
     fn a_zero_factor_skips_the_influencing_plant() {
         let mut rows = fixture_rows(0.0);
-        rows[1] = hydro_row(f64::NAN, f64::NAN, (0.0, 0.0), 0.0, 0.0);
+        rows[3].turbined_m3s = Some(f64::NAN);
+        rows[3].spillage_m3s = Some(f64::NAN);
 
         fill(&mut rows, 1, &lateral(0.0), InflowNonNegativityMethod::None);
 
-        assert!(rows[0].tailrace_flow_m3s.is_some_and(f64::is_finite));
+        assert!(rows[1].tailrace_flow_m3s.is_some_and(f64::is_finite));
     }
 
     #[test]
@@ -355,26 +403,72 @@ mod tests {
 
     #[test]
     fn each_block_reads_its_own_rows_of_every_plant() {
-        let mut rows = vec![
-            hydro_row(100.0, 20.0, (400.0, 600.0), 50.0, 0.0),
-            hydro_row(60.0, 10.0, (450.0, 550.0), 30.0, 0.0),
-            hydro_row(80.0, 40.0, (0.0, 0.0), 0.0, 0.0),
-            hydro_row(10.0, 10.0, (0.0, 0.0), 0.0, 0.0),
-        ];
+        let mut rows = plant_rows(
+            50.0,
+            0.0,
+            Some((400.0, 600.0)),
+            &[(100.0, 20.0, None), (60.0, 10.0, None)],
+        );
+        rows.extend(plant_rows(
+            0.0,
+            0.0,
+            None,
+            &[(80.0, 40.0, None), (10.0, 10.0, None)],
+        ));
 
         fill(&mut rows, 2, &lateral(0.5), InflowNonNegativityMethod::None);
 
         assert_eq!(
-            rows[0].tailrace_flow_m3s,
+            rows[1].tailrace_flow_m3s,
             Some(1.2 * 100.0 + 1.2 * 20.0 + 0.5 * 120.0 + 0.3 * 50.0)
         );
         assert_eq!(
-            rows[1].tailrace_flow_m3s,
-            Some(1.2 * 60.0 + 1.2 * 10.0 + 0.5 * 20.0 + 0.3 * 30.0)
+            rows[2].tailrace_flow_m3s,
+            Some(1.2 * 60.0 + 1.2 * 10.0 + 0.5 * 20.0 + 0.3 * 50.0)
         );
         assert_eq!(
-            rows[1].net_head_m,
-            Some(150.0 - rows[1].tailrace_level_m.expect("filled") - 1.0)
+            rows[2].net_head_m,
+            Some(150.0 - rows[2].tailrace_level_m.expect("filled") - 1.0)
         );
+    }
+
+    /// derived: tailrace flow 219, level 10.219 and net head 150 - level - 1 at
+    /// storage midpoint 500, from the closed-form fixture.
+    #[test]
+    fn tailrace_reads_storage_from_the_row_that_holds_it() {
+        let flow: f64 = 1.2 * 100.0 + 1.2 * 20.0 + 0.5 * 120.0 + 0.3 * 50.0;
+        let level: f64 = 10.0 + 0.001 * flow;
+        let on_stage = {
+            let mut rows = plant_rows(50.0, 0.0, Some((400.0, 600.0)), &[(100.0, 20.0, None)]);
+            rows.extend(plant_rows(0.0, 0.0, None, &[(80.0, 40.0, None)]));
+            rows
+        };
+        let on_block = {
+            let mut rows = plant_rows(
+                50.0,
+                0.0,
+                Some((0.0, 0.0)),
+                &[(100.0, 20.0, Some((400.0, 600.0)))],
+            );
+            rows.extend(plant_rows(0.0, 0.0, None, &[(80.0, 40.0, None)]));
+            rows
+        };
+
+        for mut rows in [on_stage, on_block] {
+            fill(&mut rows, 1, &lateral(0.5), InflowNonNegativityMethod::None);
+
+            assert_eq!(
+                rows[1].tailrace_flow_m3s.map(f64::to_bits),
+                Some(flow.to_bits())
+            );
+            assert_eq!(
+                rows[1].tailrace_level_m.map(f64::to_bits),
+                Some(level.to_bits())
+            );
+            assert_eq!(
+                rows[1].net_head_m.map(f64::to_bits),
+                Some((150.0 - level - 1.0).to_bits())
+            );
+        }
     }
 }

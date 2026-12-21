@@ -102,7 +102,10 @@ pub struct SimulationCostResult {
     pub pumping_cost: f64,
 }
 
-/// Hydro plant result for one (stage, block, hydro) tuple.
+/// Hydro plant result for one row of `simulation/hydros`: the stage row
+/// (`block_id` [`None`]) or one block row. A field is [`None`] on the rows that
+/// do not hold its value, and a start or end value is the block's on a block row
+/// and the stage's on the stage row.
 ///
 /// Corresponds to one row in the hydros output schema
 /// (output-schemas.md SS5.2). Derived columns (`generation_mwh`,
@@ -111,14 +114,14 @@ pub struct SimulationCostResult {
 pub struct SimulationHydroResult {
     /// Stage index (0-based).
     pub stage_id: u32,
-    /// Block index within the stage.
+    /// Block index within the stage, or [`None`] on the stage row.
     pub block_id: Option<u32>,
     /// Hydro plant entity ID.
     pub hydro_id: i32,
     /// Turbined flow in m³/s.
-    pub turbined_m3s: f64,
+    pub turbined_m3s: Option<f64>,
     /// Spilled flow in m³/s.
-    pub spillage_m3s: f64,
+    pub spillage_m3s: Option<f64>,
     /// Evaporation loss in m³/s, or [`None`] if evaporation is not modeled.
     pub evaporation_m3s: Option<f64>,
     /// Diverted inflow from upstream diversion in m³/s, or [`None`] if no
@@ -128,82 +131,82 @@ pub struct SimulationHydroResult {
     /// diversion exists.
     pub diverted_outflow_m3s: Option<f64>,
     /// Incremental (local) inflow in m³/s: the raw PAR value, which may be negative.
-    pub incremental_inflow_m3s: f64,
+    pub incremental_inflow_m3s: Option<f64>,
     /// Total inflow of the plant in the block in m³/s.
-    pub inflow_m3s: f64,
+    pub inflow_m3s: Option<f64>,
     /// Reservoir storage at the start of the block in hm³.
-    pub storage_initial_hm3: f64,
+    pub storage_initial_hm3: Option<f64>,
     /// Reservoir storage at the end of the block in hm³.
-    pub storage_final_hm3: f64,
+    pub storage_final_hm3: Option<f64>,
     /// Active power generation in MW.
-    pub generation_mw: f64,
+    pub generation_mw: Option<f64>,
     /// Equivalent productivity `ρ_eq` \[MW/(m³/s)\]. For `ConstantProductivity`
     /// models this is the stored input scalar; for FPHA models
     /// it is derived from VHA geometry, `ρ_esp`, `V_ref`, and `Q_ref` by
-    /// `EnergyConversionSet`. Always populated.
-    pub equivalent_productivity_mw_per_m3s: f64,
+    /// `EnergyConversionSet`.
+    pub equivalent_productivity_mw_per_m3s: Option<f64>,
     /// Accumulated productivity `ρ_acum` \[MW/(m³/s)\]: the sum of `ρ_eq` along
-    /// the downstream cascade. Always populated.
-    pub accumulated_productivity_mw_per_m3s: f64,
+    /// the downstream cascade.
+    pub accumulated_productivity_mw_per_m3s: Option<f64>,
     /// Incremental inflow expressed in energy units
     /// (`ρ_acum · incremental_inflow_m3s`) \[MW\].
-    pub incremental_inflow_energy_mw: f64,
+    pub incremental_inflow_energy_mw: Option<f64>,
     /// Stored energy at the start of the block
     /// (`(storage_initial_hm3 − V_min) · ρ_acum · 10^6 / 3600`) \[`MWh`\].
-    pub stored_energy_initial_mwh: f64,
+    pub stored_energy_initial_mwh: Option<f64>,
     /// Stored energy at the end of the block
     /// (`(storage_final_hm3 − V_min) · ρ_acum · 10^6 / 3600`) \[`MWh`\].
-    pub stored_energy_final_mwh: f64,
+    pub stored_energy_final_mwh: Option<f64>,
     /// Regularization cost for spillage at this plant.
-    pub spillage_cost: f64,
+    pub spillage_cost: Option<f64>,
     /// Marginal water value: the dual of the row's own water-balance constraint
-    /// (each block's own row in chronological stages; the stage row, repeated on
-    /// every block row, in parallel stages).
-    pub water_value_per_hm3: f64,
+    /// (on each block row in chronological stages, on the stage row in parallel
+    /// stages).
+    pub water_value_per_hm3: Option<f64>,
     /// Storage binding code: indicates which storage bound is active.
     /// Encoded as `i8` matching the Parquet schema.
-    pub storage_binding_code: i8,
-    /// Operative state code for this hydro plant at this block.
-    pub operative_state_code: i8,
+    pub storage_binding_code: Option<i8>,
+    /// Operative state code for this hydro plant at the stage.
+    pub operative_state_code: Option<i8>,
     /// Turbining capacity slack in m³/s.
-    pub turbined_slack_m3s: f64,
+    pub turbined_slack_m3s: Option<f64>,
     /// Minimum outflow violation slack in m³/s.
-    pub outflow_slack_below_m3s: f64,
+    pub outflow_slack_below_m3s: Option<f64>,
     /// Maximum outflow violation slack in m³/s.
-    pub outflow_slack_above_m3s: f64,
+    pub outflow_slack_above_m3s: Option<f64>,
     /// Generation capacity violation slack in MW.
-    pub generation_slack_mw: f64,
+    pub generation_slack_mw: Option<f64>,
     /// FPHA plane violation slack in MW, summed over the plant's cells.
-    pub fpha_violation_mw: f64,
+    pub fpha_violation_mw: Option<f64>,
     /// Storage below minimum bound violation in hm³.
-    pub storage_violation_below_hm3: f64,
+    pub storage_violation_below_hm3: Option<f64>,
     /// Filling target violation in hm³.
-    pub filling_target_violation_hm3: f64,
+    pub filling_target_violation_hm3: Option<f64>,
     /// Over-evaporation violation in m³/s (evaporated more than target).
-    pub evaporation_violation_pos_m3s: f64,
+    pub evaporation_violation_pos_m3s: Option<f64>,
     /// Under-evaporation violation in m³/s (evaporated less than target).
-    pub evaporation_violation_neg_m3s: f64,
+    pub evaporation_violation_neg_m3s: Option<f64>,
     /// Water added to the incremental inflow in the water balance, in m³/s (the
     /// non-negativity correction or the penalty slack).
-    pub inflow_nonnegativity_slack_m3s: f64,
+    pub inflow_nonnegativity_slack_m3s: Option<f64>,
     /// Over-withdrawal violation in m³/s (withdrew more than target).
     /// Zero when no withdrawal is modeled.
-    pub water_withdrawal_violation_pos_m3s: f64,
+    pub water_withdrawal_violation_pos_m3s: Option<f64>,
     /// Under-withdrawal violation in m³/s (withdrew less than target).
     /// Zero when no withdrawal is modeled or withdrawal is fully sustained.
-    pub water_withdrawal_violation_neg_m3s: f64,
+    pub water_withdrawal_violation_neg_m3s: Option<f64>,
     /// Storage-range mean equivalent productivity `ρ_eq` \[MW/(m³/s)\] for this
-    /// reservoir. Always populated.
-    pub integrated_equivalent_productivity_mw_per_m3s: f64,
+    /// reservoir.
+    pub integrated_equivalent_productivity_mw_per_m3s: Option<f64>,
     /// Storage-range mean accumulated productivity `ρ_acum` \[MW/(m³/s)\] summed
-    /// along the downstream cascade. Always populated.
-    pub integrated_accumulated_productivity_mw_per_m3s: f64,
+    /// along the downstream cascade.
+    pub integrated_accumulated_productivity_mw_per_m3s: Option<f64>,
     /// Stored energy at the start of the block, averaged over the STAGE's total
     /// hours (`stored_energy_initial_mwh / Σ block_hours`) \[MW\].
-    pub stored_energy_initial_mw: f64,
+    pub stored_energy_initial_mw: Option<f64>,
     /// Stored energy at the end of the block, averaged over the STAGE's total
     /// hours (`stored_energy_final_mwh / Σ block_hours`) \[MW\].
-    pub stored_energy_final_mw: f64,
+    pub stored_energy_final_mw: Option<f64>,
     /// Flow that sets the tailrace level in m³/s; [`None`] where the plant has no
     /// computed production function at the stage.
     pub tailrace_flow_m3s: Option<f64>,
@@ -239,7 +242,9 @@ pub struct SimulationHydroBusResult {
     pub limit_prices: HydroProductionPrices,
 }
 
-/// Thermal unit result for one (stage, block, thermal) tuple.
+/// Thermal unit result for one row of `simulation/thermals`: one block row, or
+/// the stage row (`block_id` [`None`]) an anticipated thermal also has. A field is
+/// [`None`] on the rows that do not hold its value.
 ///
 /// Corresponds to one row in the thermals output schema
 /// (output-schemas.md SS5.3). The derived column `generation_mwh`
@@ -248,21 +253,21 @@ pub struct SimulationHydroBusResult {
 pub struct SimulationThermalResult {
     /// Stage index (0-based).
     pub stage_id: u32,
-    /// Block index within the stage.
+    /// Block index within the stage, or [`None`] on the stage row.
     pub block_id: Option<u32>,
     /// Thermal unit entity ID.
     pub thermal_id: i32,
     /// Active power generation in MW.
-    pub generation_mw: f64,
+    pub generation_mw: Option<f64>,
     /// Variable generation cost for this dispatch.
-    pub generation_cost: f64,
+    pub generation_cost: Option<f64>,
     /// Whether this unit uses anticipated dispatch.
     pub is_anticipated: bool,
     /// Realised delivery commitment in MW, or `None` if not anticipated.
     pub anticipated_committed_mw: Option<f64>,
     /// New anticipated commitment decided at this stage in MW, or `None`.
     pub anticipated_decision_mw: Option<f64>,
-    /// Operative state code for this thermal unit at this block.
+    /// Operative state code for this thermal unit.
     pub operative_state_code: i8,
     /// Marginal cost of the minimum generation, per `MWh`; `None` outside the
     /// plant's window or when `thermal_generation` is not exported.
@@ -818,41 +823,41 @@ mod tests {
             stage_id: 1,
             block_id: Some(0),
             hydro_id: 5,
-            turbined_m3s: 100.0,
-            spillage_m3s: 0.0,
+            turbined_m3s: Some(100.0),
+            spillage_m3s: Some(0.0),
             evaporation_m3s: None,
             diverted_inflow_m3s: None,
             diverted_outflow_m3s: None,
-            incremental_inflow_m3s: 200.0,
-            inflow_m3s: 200.0,
-            storage_initial_hm3: 500.0,
-            storage_final_hm3: 480.0,
-            generation_mw: 50.0,
-            equivalent_productivity_mw_per_m3s: 0.5,
-            accumulated_productivity_mw_per_m3s: 0.5,
-            incremental_inflow_energy_mw: 100.0,
-            stored_energy_initial_mwh: 250.0,
-            stored_energy_final_mwh: 240.0,
-            spillage_cost: 0.0,
-            water_value_per_hm3: 10.0,
-            storage_binding_code: 0,
-            operative_state_code: 1,
-            turbined_slack_m3s: 0.0,
-            outflow_slack_below_m3s: 0.0,
-            outflow_slack_above_m3s: 0.0,
-            generation_slack_mw: 0.0,
-            fpha_violation_mw: 0.0,
-            storage_violation_below_hm3: 0.0,
-            filling_target_violation_hm3: 0.0,
-            evaporation_violation_pos_m3s: 0.0,
-            evaporation_violation_neg_m3s: 0.0,
-            inflow_nonnegativity_slack_m3s: 0.0,
-            water_withdrawal_violation_pos_m3s: 0.0,
-            water_withdrawal_violation_neg_m3s: 0.0,
-            integrated_equivalent_productivity_mw_per_m3s: 0.7,
-            integrated_accumulated_productivity_mw_per_m3s: 0.9,
-            stored_energy_initial_mw: 25.0,
-            stored_energy_final_mw: 24.0,
+            incremental_inflow_m3s: Some(200.0),
+            inflow_m3s: Some(200.0),
+            storage_initial_hm3: Some(500.0),
+            storage_final_hm3: Some(480.0),
+            generation_mw: Some(50.0),
+            equivalent_productivity_mw_per_m3s: Some(0.5),
+            accumulated_productivity_mw_per_m3s: Some(0.5),
+            incremental_inflow_energy_mw: Some(100.0),
+            stored_energy_initial_mwh: Some(250.0),
+            stored_energy_final_mwh: Some(240.0),
+            spillage_cost: Some(0.0),
+            water_value_per_hm3: Some(10.0),
+            storage_binding_code: Some(0),
+            operative_state_code: Some(1),
+            turbined_slack_m3s: Some(0.0),
+            outflow_slack_below_m3s: Some(0.0),
+            outflow_slack_above_m3s: Some(0.0),
+            generation_slack_mw: Some(0.0),
+            fpha_violation_mw: Some(0.0),
+            storage_violation_below_hm3: Some(0.0),
+            filling_target_violation_hm3: Some(0.0),
+            evaporation_violation_pos_m3s: Some(0.0),
+            evaporation_violation_neg_m3s: Some(0.0),
+            inflow_nonnegativity_slack_m3s: Some(0.0),
+            water_withdrawal_violation_pos_m3s: Some(0.0),
+            water_withdrawal_violation_neg_m3s: Some(0.0),
+            integrated_equivalent_productivity_mw_per_m3s: Some(0.7),
+            integrated_accumulated_productivity_mw_per_m3s: Some(0.9),
+            stored_energy_initial_mw: Some(25.0),
+            stored_energy_final_mw: Some(24.0),
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
@@ -860,19 +865,19 @@ mod tests {
         };
 
         assert_eq!(r.hydro_id, 5);
-        assert_eq!(r.turbined_m3s, 100.0);
+        assert_eq!(r.turbined_m3s, Some(100.0));
         assert_eq!(r.evaporation_m3s, None);
         assert_eq!(r.diverted_inflow_m3s, None);
         assert_eq!(r.diverted_outflow_m3s, None);
-        assert_eq!(r.equivalent_productivity_mw_per_m3s, 0.5);
-        assert_eq!(r.accumulated_productivity_mw_per_m3s, 0.5);
-        assert_eq!(r.incremental_inflow_energy_mw, 100.0);
-        assert_eq!(r.stored_energy_initial_mwh, 250.0);
-        assert_eq!(r.stored_energy_final_mwh, 240.0);
-        assert_eq!(r.integrated_equivalent_productivity_mw_per_m3s, 0.7);
-        assert_eq!(r.integrated_accumulated_productivity_mw_per_m3s, 0.9);
-        assert_eq!(r.stored_energy_initial_mw, 25.0);
-        assert_eq!(r.stored_energy_final_mw, 24.0);
+        assert_eq!(r.equivalent_productivity_mw_per_m3s, Some(0.5));
+        assert_eq!(r.accumulated_productivity_mw_per_m3s, Some(0.5));
+        assert_eq!(r.incremental_inflow_energy_mw, Some(100.0));
+        assert_eq!(r.stored_energy_initial_mwh, Some(250.0));
+        assert_eq!(r.stored_energy_final_mwh, Some(240.0));
+        assert_eq!(r.integrated_equivalent_productivity_mw_per_m3s, Some(0.7));
+        assert_eq!(r.integrated_accumulated_productivity_mw_per_m3s, Some(0.9));
+        assert_eq!(r.stored_energy_initial_mw, Some(25.0));
+        assert_eq!(r.stored_energy_final_mw, Some(24.0));
     }
 
     #[test]
@@ -881,41 +886,41 @@ mod tests {
             stage_id: 3,
             block_id: Some(1),
             hydro_id: 7,
-            turbined_m3s: 120.0,
-            spillage_m3s: 5.0,
+            turbined_m3s: Some(120.0),
+            spillage_m3s: Some(5.0),
             evaporation_m3s: Some(0.3),
             diverted_inflow_m3s: Some(10.0),
             diverted_outflow_m3s: Some(8.0),
-            incremental_inflow_m3s: 300.0,
-            inflow_m3s: 310.0,
-            storage_initial_hm3: 600.0,
-            storage_final_hm3: 590.0,
-            generation_mw: 65.0,
-            equivalent_productivity_mw_per_m3s: 1.0,
-            accumulated_productivity_mw_per_m3s: 2.0,
-            incremental_inflow_energy_mw: 3.0,
-            stored_energy_initial_mwh: 4.0,
-            stored_energy_final_mwh: 5.0,
-            spillage_cost: 0.1,
-            water_value_per_hm3: 15.0,
-            storage_binding_code: 1,
-            operative_state_code: 1,
-            turbined_slack_m3s: 0.0,
-            outflow_slack_below_m3s: 0.0,
-            outflow_slack_above_m3s: 0.0,
-            generation_slack_mw: 0.0,
-            fpha_violation_mw: 0.0,
-            storage_violation_below_hm3: 0.0,
-            filling_target_violation_hm3: 0.0,
-            evaporation_violation_pos_m3s: 0.0,
-            evaporation_violation_neg_m3s: 0.0,
-            inflow_nonnegativity_slack_m3s: 0.0,
-            water_withdrawal_violation_pos_m3s: 0.0,
-            water_withdrawal_violation_neg_m3s: 0.0,
-            integrated_equivalent_productivity_mw_per_m3s: 7.0,
-            integrated_accumulated_productivity_mw_per_m3s: 9.0,
-            stored_energy_initial_mw: 0.4,
-            stored_energy_final_mw: 0.5,
+            incremental_inflow_m3s: Some(300.0),
+            inflow_m3s: Some(310.0),
+            storage_initial_hm3: Some(600.0),
+            storage_final_hm3: Some(590.0),
+            generation_mw: Some(65.0),
+            equivalent_productivity_mw_per_m3s: Some(1.0),
+            accumulated_productivity_mw_per_m3s: Some(2.0),
+            incremental_inflow_energy_mw: Some(3.0),
+            stored_energy_initial_mwh: Some(4.0),
+            stored_energy_final_mwh: Some(5.0),
+            spillage_cost: Some(0.1),
+            water_value_per_hm3: Some(15.0),
+            storage_binding_code: Some(1),
+            operative_state_code: Some(1),
+            turbined_slack_m3s: Some(0.0),
+            outflow_slack_below_m3s: Some(0.0),
+            outflow_slack_above_m3s: Some(0.0),
+            generation_slack_mw: Some(0.0),
+            fpha_violation_mw: Some(0.0),
+            storage_violation_below_hm3: Some(0.0),
+            filling_target_violation_hm3: Some(0.0),
+            evaporation_violation_pos_m3s: Some(0.0),
+            evaporation_violation_neg_m3s: Some(0.0),
+            inflow_nonnegativity_slack_m3s: Some(0.0),
+            water_withdrawal_violation_pos_m3s: Some(0.0),
+            water_withdrawal_violation_neg_m3s: Some(0.0),
+            integrated_equivalent_productivity_mw_per_m3s: Some(7.0),
+            integrated_accumulated_productivity_mw_per_m3s: Some(9.0),
+            stored_energy_initial_mw: Some(0.4),
+            stored_energy_final_mw: Some(0.5),
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
@@ -949,48 +954,54 @@ mod tests {
             original.stored_energy_final_mwh
         );
         assert_eq!(
-            decoded.equivalent_productivity_mw_per_m3s.to_bits(),
-            original.equivalent_productivity_mw_per_m3s.to_bits()
+            decoded.equivalent_productivity_mw_per_m3s.map(f64::to_bits),
+            original
+                .equivalent_productivity_mw_per_m3s
+                .map(f64::to_bits)
         );
         assert_eq!(
-            decoded.accumulated_productivity_mw_per_m3s.to_bits(),
-            original.accumulated_productivity_mw_per_m3s.to_bits()
+            decoded
+                .accumulated_productivity_mw_per_m3s
+                .map(f64::to_bits),
+            original
+                .accumulated_productivity_mw_per_m3s
+                .map(f64::to_bits)
         );
         assert_eq!(
-            decoded.incremental_inflow_energy_mw.to_bits(),
-            original.incremental_inflow_energy_mw.to_bits()
+            decoded.incremental_inflow_energy_mw.map(f64::to_bits),
+            original.incremental_inflow_energy_mw.map(f64::to_bits)
         );
         assert_eq!(
-            decoded.stored_energy_initial_mwh.to_bits(),
-            original.stored_energy_initial_mwh.to_bits()
+            decoded.stored_energy_initial_mwh.map(f64::to_bits),
+            original.stored_energy_initial_mwh.map(f64::to_bits)
         );
         assert_eq!(
-            decoded.stored_energy_final_mwh.to_bits(),
-            original.stored_energy_final_mwh.to_bits()
+            decoded.stored_energy_final_mwh.map(f64::to_bits),
+            original.stored_energy_final_mwh.map(f64::to_bits)
         );
         assert_eq!(
             decoded
                 .integrated_equivalent_productivity_mw_per_m3s
-                .to_bits(),
+                .map(f64::to_bits),
             original
                 .integrated_equivalent_productivity_mw_per_m3s
-                .to_bits()
+                .map(f64::to_bits)
         );
         assert_eq!(
             decoded
                 .integrated_accumulated_productivity_mw_per_m3s
-                .to_bits(),
+                .map(f64::to_bits),
             original
                 .integrated_accumulated_productivity_mw_per_m3s
-                .to_bits()
+                .map(f64::to_bits)
         );
         assert_eq!(
-            decoded.stored_energy_initial_mw.to_bits(),
-            original.stored_energy_initial_mw.to_bits()
+            decoded.stored_energy_initial_mw.map(f64::to_bits),
+            original.stored_energy_initial_mw.map(f64::to_bits)
         );
         assert_eq!(
-            decoded.stored_energy_final_mw.to_bits(),
-            original.stored_energy_final_mw.to_bits()
+            decoded.stored_energy_final_mw.map(f64::to_bits),
+            original.stored_energy_final_mw.map(f64::to_bits)
         );
     }
 
@@ -1000,8 +1011,8 @@ mod tests {
             stage_id: 2,
             block_id: Some(1),
             thermal_id: 10,
-            generation_mw: 200.0,
-            generation_cost: 5000.0,
+            generation_mw: Some(200.0),
+            generation_cost: Some(5000.0),
             is_anticipated: true,
             anticipated_committed_mw: Some(250.0),
             anticipated_decision_mw: Some(200.0),
@@ -1019,8 +1030,8 @@ mod tests {
             stage_id: 2,
             block_id: Some(1),
             thermal_id: 11,
-            generation_mw: 100.0,
-            generation_cost: 3000.0,
+            generation_mw: Some(100.0),
+            generation_cost: Some(3000.0),
             is_anticipated: false,
             anticipated_committed_mw: None,
             anticipated_decision_mw: None,

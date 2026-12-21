@@ -10,13 +10,16 @@ use std::collections::HashMap;
 use super::{
     EntityCounts, HydroCommissioning, HydroReverseLookup, SimulationHydroResult, SolutionView,
     StageExtractionSpec, accumulate_category_costs, assign_scenarios, extract_anticipated_lanes,
-    extract_contracts, extract_generic_activation, extract_generic_violations,
+    extract_contracts, extract_generic_activation, extract_generic_violations, extract_hydros,
     extract_pumping_stations, extract_stage_result, extract_stage_result_with_lookups,
     extract_stub_collections, extract_transit_buckets,
 };
 use novomodelo_core::{
     Block, BlockMode, CascadeTopology, ContractType, EntityId, PenaltyBasis, SlackConfig,
     SystemBuilder,
+};
+use novomodelo_io::test_support::column_classes::{
+    ColumnClass, HYDRO_COLUMN_CLASSES, NullException, THERMAL_COLUMN_CLASSES, is_named_null,
 };
 
 use crate::energy_conversion::{EnergyConversion, EnergyConversionSet};
@@ -43,12 +46,390 @@ use crate::test_support::anticipated_plants_at;
 use crate::test_support::builders::{BusSpec, StageSpec, make_bus, make_stage};
 use crate::test_support::ctx_fixture::CtxFixture;
 use crate::test_support::row_layout::{
-    held, hydro_block_row, hydro_block_rows, hydro_stage_value, hydro_value_at_block, optional,
+    held, hydro_block_row, hydro_block_rows, hydro_stage_value, hydro_value_at_block,
     thermal_block_rows, thermal_stage_value,
 };
 
 fn col_count(geometry: &StageGeometry) -> usize {
     geometry.fpha_slack.end
+}
+
+fn extracted_hydros(
+    geometry: &StageGeometry,
+    entity_counts: &EntityCounts,
+    primal: &[f64],
+    dual: &[f64],
+    block_hours: &[f64],
+    productivities: &[f64],
+) -> Vec<SimulationHydroResult> {
+    let n_hydros = entity_counts.hydro_ids.len();
+    let study_dims = test_support::study_dims();
+    let state = test_support::state_layout(n_hydros, 1);
+    let ec = zero_energy_conversion(n_hydros, 1);
+    let cell_index = test_support::identity_hydro_cell_index(256);
+    let spec = StageExtractionSpec {
+        study_dims: &study_dims,
+        geometry,
+        hydro_cell_index: &cell_index,
+        state: &state,
+        entity_counts,
+        inflow_m3s_per_hydro: &vec![0.0; n_hydros],
+        incoming_lags: &zero_lags(&state),
+        block_hours,
+        generic_constraint_entries: &[],
+        ncs_col_upper: &[],
+        pumping_consumption_mw_per_m3s: &[],
+        contract_prices: &[],
+        line_capacities: &[],
+        contract_slots: &[],
+        diversion_upstream: &HashMap::new(),
+        hydro_productivities: productivities,
+        col_scale: &[],
+        row_scale: &[],
+        template_row_upper: &[],
+        cumulative_discount_factor: 1.0,
+        cost_scale_factor: 1_000_000.0,
+        energy_conversion: &ec,
+        hydro_min_storage_hm3: &vec![0.0; n_hydros],
+        stage_index: 0,
+        horizon: &HorizonMode::Finite { num_stages: 1 },
+        anticipated_windows: &[],
+        study_stage_ids: &[],
+    };
+    let view = SolutionView {
+        primal,
+        dual,
+        objective: 0.0,
+        reduced_costs: &[],
+        objective_coeffs: &vec![2.0; primal.len()],
+        row_lower: &[],
+    };
+    let lookup = HydroReverseLookup::build(geometry, &cell_index, n_hydros);
+    extract_hydros(&view, &spec, 0, &lookup)
+}
+
+/// The stage geometry a one-plant system builds, whose term table gives the plant its own
+/// realized inflow in every block slot.
+fn one_plant_stage_geometry(k: usize) -> StageGeometry {
+    let stage = make_stage(
+        0,
+        StageSpec {
+            blocks: (0..k)
+                .map(|index| Block {
+                    index,
+                    name: format!("B{index}"),
+                    duration_hours: 100.0,
+                })
+                .collect(),
+            ..StageSpec::default()
+        },
+    );
+    let system = SystemBuilder::new()
+        .buses(vec![make_bus(EntityId(0), BusSpec::default())])
+        .hydros(vec![test_support::geometry_hydro(0)])
+        .stages(vec![stage.clone()])
+        .build()
+        .expect("the one-plant system is valid");
+    let (bounds, _) = test_support::resolved_tables(&system);
+    let mut fixture = CtxFixture {
+        hydros: system.hydros().to_vec(),
+        buses: system.buses().to_vec(),
+        cascade: CascadeTopology::build(system.hydros()),
+        hydro_cell_index: HydroCellIndex::build(system.hydros()),
+        bounds,
+        production_models: ProductionModelSet::new(
+            vec![vec![ResolvedProductionModel::ConstantProductivity {
+                productivity: 1.0,
+            }]],
+            system.hydros(),
+            1,
+        ),
+        evaporation_models: EvaporationModelSet::new(vec![EvaporationModel::None]),
+        ..CtxFixture::default()
+    };
+    StageLayout::new(&fixture.ctx(), &stage, 0).geometry
+}
+
+/// A geometry with every column family a hydro row reads, past the base layout of
+/// [`single_hydro_block_geometry`]: one FPHA cell, a diversion family wide enough for a source
+/// hydro that has no entity, and one column each for the inflow, filling-target and floor slacks.
+/// Returns the geometry and its column count.
+fn fully_populated_hydro_geometry(block_mode: BlockMode, k: usize) -> (StageGeometry, usize) {
+    let base = single_hydro_block_geometry(block_mode, k);
+    let mut next = base.fpha_slack.end;
+    let mut take = |n: usize| {
+        let range = next..next + n;
+        next += n;
+        range
+    };
+    let fpha_slack = take(k);
+    let generation = take(k);
+    let diversion = take(2 * k);
+    let inflow_slack = take(1);
+    let filling_target_col = take(1);
+    let filled_min_storage_floor_col = take(1);
+    let only_hydro = vec![HydroSys::new(0)];
+    let geometry = StageGeometry {
+        fpha_slack,
+        generation,
+        diversion,
+        inflow_slack,
+        filling_target_col,
+        filled_min_storage_floor_col,
+        hydro_inflow_terms: one_plant_stage_geometry(k).hydro_inflow_terms,
+        fpha_hydro_indices: only_hydro.clone(),
+        filling_target_hydro_indices: only_hydro.clone(),
+        filled_min_storage_floor_hydro_indices: only_hydro,
+        ..base
+    };
+    (geometry, next)
+}
+
+/// derived: a hydro's rows are its stage row, then blocks 0..K-1. Every value column holds a
+/// distinct non-zero value on the rows its class names, each equal in bits to the LP column or
+/// the product it comes from, and is null on the others. The two codes are constants of the
+/// producer, so they are pinned to their constants.
+#[test]
+fn hydros_hold_each_column_on_its_stage_row_or_block_rows() {
+    use crate::energy_conversion::{ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S, EnergyConversion};
+
+    const INFLOW: f64 = 41.3;
+    const RHO_EQ: f64 = 0.83;
+    const RHO_ACUM: f64 = 1.7;
+    const RHO_INTEGRATED_EQ: f64 = 0.61;
+    const RHO_INTEGRATED_ACUM: f64 = 2.9;
+    const V_MIN: f64 = 4.5;
+    const COST_SCALE: f64 = 1_000.0;
+    const BLOCK_HOURS: [f64; 3] = [100.0, 200.0, 300.0];
+    const STAGE_HOURS: f64 = 600.0;
+    const CODES: [&str; 2] = ["storage_binding_code", "operative_state_code"];
+
+    let k = BLOCK_HOURS.len();
+    let named_nulls =
+        ["tailrace_flow_m3s", "tailrace_level_m", "net_head_m"].map(|column| NullException {
+            column,
+            entity_id: 7,
+            stage_id: 0,
+        });
+    let mut checked = 0;
+    for block_mode in [BlockMode::Parallel, BlockMode::Chronological] {
+        let chronological = block_mode == BlockMode::Chronological;
+        let (geom, n_cols) = fully_populated_hydro_geometry(block_mode, k);
+        let state = test_support::state_layout(1, 0);
+        let in_col = state.storage_incoming_col(HydroSys::new(0)).get();
+        let out_col = state.storage_outgoing_col(HydroSys::new(0)).get();
+        let primal: Vec<f64> = (0..n_cols).map(|i| 1.0 + 0.125 * i as f64).collect();
+        let objective_coeffs: Vec<f64> = (0..n_cols).map(|i| 0.5 + 0.25 * i as f64).collect();
+        let dual: Vec<f64> = (0..=k).map(|row| 500.0 + 3.0 * row as f64).collect();
+        let ec = EnergyConversionSet::new(
+            vec![vec![EnergyConversion {
+                equivalent_productivity_mw_per_m3s: RHO_EQ,
+                reference_volume_hm3: 0.0,
+                reference_outflow_m3s: 0.0,
+            }]],
+            vec![vec![RHO_ACUM]],
+            &test_support::minimal_hydros(1),
+            1,
+        )
+        .with_integrated(
+            vec![vec![RHO_INTEGRATED_EQ]],
+            vec![vec![RHO_INTEGRATED_ACUM]],
+        );
+        let cell_index = test_support::identity_hydro_cell_index(256);
+        let diversion_upstream = HashMap::from([(EntityId(7), vec![1_usize])]);
+        let counts = entity_counts_1_hydro();
+        let study_dims = test_support::study_dims();
+        let spec = StageExtractionSpec {
+            study_dims: &study_dims,
+            geometry: &geom,
+            hydro_cell_index: &cell_index,
+            state: &state,
+            entity_counts: &counts,
+            inflow_m3s_per_hydro: &[INFLOW],
+            incoming_lags: &zero_lags(&state),
+            block_hours: &BLOCK_HOURS,
+            generic_constraint_entries: &[],
+            ncs_col_upper: &[],
+            pumping_consumption_mw_per_m3s: &[],
+            contract_prices: &[],
+            line_capacities: &[],
+            contract_slots: &[],
+            diversion_upstream: &diversion_upstream,
+            hydro_productivities: &[0.0],
+            col_scale: &[],
+            row_scale: &[],
+            template_row_upper: &[],
+            cumulative_discount_factor: 1.0,
+            cost_scale_factor: COST_SCALE,
+            energy_conversion: &ec,
+            hydro_min_storage_hm3: &[V_MIN],
+            stage_index: 0,
+            horizon: &HorizonMode::Finite { num_stages: 1 },
+            anticipated_windows: &[],
+            study_stage_ids: &[],
+        };
+        let view = SolutionView {
+            primal: &primal,
+            dual: &dual,
+            objective: 0.0,
+            reduced_costs: &[],
+            objective_coeffs: &objective_coeffs,
+            row_lower: &[],
+        };
+        let lookup = HydroReverseLookup::build(&geom, &cell_index, 1);
+        let rows = extract_hydros(&view, &spec, 0, &lookup);
+        assert_eq!(rows.len(), k + 1);
+
+        let boundary_col = |i: usize| match i {
+            0 => in_col,
+            i if i == k => out_col,
+            i => geom.storage_internal_start + i - 1,
+        };
+        let stored = |storage: f64| {
+            (storage - V_MIN) * RHO_INTEGRATED_ACUM * ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S
+        };
+        let expected = |name: &str, row: Option<usize>| -> f64 {
+            let b = row.unwrap_or(0);
+            let per_block = row.filter(|_| chronological);
+            let slot = per_block.unwrap_or(0);
+            let storage = |initial: bool| match per_block {
+                Some(b) => primal[boundary_col(b + usize::from(!initial))],
+                None => primal[if initial { in_col } else { out_col }],
+            };
+            let evap = &geom.evap_indices[slot];
+            let spillage_col = geom.spillage.start + b;
+            match name {
+                "turbined_m3s" => primal[geom.turbine.start + b],
+                "spillage_m3s" => primal[spillage_col],
+                "evaporation_m3s" => primal[evap.evaporation_flow_col],
+                "evaporation_violation_pos_m3s" => primal[evap.f_evap_minus_col],
+                "evaporation_violation_neg_m3s" => primal[evap.f_evap_plus_col],
+                "diverted_inflow_m3s" => primal[geom.diversion.start + k + b],
+                "diverted_outflow_m3s" => primal[geom.diversion.start + b],
+                "incremental_inflow_m3s" | "inflow_m3s" => INFLOW,
+                "storage_initial_hm3" => storage(true),
+                "storage_final_hm3" => storage(false),
+                "generation_mw" => primal[geom.generation.start + b],
+                "equivalent_productivity_mw_per_m3s" => RHO_EQ,
+                "accumulated_productivity_mw_per_m3s" => RHO_ACUM,
+                "incremental_inflow_energy_mw" => RHO_ACUM * INFLOW,
+                "stored_energy_initial_mwh" => stored(storage(true)),
+                "stored_energy_final_mwh" => stored(storage(false)),
+                "stored_energy_initial_mw" => stored(storage(true)) / STAGE_HOURS,
+                "stored_energy_final_mw" => stored(storage(false)) / STAGE_HOURS,
+                "spillage_cost" => {
+                    primal[spillage_col] * objective_coeffs[spillage_col] * COST_SCALE
+                }
+                "water_value_per_hm3" => dual[slot] * COST_SCALE,
+                "storage_binding_code" => 0.0,
+                "operative_state_code" => 1.0,
+                "turbined_slack_m3s" => primal[geom.turbine_below_slack.start + b],
+                "outflow_slack_below_m3s" => primal[geom.outflow_below_slack.start + b],
+                "outflow_slack_above_m3s" => primal[geom.outflow_above_slack.start + b],
+                "generation_slack_mw" => primal[geom.generation_below_slack.start + b],
+                "fpha_violation_mw" => primal[geom.fpha_slack.start + b],
+                "storage_violation_below_hm3" => primal[geom.filled_min_storage_floor_col.start],
+                "filling_target_violation_hm3" => primal[geom.filling_target_col.start],
+                "inflow_nonnegativity_slack_m3s" => primal[geom.inflow_slack.start],
+                "water_withdrawal_violation_pos_m3s" => primal[geom.withdrawal_slack_pos.start],
+                "water_withdrawal_violation_neg_m3s" => primal[geom.withdrawal_slack_neg.start],
+                "integrated_equivalent_productivity_mw_per_m3s" => RHO_INTEGRATED_EQ,
+                "integrated_accumulated_productivity_mw_per_m3s" => RHO_INTEGRATED_ACUM,
+                other => panic!("column {other} has no expected value"),
+            }
+        };
+
+        for row in &rows {
+            let position = row.block_id.map(|b| b as usize);
+            let stage_row = position.is_none();
+            let object = serde_json::to_value(row).expect("row serializes");
+            let mut seen: Vec<(u64, &str)> = Vec::new();
+            let mut value_fields = 0;
+            for (name, class) in HYDRO_COLUMN_CLASSES {
+                if matches!(class, ColumnClass::Key) {
+                    continue;
+                }
+                let Some(value) = object.get(*name) else {
+                    continue;
+                };
+                value_fields += 1;
+                let held = class.held(stage_row, chronological)
+                    && !is_named_null(&named_nulls, name, 7, 0);
+                assert_eq!(
+                    !value.is_null(),
+                    held,
+                    "{block_mode:?} row {position:?}: column {name}"
+                );
+                if !held {
+                    continue;
+                }
+                let got = value.as_f64().expect("a held column is a number");
+                let want = expected(name, position);
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "{block_mode:?} row {position:?}: column {name}"
+                );
+                if !CODES.contains(name) {
+                    assert!(
+                        got != 0.0,
+                        "{block_mode:?} row {position:?}: {name} is zero"
+                    );
+                    if let Some((_, other)) = seen.iter().find(|(bits, _)| *bits == got.to_bits()) {
+                        panic!("{block_mode:?} row {position:?}: {name} equals {other}");
+                    }
+                    seen.push((got.to_bits(), name));
+                }
+                checked += 1;
+            }
+            assert_eq!(value_fields, 38, "the record's value fields");
+        }
+    }
+    assert!(checked > 100, "{checked} cells checked");
+}
+
+/// Two hydros at K = 1 and K = 3: hydro-major, stage row first, then the blocks.
+#[test]
+fn extract_hydros_fills_its_capacity_with_the_stage_row_first() {
+    for k in [1_usize, 3] {
+        let dims = test_support::GeometryDims {
+            hydro_count: 2,
+            max_par_order: 1,
+            n_thermals: 1,
+            n_lines: 1,
+            n_buses: 1,
+            n_blks: k,
+            has_inflow_penalty: false,
+            max_deficit_segments: 1,
+            n_anticipated: 0,
+            lead_stages: 0,
+            anticipated_plants: AnticipatedPlants::default(),
+        };
+        let geom = test_support::geometry(&dims, vec![], &[], vec![]);
+        let primal = vec![1.0; col_count(&geom)];
+        let dual = vec![0.0; geometry_row_capacity(&geom)];
+        let counts = make_entity_counts_2_hydros();
+
+        let rows = extracted_hydros(&geom, &counts, &primal, &dual, &vec![100.0; k], &[0.0, 0.0]);
+
+        assert_eq!(rows.len(), 2 * (k + 1));
+        assert_eq!(rows.capacity(), rows.len());
+        for (h, &hydro_id) in counts.hydro_ids.iter().enumerate() {
+            let own = &rows[h * (k + 1)..(h + 1) * (k + 1)];
+            assert!(own.iter().all(|row| row.hydro_id == hydro_id));
+            assert_eq!(own[0].block_id, None);
+            for (b, row) in own[1..].iter().enumerate() {
+                assert_eq!(row.block_id, Some(u32::try_from(b).expect("small index")));
+            }
+        }
+    }
+}
+
+#[track_caller]
+fn hydro_stage_row(rows: &[SimulationHydroResult], hydro_id: i32) -> &SimulationHydroResult {
+    rows.iter()
+        .find(|row| row.hydro_id == hydro_id && row.block_id.is_none())
+        .expect("the hydro has a stage row")
 }
 
 #[track_caller]
@@ -577,6 +958,7 @@ fn extract_costs_has_one_entry_matching_stage_id() {
     let indexer = StageGeometry {
         withdrawal_slack_neg: ws_start..ws_start + 2,
         withdrawal_slack_pos: ws_start + 2..ws_start + 4,
+        water_balance: BlockRowFamily::one_per_entity(0..2),
         ..test_support::equipment_free_geometry(&[0]).remove(0)
     };
     let mut primal = make_primal_2_1([100.0, 200.0], [90.0, 180.0], 999.5);
@@ -645,6 +1027,7 @@ fn extract_cost_splits_objective_correctly() {
     let indexer = StageGeometry {
         withdrawal_slack_neg: ws_start..ws_start + 2,
         withdrawal_slack_pos: ws_start + 2..ws_start + 4,
+        water_balance: BlockRowFamily::one_per_entity(0..2),
         ..test_support::equipment_free_geometry(&[0]).remove(0)
     };
     let theta_val = 300.0;
@@ -981,6 +1364,7 @@ fn extract_inflow_lag_values_from_the_incoming_lags() {
     let indexer = StageGeometry {
         withdrawal_slack_neg: ws_start..ws_start + 2,
         withdrawal_slack_pos: ws_start + 2..ws_start + 4,
+        water_balance: BlockRowFamily::one_per_entity(0..2),
         ..test_support::equipment_free_geometry(&[0]).remove(0)
     };
     let mut primal = make_primal_2_1([100.0, 200.0], [90.0, 180.0], 999.5);
@@ -1136,6 +1520,7 @@ fn extract_stage_id_propagates_to_all_results() {
     let indexer = StageGeometry {
         withdrawal_slack_neg: ws_start..ws_start + 2,
         withdrawal_slack_pos: ws_start + 2..ws_start + 4,
+        water_balance: BlockRowFamily::one_per_entity(0..2),
         ..test_support::equipment_free_geometry(&[0]).remove(0)
     };
     let mut primal = make_primal_2_1([100.0, 200.0], [90.0, 180.0], 10.0);
@@ -1636,7 +2021,11 @@ fn extract_thermals_marks_anticipated_thermals_when_indices_nonempty() {
     assert!(thermal20.is_anticipated, "thermal 20 should be anticipated");
     // Always-active fishing: committed_mw reads slot 0 of commit_in
     // (primal[commit_in.start + 0] = 0.0 in this zero-initialised fixture).
-    assert_eq!(thermal20.anticipated_committed_mw, Some(0.0));
+    assert_eq!(thermal20.anticipated_committed_mw, None);
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 20, |t| t.anticipated_committed_mw),
+        Some(0.0)
+    );
     // With stage_index=0, n_stages=2, K_i=1: t+K_i=1 <= n_stages -> decision is active.
     // primal[anticipated_decision.start + 0] defaults to 0.0 in this fixture.
     assert_eq!(
@@ -2275,15 +2664,144 @@ fn extract_thermals_emits_none_for_non_anticipated_thermals() {
     );
 }
 
+/// Thermal 10 (index 0) is plain and thermal 20 (index 1) is anticipated, `K = 3`. The
+/// anticipated plant has a stage row first and then its block rows, the plain one has block
+/// rows only, and every row holds a value exactly where its column class says.
+#[test]
+fn thermals_hold_the_anticipated_stage_row_only_for_anticipated_plants() {
+    const K: usize = 3;
+    const DECISION: f64 = 77.5;
+    const FILLED_BY_FILL_STAGE_PRICES: [&str; 4] = [
+        "min_generation_marginal_cost_per_mwh",
+        "max_generation_benefit_per_mwh",
+        "anticipated_decision_benefit_per_mwh",
+        "anticipated_committed_benefit_per_mwh",
+    ];
+    let counts_dims = test_support::GeometryDims {
+        n_thermals: 2,
+        n_blks: K,
+        n_anticipated: 1,
+        lead_stages: 1,
+        anticipated_plants: anticipated_plants_at(&[1]),
+        ..Default::default()
+    };
+    let indexer = test_support::geometry(&counts_dims, vec![], &[], vec![]);
+    let study_dims = test_support::study_dims_for(&counts_dims);
+    let state = test_support::state_layout_full(0, 0, vec![1]);
+    let n_cols = indexer.anticipated_decision.end.max(indexer.thermal.end);
+    let mut primal: Vec<f64> = (0..n_cols).map(|i| 1.0 + 0.5 * i as f64).collect();
+    primal[indexer.anticipated_decision.start] = DECISION;
+    let obj = vec![2.0_f64; n_cols];
+    let counts = EntityCounts {
+        hydro_ids: vec![],
+        hydro_commissioning: vec![],
+        hydro_productivities: vec![],
+        thermal_ids: vec![10, 20],
+        thermal_windows: vec![(None, None); 2],
+        line_ids: vec![],
+        bus_ids: vec![],
+        pumping_station_ids: vec![],
+        contract_ids: vec![],
+        non_controllable_ids: vec![],
+    };
+    let ec = zero_energy_conversion(0, 2);
+    let result = extract_stage_result(
+        &SolutionView {
+            primal: &primal,
+            dual: &[],
+            objective: 0.0,
+            reduced_costs: &[],
+            objective_coeffs: &obj,
+            row_lower: &[],
+        },
+        &StageExtractionSpec {
+            study_dims: &study_dims,
+            geometry: &indexer,
+            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+            state: &state,
+            entity_counts: &counts,
+            inflow_m3s_per_hydro: &[],
+            incoming_lags: &zero_lags(&state),
+            block_hours: &[1.0, 1.0, 1.0],
+            generic_constraint_entries: &[],
+            ncs_col_upper: &[],
+            pumping_consumption_mw_per_m3s: &[],
+            contract_prices: &[],
+            line_capacities: &[],
+            contract_slots: &[],
+            diversion_upstream: &HashMap::new(),
+            hydro_productivities: &[],
+            col_scale: &[],
+            row_scale: &[],
+            template_row_upper: &[],
+            cumulative_discount_factor: 1.0,
+            cost_scale_factor: 1.0,
+            energy_conversion: &ec,
+            hydro_min_storage_hm3: &[],
+            stage_index: 0,
+            horizon: &HorizonMode::Finite { num_stages: 2 },
+            anticipated_windows: &[(None, None)],
+            study_stage_ids: &[0, 1, 2, 3, 4, 5],
+        },
+        0,
+    );
+
+    let rows = &result.thermals;
+    assert_eq!(rows.len(), 2 * K + 1);
+    assert_eq!(
+        rows.capacity(),
+        rows.len(),
+        "one allocation of the exact size"
+    );
+    let blocks_of = |id: i32| -> Vec<Option<u32>> {
+        rows.iter()
+            .filter(|row| row.thermal_id == id)
+            .map(|row| row.block_id)
+            .collect()
+    };
+    assert_eq!(blocks_of(10), [Some(0), Some(1), Some(2)]);
+    assert_eq!(blocks_of(20), [None, Some(0), Some(1), Some(2)]);
+    assert_eq!(
+        rows.iter().map(|row| row.thermal_id).collect::<Vec<_>>(),
+        [10, 10, 10, 20, 20, 20, 20],
+        "thermals in position order, each with its stage row first"
+    );
+    for row in rows {
+        let stage_row = row.block_id.is_none();
+        let object = serde_json::to_value(row).expect("row serializes");
+        for (name, class) in THERMAL_COLUMN_CLASSES {
+            let Some(value) = object.get(*name) else {
+                continue;
+            };
+            if matches!(class, ColumnClass::Key) || FILLED_BY_FILL_STAGE_PRICES.contains(name) {
+                continue;
+            }
+            let anticipated_column = name.starts_with("anticipated_");
+            let expected =
+                class.held(stage_row, false) && (!anticipated_column || row.thermal_id == 20);
+            assert_eq!(
+                !value.is_null(),
+                expected,
+                "thermal {} block {:?}: column {name}",
+                row.thermal_id,
+                row.block_id
+            );
+        }
+    }
+    assert_eq!(
+        rows[3].anticipated_decision_mw.map(f64::to_bits),
+        Some(DECISION.to_bits())
+    );
+}
+
 /// `n_blks=4`, one anticipated thermal (ID 30, global index 0, local index
 /// 0).  `K_i=1`, `stage_index=0`, `n_stages=2`.  The decision column is
-/// stage-level (not per-block), so the same value must appear in all 4
-/// block records.
+/// stage-level, so the value is on the stage row alone.
 ///
 /// Layout: N=0, T=1, `n_blks=4`, `n_anticipated=1`, `k_max=1`:
 ///   `n_ant_state=1`, theta=1, thermal=[2,6), `anticipated_decision.start=6`
 #[test]
-fn extract_thermals_anticipated_decision_is_per_block_invariant() {
+fn extract_thermals_decision_is_on_the_anticipated_stage_row() {
     let eq_counts = test_support::GeometryDims {
         hydro_count: 0,
         max_par_order: 0,
@@ -2361,20 +2879,13 @@ fn extract_thermals_anticipated_decision_is_per_block_invariant() {
         0,
     );
 
-    // 1 thermal × 4 blocks = 4 records, all for thermal 30.
-    assert_eq!(
-        thermal_block_rows(&result.thermals, 30).count(),
-        4,
-        "expected 4 block records (1 thermal × 4 blocks)"
-    );
-    for (blk, rec) in thermal_block_rows(&result.thermals, 30).enumerate() {
-        assert_eq!(rec.thermal_id, 30);
-        assert_eq!(
-            optional(rec.anticipated_decision_mw),
-            Some(123.5),
-            "block {blk}: expected Some(123.5) for per-block invariance"
-        );
+    assert_eq!(result.thermals.len(), 5, "a stage row and four block rows");
+    assert_eq!(result.thermals[0].block_id, None);
+    assert_eq!(result.thermals[0].anticipated_decision_mw, Some(123.5));
+    for rec in thermal_block_rows(&result.thermals, 30) {
+        assert_eq!(rec.anticipated_decision_mw, None);
     }
+    assert_eq!(thermal_block_rows(&result.thermals, 30).count(), 4);
 }
 
 /// The delivery stage comes from the plant's attached `PointResolution`
@@ -2551,7 +3062,7 @@ fn make_anticipated_committed_indexer_k2_3blks() -> StageGeometry {
 /// these — but this is a synthetic primal vector, so the values are
 /// independent and the test isolates which column the helper reads.
 #[test]
-fn extract_thermals_per_block_committed_at_delivery_stage() {
+fn extract_thermals_committed_at_delivery_stage() {
     let indexer = make_anticipated_committed_indexer_k2_3blks();
     let state = test_support::state_layout_full(0, 0, vec![2]);
     // thermal = [5, 8): col 5 = block 0, col 6 = block 1, col 7 = block 2
@@ -2631,14 +3142,19 @@ fn extract_thermals_per_block_committed_at_delivery_stage() {
     let result = extract_stage_result(&view, &spec, 0);
 
     assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 3);
+    assert!(
+        thermal_block_rows(&result.thermals, 10).all(|r| r.anticipated_committed_mw.is_none()),
+        "block rows carry no committed value"
+    );
+    let committed = thermal_stage_value(&result.thermals, 10, |t| t.anticipated_committed_mw);
+    assert_eq!(
+        committed,
+        Some(42.0),
+        "stage row must read slot-0 ant_state (42.0), not per-block gen"
+    );
     for (blk, rec) in thermal_block_rows(&result.thermals, 10).enumerate() {
-        assert_eq!(
-            rec.anticipated_committed_mw,
-            Some(42.0),
-            "block {blk}: must read slot-0 ant_state (42.0), not per-block gen"
-        );
         assert_ne!(
-            rec.anticipated_committed_mw,
+            committed,
             Some(held(rec.generation_mw)),
             "block {blk}: committed_mw must NOT alias generation_mw"
         );
@@ -2651,7 +3167,7 @@ fn extract_thermals_per_block_committed_at_delivery_stage() {
 /// (col 2) proves the read is stage-keyed; the maturing slot 1 (col 3) is left
 /// zero-seeded, so every block reads `Some(0.0)`.
 #[test]
-fn extract_thermals_per_block_committed_reads_stage_maturing_slot_when_seed_zero() {
+fn extract_thermals_committed_reads_stage_maturing_slot_when_seed_zero() {
     let indexer = make_anticipated_committed_indexer_k2_3blks();
     let study_dims = test_support::study_dims_for(&anticipated_committed_counts_k2_3blks());
     let state = test_support::state_layout_full(0, 0, vec![2]);
@@ -2720,20 +3236,22 @@ fn extract_thermals_per_block_committed_reads_stage_maturing_slot_when_seed_zero
     );
 
     assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 3);
-    for (blk, rec) in thermal_block_rows(&result.thermals, 10).enumerate() {
-        assert_eq!(
-            rec.anticipated_committed_mw,
-            Some(0.0),
-            "block {blk}: stage 1 maturing slot is 1 mod 2 = 1 (zero-seeded); the \
-             slot-0 decoy (88.0) must not be read"
-        );
-    }
+    assert!(
+        thermal_block_rows(&result.thermals, 10).all(|r| r.anticipated_committed_mw.is_none()),
+        "block rows carry no committed value"
+    );
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 10, |t| t.anticipated_committed_mw),
+        Some(0.0),
+        "stage 1 maturing slot is 1 mod 2 = 1 (zero-seeded); the \
+         slot-0 decoy (88.0) must not be read"
+    );
 }
 
 /// Per-block branch, K=2, `stage_index=2` (boundary: `k_i == stage_index`).
 /// Expects every block to have `anticipated_committed_mw == Some(_)`.
 #[test]
-fn extract_thermals_per_block_committed_at_first_delivery_boundary() {
+fn extract_thermals_committed_at_first_delivery_boundary() {
     let indexer = make_anticipated_committed_indexer_k2_3blks();
     let study_dims = test_support::study_dims_for(&anticipated_committed_counts_k2_3blks());
     let state = test_support::state_layout_full(0, 0, vec![2]);
@@ -2799,18 +3317,20 @@ fn extract_thermals_per_block_committed_at_first_delivery_boundary() {
     );
 
     assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 3);
-    for (blk, rec) in thermal_block_rows(&result.thermals, 10).enumerate() {
-        assert!(
-            rec.anticipated_committed_mw.is_some(),
-            "block {blk}: expected Some(_) at first delivery boundary (k_i == stage_index)"
-        );
-    }
+    assert!(
+        thermal_block_rows(&result.thermals, 10).all(|r| r.anticipated_committed_mw.is_none()),
+        "block rows carry no committed value"
+    );
+    assert!(
+        thermal_stage_value(&result.thermals, 10, |t| t.anticipated_committed_mw).is_some(),
+        "expected Some(_) at first delivery boundary (k_i == stage_index)"
+    );
 }
 
 /// Two thermals, only thermal at global index 1 is anticipated.
 /// Thermal at global index 0 must have `anticipated_committed_mw == None` for every block.
 #[test]
-fn extract_thermals_per_block_committed_none_for_non_anticipated() {
+fn extract_thermals_committed_none_for_non_anticipated() {
     // N=0, T=2, n_blks=3, n_anticipated=1 (global index 1), k_max=2, K_i=2
     let eq_counts = test_support::GeometryDims {
         hydro_count: 0,
@@ -2906,21 +3426,22 @@ fn extract_thermals_per_block_committed_none_for_non_anticipated() {
     );
     for blk in 0..3_u32 {
         assert_eq!(thermal_block_row(&result.thermals, 10, blk).thermal_id, 10);
-        assert_eq!(
-            thermal_block_row(&result.thermals, 10, blk).anticipated_committed_mw,
-            None,
-            "block {blk}: non-anticipated thermal 10 must have None"
-        );
     }
-    // Thermal 20 (anticipated) at delivery stage must have Some(_).
-    for blk in 0..3_u32 {
-        assert!(
-            thermal_block_row(&result.thermals, 20, blk)
-                .anticipated_committed_mw
-                .is_some(),
-            "block {blk}: anticipated thermal 20 must have Some(_) at delivery"
-        );
-    }
+    assert!(
+        thermal_block_rows(&result.thermals, 10).all(|r| r.anticipated_committed_mw.is_none())
+            && thermal_block_rows(&result.thermals, 20)
+                .all(|r| r.anticipated_committed_mw.is_none()),
+        "block rows carry no committed value"
+    );
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 10, |t| t.anticipated_committed_mw),
+        None,
+        "non-anticipated thermal 10 must have None"
+    );
+    assert!(
+        thermal_stage_value(&result.thermals, 20, |t| t.anticipated_committed_mw).is_some(),
+        "anticipated thermal 20 must have Some(_) at delivery"
+    );
 }
 
 /// K=1, `stage_index=1`, `n_stages=2` (delivery).
@@ -3026,6 +3547,10 @@ fn extract_thermals_committed_at_delivery_is_zero_when_slot0_seeded() {
     assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 1);
     assert_eq!(
         thermal_block_row(&result.thermals, 10, 0).anticipated_committed_mw,
+        None
+    );
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 10, |t| t.anticipated_committed_mw),
         Some(0.0),
         "delivery: expected Some(0.0)"
     );
@@ -3115,6 +3640,10 @@ fn extract_thermals_committed_reads_slot0_when_seed_zero() {
     assert_eq!(thermal_block_rows(&result.thermals, 10).count(), 1);
     assert_eq!(
         thermal_block_row(&result.thermals, 10, 0).anticipated_committed_mw,
+        None
+    );
+    assert_eq!(
+        thermal_stage_value(&result.thermals, 10, |t| t.anticipated_committed_mw),
         Some(0.0),
         "always-active: reads slot 0 = 0.0 regardless of stage"
     );
@@ -3248,8 +3777,8 @@ fn extract_stage_result_prebuilt_lookup_matches_standard_path() {
             "anticipated_decision_mw bits must match"
         );
         assert_eq!(
-            optional(std_t.generation_mw).map(f64::to_bits),
-            optional(pre_t.generation_mw).map(f64::to_bits),
+            std_t.generation_mw.map(f64::to_bits),
+            pre_t.generation_mw.map(f64::to_bits),
             "generation_mw bits must match"
         );
     }
@@ -3263,12 +3792,13 @@ fn extract_optional_entity_types_are_empty_when_absent() {
     let indexer = StageGeometry {
         withdrawal_slack_neg: ws_start..ws_start + 1,
         withdrawal_slack_pos: ws_start + 1..ws_start + 2,
+        water_balance: BlockRowFamily::one_per_entity(0..1),
         ..test_support::equipment_free_geometry(&[0]).remove(0)
     };
     let mut primal = vec![50.0, 40.0, 200.0]; // storage, storage_in, theta
     primal.resize(indexer.withdrawal_slack_pos.end, 0.0);
     let objective_coeffs = vec![0.0; primal.len()];
-    let dual = vec![];
+    let dual = vec![0.0];
     let counts = EntityCounts {
         hydro_ids: vec![1],
         hydro_commissioning: vec![HydroCommissioning::default(); 1],
@@ -6794,10 +7324,10 @@ fn extract_chronological_per_block_storage() {
     );
 }
 
-/// Parallel mode: every block row reports the stage-level `(S⁰, Sᴷ)` state pair,
-/// `.to_bits()`-identical to the direct state-column reads.
+/// Parallel mode: the stage row reports the stage-level `(S⁰, Sᴷ)` state pair,
+/// `.to_bits()`-identical to the direct state-column reads, and the block rows report none.
 #[test]
-fn extract_parallel_per_block_storage_byte_identical() {
+fn extract_parallel_storage_is_on_the_stage_row() {
     let k = 3_usize;
     let geom = single_hydro_block_geometry(BlockMode::Parallel, k);
     let study_dims = test_support::study_dims();
@@ -6852,9 +7382,12 @@ fn extract_parallel_per_block_storage_byte_identical() {
     assert_eq!(hydro_block_rows(&result.hydros, 7).count(), k);
     let s0 = primal[state.storage_in.start];
     let sk = primal[state.storage.start];
+    let stage_row = hydro_stage_row(&result.hydros, 7);
+    assert_eq!(held(stage_row.storage_initial_hm3).to_bits(), s0.to_bits());
+    assert_eq!(held(stage_row.storage_final_hm3).to_bits(), sk.to_bits());
     for row in hydro_block_rows(&result.hydros, 7) {
-        assert_eq!(held(row.storage_initial_hm3).to_bits(), s0.to_bits());
-        assert_eq!(held(row.storage_final_hm3).to_bits(), sk.to_bits());
+        assert_eq!(row.storage_initial_hm3, None);
+        assert_eq!(row.storage_final_hm3, None);
     }
 }
 
@@ -6924,10 +7457,10 @@ fn extract_chronological_water_value_reads_each_block_row() {
     }
 }
 
-/// Parallel mode: every block row repeats the single stage water-balance row,
-/// `.to_bits()`-identical to `dual[1] * cost_scale_factor`.
+/// Parallel mode: the stage row reports the single stage water-balance row,
+/// `.to_bits()`-identical to `dual[1] * cost_scale_factor`, and the block rows report none.
 #[test]
-fn extract_parallel_water_value_repeats_the_stage_row() {
+fn extract_parallel_water_value_is_on_the_stage_row() {
     let k = 3_usize;
     let geom = StageGeometry {
         water_balance: BlockRowFamily::one_per_entity(1..2),
@@ -6982,8 +7515,10 @@ fn extract_parallel_water_value_repeats_the_stage_row() {
     let result = extract_stage_result(&view, &spec, 0);
     assert_eq!(hydro_block_rows(&result.hydros, 7).count(), k);
     let expected = (dual[1] * spec.cost_scale_factor).to_bits();
+    let stage_row = hydro_stage_row(&result.hydros, 7);
+    assert_eq!(held(stage_row.water_value_per_hm3).to_bits(), expected);
     for row in hydro_block_rows(&result.hydros, 7) {
-        assert_eq!(held(row.water_value_per_hm3).to_bits(), expected);
+        assert_eq!(row.water_value_per_hm3, None);
     }
 }
 
@@ -7171,10 +7706,10 @@ fn extract_chronological_per_block_evaporation() {
     }
 }
 
-/// Parallel mode: every block row's evaporation fields are `.to_bits()`-identical to
-/// the single stage-level slot's read.
+/// Parallel mode: the stage row's evaporation fields are `.to_bits()`-identical to
+/// the single stage-level slot's read, and the block rows report none.
 #[test]
-fn extract_parallel_per_block_evaporation_byte_identical() {
+fn extract_parallel_evaporation_is_on_the_stage_row() {
     let k = 3_usize;
     let geom = single_hydro_block_geometry(BlockMode::Parallel, k);
     let study_dims = test_support::study_dims();
@@ -7235,23 +7770,26 @@ fn extract_parallel_per_block_evaporation_byte_identical() {
     };
 
     let result = extract_stage_result(&view, &spec, 0);
-    // The single stage-level slot's triple is what every block row reads.
     let flow0 = 1.0_f64;
     let neg0 = 0.1_f64;
     let pos0 = 0.2_f64;
+    let stage_row = hydro_stage_row(&result.hydros, 7);
+    assert_eq!(
+        stage_row.evaporation_m3s.map(f64::to_bits),
+        Some(flow0.to_bits())
+    );
+    assert_eq!(
+        held(stage_row.evaporation_violation_neg_m3s).to_bits(),
+        neg0.to_bits()
+    );
+    assert_eq!(
+        held(stage_row.evaporation_violation_pos_m3s).to_bits(),
+        pos0.to_bits()
+    );
     for row in hydro_block_rows(&result.hydros, 7) {
-        assert_eq!(
-            optional(row.evaporation_m3s).map(f64::to_bits),
-            Some(flow0.to_bits())
-        );
-        assert_eq!(
-            held(row.evaporation_violation_neg_m3s).to_bits(),
-            neg0.to_bits()
-        );
-        assert_eq!(
-            held(row.evaporation_violation_pos_m3s).to_bits(),
-            pos0.to_bits()
-        );
+        assert_eq!(row.evaporation_m3s, None);
+        assert_eq!(row.evaporation_violation_neg_m3s, None);
+        assert_eq!(row.evaporation_violation_pos_m3s, None);
     }
 }
 

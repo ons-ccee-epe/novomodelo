@@ -2521,9 +2521,9 @@ mod d42_nonfilling_hydro_commissioning {
                     "dormant hydro {id} must emit exactly one output row at stage {stage} (present, not absent)"
                 );
                 assert_eq!(
-                    hydro_stage_value(&scenario.stages[stage].hydros, id, |r| f64::from(
+                    hydro_stage_value(&scenario.stages[stage].hydros, id, |r| Some(f64::from(
                         held_code(r.operative_state_code)
-                    )),
+                    ))),
                     1.0,
                     "dormant hydro {id} output row at stage {stage} carries operative_state_code 1"
                 );
@@ -3092,7 +3092,11 @@ mod d39_filling_cost_reconciliation {
     fn the_soft_storage_floor_is_priced_after_filling() {
         let mut violated = 0;
         for (phase, row) in priced_rows() {
-            if phase != Phase::Operating || row.storage_violation_below_hm3 <= BINDING_SLACK_HM3 {
+            if phase != Phase::Operating
+                || row
+                    .storage_violation_below_hm3
+                    .is_none_or(|v| v <= BINDING_SLACK_HM3)
+            {
                 continue;
             }
             violated += 1;
@@ -3124,9 +3128,16 @@ mod d39_filling_cost_reconciliation {
                     filling += 1;
                     assert_eq!(prices.production, HydroProductionPrices::default());
                     assert_eq!(prices.min_storage_marginal_cost_per_hm3, None);
-                    assert!(prices.max_storage_benefit_per_hm3.is_some(), "{row:?}");
-                    assert!(prices.max_outflow_benefit_per_hm3.is_some(), "{row:?}");
-                    if row.filling_target_violation_hm3 > BINDING_SLACK_HM3 {
+                    if row.block_id.is_none() {
+                        assert!(prices.max_storage_benefit_per_hm3.is_some(), "{row:?}");
+                        assert_eq!(prices.max_outflow_benefit_per_hm3, None, "{row:?}");
+                    } else {
+                        assert!(prices.max_outflow_benefit_per_hm3.is_some(), "{row:?}");
+                    }
+                    if row
+                        .filling_target_violation_hm3
+                        .is_some_and(|v| v > BINDING_SLACK_HM3)
+                    {
                         missed_targets += 1;
                         assert_price(
                             prices.filling_target_marginal_cost_per_hm3,

@@ -483,41 +483,41 @@ mod tests {
             stage_id,
             block_id: Some(block_id),
             hydro_id: 1,
-            turbined_m3s: 100.0,
-            spillage_m3s: 10.0,
+            turbined_m3s: Some(100.0),
+            spillage_m3s: Some(10.0),
             evaporation_m3s: Some(1.0),
             diverted_inflow_m3s: Some(2.0),
             diverted_outflow_m3s: Some(3.0),
-            incremental_inflow_m3s: 50.0,
-            inflow_m3s: 55.0,
-            storage_initial_hm3: 500.0,
-            storage_final_hm3: 490.0,
-            generation_mw: 200.0,
-            equivalent_productivity_mw_per_m3s: 0.0,
-            accumulated_productivity_mw_per_m3s: 0.0,
-            incremental_inflow_energy_mw: 0.0,
-            stored_energy_initial_mwh: 0.0,
-            stored_energy_final_mwh: 0.0,
-            spillage_cost: 0.0,
-            water_value_per_hm3: 30.0,
-            storage_binding_code: 0,
-            operative_state_code: 1,
-            turbined_slack_m3s: 0.0,
-            outflow_slack_below_m3s: 0.0,
-            outflow_slack_above_m3s: 0.0,
-            generation_slack_mw: 0.0,
-            fpha_violation_mw: 0.0,
-            storage_violation_below_hm3: 0.0,
-            filling_target_violation_hm3: 0.0,
-            evaporation_violation_pos_m3s: 0.0,
-            evaporation_violation_neg_m3s: 0.0,
-            inflow_nonnegativity_slack_m3s: 0.0,
-            water_withdrawal_violation_pos_m3s: 0.0,
-            water_withdrawal_violation_neg_m3s: 0.0,
-            integrated_equivalent_productivity_mw_per_m3s: 0.0,
-            integrated_accumulated_productivity_mw_per_m3s: 0.0,
-            stored_energy_initial_mw: 0.0,
-            stored_energy_final_mw: 0.0,
+            incremental_inflow_m3s: Some(50.0),
+            inflow_m3s: Some(55.0),
+            storage_initial_hm3: Some(500.0),
+            storage_final_hm3: Some(490.0),
+            generation_mw: Some(200.0),
+            equivalent_productivity_mw_per_m3s: Some(0.0),
+            accumulated_productivity_mw_per_m3s: Some(0.0),
+            incremental_inflow_energy_mw: Some(0.0),
+            stored_energy_initial_mwh: Some(0.0),
+            stored_energy_final_mwh: Some(0.0),
+            spillage_cost: Some(0.0),
+            water_value_per_hm3: Some(30.0),
+            storage_binding_code: Some(0),
+            operative_state_code: Some(1),
+            turbined_slack_m3s: Some(0.0),
+            outflow_slack_below_m3s: Some(0.0),
+            outflow_slack_above_m3s: Some(0.0),
+            generation_slack_mw: Some(0.0),
+            fpha_violation_mw: Some(0.0),
+            storage_violation_below_hm3: Some(0.0),
+            filling_target_violation_hm3: Some(0.0),
+            evaporation_violation_pos_m3s: Some(0.0),
+            evaporation_violation_neg_m3s: Some(0.0),
+            inflow_nonnegativity_slack_m3s: Some(0.0),
+            water_withdrawal_violation_pos_m3s: Some(0.0),
+            water_withdrawal_violation_neg_m3s: Some(0.0),
+            integrated_equivalent_productivity_mw_per_m3s: Some(0.0),
+            integrated_accumulated_productivity_mw_per_m3s: Some(0.0),
+            stored_energy_initial_mw: Some(0.0),
+            stored_energy_final_mw: Some(0.0),
             tailrace_flow_m3s: Some(219.0),
             tailrace_level_m: Some(10.219),
             net_head_m: None,
@@ -542,8 +542,8 @@ mod tests {
             stage_id,
             block_id: Some(block_id),
             thermal_id: 1,
-            generation_mw: 150.0,
-            generation_cost: 300.0,
+            generation_mw: Some(150.0),
+            generation_cost: Some(300.0),
             is_anticipated: false,
             anticipated_committed_mw: None,
             anticipated_decision_mw: None,
@@ -717,14 +717,14 @@ mod tests {
         assert_eq!(stage0.stage_id, 0);
         assert_eq!(stage0.costs[0].total_cost, 1.0);
         assert_eq!(stage0.costs[0].discount_factor, 0.95);
-        assert_eq!(stage0.hydros[0].turbined_m3s, 100.0);
-        assert_eq!(stage0.hydros[0].storage_initial_hm3, 500.0);
+        assert_eq!(stage0.hydros[0].turbined_m3s, Some(100.0));
+        assert_eq!(stage0.hydros[0].storage_initial_hm3, Some(500.0));
         assert_eq!(stage0.hydros[0].tailrace_flow_m3s, Some(219.0));
         assert_eq!(stage0.hydros[0].tailrace_level_m, Some(10.219));
         assert_eq!(stage0.hydros[0].net_head_m, None);
         assert_eq!(stage0.hydro_bus_generation[0].bus_id, 9);
         assert_eq!(stage0.hydro_bus_generation[0].turbined_m3s, 40.0);
-        assert_eq!(stage0.thermals[0].generation_mw, 150.0);
+        assert_eq!(stage0.thermals[0].generation_mw, Some(150.0));
         assert_eq!(stage0.exchanges[0].direct_flow_mw, 50.0);
         assert_eq!(stage0.buses[0].spot_price, 75.0);
         assert_eq!(stage0.pumping_stations[0].pumped_flow_m3s, 20.0);

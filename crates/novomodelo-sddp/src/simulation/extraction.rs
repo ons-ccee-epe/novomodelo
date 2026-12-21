@@ -449,9 +449,13 @@ fn stage_release_rate_m3s(
         .iter()
         .filter(|h| h.hydro_id == hydro_id)
     {
-        let Some(b) = hydro.block_id else { continue };
+        let (Some(b), Some(turbined), Some(spillage)) =
+            (hydro.block_id, hydro.turbined_m3s, hydro.spillage_m3s)
+        else {
+            continue;
+        };
         let hours = block_hours[b as usize];
-        weighted_sum += hours * (hydro.turbined_m3s + hydro.spillage_m3s);
+        weighted_sum += hours * (turbined + spillage);
         total_hours += hours;
     }
     if total_hours > 0.0 {
@@ -844,7 +848,7 @@ fn hydro_operational_slacks(
 /// Stage-level (non-per-block) data extracted for one hydro plant.
 ///
 /// Captures values that are constant across all blocks within a stage so that
-/// the per-block closure in [`extract_hydro_per_block`] only needs to read
+/// the per-block closure in [`extract_hydro_rows`] only needs to read
 /// per-block columns.
 struct HydroStageContext {
     storage_final: f64,
@@ -874,9 +878,9 @@ struct HydroStageContext {
     evaporation_m3s: Option<f64>,
     evaporation_violation_neg_m3s: f64,
     evaporation_violation_pos_m3s: f64,
-    /// `σ_fill` terminal-target slack (hm³); read once, repeated across per-block rows.
+    /// `σ_fill` terminal-target slack (hm³); reported on the stage row only.
     filling_target_violation: f64,
-    /// `σ^{v-}` operating-floor slack (hm³); read once, repeated across per-block rows.
+    /// `σ^{v-}` operating-floor slack (hm³); reported on the stage row only.
     storage_violation_below: f64,
 }
 
@@ -904,7 +908,7 @@ impl HydroStageContext {
         let (evaporation_m3s, evaporation_violation_neg_m3s, evaporation_violation_pos_m3s) =
             if let Some(lei) = evap_local {
                 // Slot-major `evap_indices`; this reads the stage-level slot 0.
-                // `extract_hydro_per_block` resolves each chronological block's own
+                // `extract_hydro_rows` resolves each chronological block's own
                 // triple; a parallel block routes through this same read.
                 let n_evap_slots =
                     evaporation_slot_count(spec.geometry.block_mode, spec.geometry.n_blks);
@@ -975,8 +979,8 @@ fn total_inflow_m3s(view: &SolutionView<'_>, spec: &StageExtractionSpec<'_>, slo
     total
 }
 
-/// Extract per-block hydro results for one hydro plant (turbined/spillage branch).
-fn extract_hydro_per_block<'a>(
+/// Extract the rows of one hydro plant: its stage row (null `block_id`) first, then one row per block.
+fn extract_hydro_rows<'a>(
     view: &'a SolutionView<'a>,
     spec: &'a StageExtractionSpec<'a>,
     lookup: &'a HydroReverseLookup,
@@ -995,7 +999,9 @@ fn extract_hydro_per_block<'a>(
         start..start + spec.hydro_cell_index.cells_of(HydroSys::new(h)).len()
     });
 
-    (0..n_blks).map(move |b| {
+    let stage_row = hydro_stage_row(view, spec, &ctx, h, hydro_id, stage_id);
+
+    std::iter::once(stage_row).chain((0..n_blks).map(move |b| {
         let blk = BlockIdx::new(b);
         // Plant `h`'s turbined flow is the sum over its cells (ascending, so the
         // sum is reproducible); under single-bus identity staging it has one term.
@@ -1044,10 +1050,9 @@ fn extract_hydro_per_block<'a>(
 
         // Chronological block `b` reports its own boundary pair `(Sᵇ, Sᵇ⁺¹)` via the
         // accessor (interior columns stride `n_blks − 1`, so the read cannot go
-        // through `flat`); parallel keeps the stage-level `(S⁰, Sᴷ)`. The
-        // endpoints coincide with the state region: block 0 incoming == `ctx.storage_initial`
-        // (`S⁰`), block `K−1` outgoing == `ctx.storage_final` (`Sᴷ`).
-        let (storage_initial, storage_final) = match spec.geometry.block_mode {
+        // through `flat`); a parallel stage holds storage, water value and evaporation
+        // on its stage row only.
+        let storage = match spec.geometry.block_mode {
             BlockMode::Chronological => {
                 let hydro = HydroSys::new(h);
                 let storage_col =
@@ -1059,97 +1064,156 @@ fn extract_hydro_per_block<'a>(
                     "per-block storage cols {in_col}/{out_col} out of primal bounds {}",
                     view.primal.len(),
                 );
-                (view.primal[in_col], view.primal[out_col])
+                Some((view.primal[in_col], view.primal[out_col]))
             }
-            BlockMode::Parallel => (ctx.storage_initial, ctx.storage_final),
+            BlockMode::Parallel => None,
         };
-        let stored_energy_initial_mwh =
-            stored_energy_mwh(storage_initial, ctx.v_min, ctx.rho_acum_integrated);
+        let stored_energy_initial_mwh = storage
+            .map(|(initial, _)| stored_energy_mwh(initial, ctx.v_min, ctx.rho_acum_integrated));
         let stored_energy_final_mwh =
-            stored_energy_mwh(storage_final, ctx.v_min, ctx.rho_acum_integrated);
-        let stored_energy_initial_mw = stored_energy_initial_mwh / ctx.stage_total_hours;
-        let stored_energy_final_mw = stored_energy_final_mwh / ctx.stage_total_hours;
+            storage.map(|(_, last)| stored_energy_mwh(last, ctx.v_min, ctx.rho_acum_integrated));
 
-        // Chronological block `b` reports its own slot's evaporation triple; parallel
-        // routes every block through the stage-level slot already resolved into
-        // `ctx` (`HydroStageContext::new`). A hydro with no evaporation slot stays
-        // at the `ctx` defaults.
-        let (evaporation_m3s, evaporation_violation_neg_m3s, evaporation_violation_pos_m3s) =
-            match (spec.geometry.block_mode, ctx.evap_local) {
-                (BlockMode::Chronological, Some(local)) => {
-                    let n_evap_slots =
-                        evaporation_slot_count(spec.geometry.block_mode, spec.geometry.n_blks);
-                    let slot = evaporation_slot(n_evap_slots, blk);
-                    let ei = &spec.geometry.evap_indices[local.get() * n_evap_slots + slot.get()];
-                    debug_assert!(
-                        ei.evaporation_flow_col < view.primal.len()
-                            && ei.f_evap_plus_col < view.primal.len()
-                            && ei.f_evap_minus_col < view.primal.len(),
-                        "per-block evaporation cols out of primal bounds {}",
-                        view.primal.len(),
-                    );
-                    (
-                        Some(view.primal[ei.evaporation_flow_col]),
-                        view.primal[ei.f_evap_plus_col], // f_evap_plus = under-evaporation (neg)
-                        view.primal[ei.f_evap_minus_col], // f_evap_minus = over-evaporation (pos)
-                    )
-                }
-                (BlockMode::Parallel, _) | (BlockMode::Chronological, None) => (
-                    ctx.evaporation_m3s,
-                    ctx.evaporation_violation_neg_m3s,
-                    ctx.evaporation_violation_pos_m3s,
-                ),
-            };
+        // A hydro with no evaporation slot stays at the `ctx` defaults.
+        let evaporation = match (spec.geometry.block_mode, ctx.evap_local) {
+            (BlockMode::Chronological, Some(local)) => {
+                let n_evap_slots =
+                    evaporation_slot_count(spec.geometry.block_mode, spec.geometry.n_blks);
+                let slot = evaporation_slot(n_evap_slots, blk);
+                let ei = &spec.geometry.evap_indices[local.get() * n_evap_slots + slot.get()];
+                debug_assert!(
+                    ei.evaporation_flow_col < view.primal.len()
+                        && ei.f_evap_plus_col < view.primal.len()
+                        && ei.f_evap_minus_col < view.primal.len(),
+                    "per-block evaporation cols out of primal bounds {}",
+                    view.primal.len(),
+                );
+                Some((
+                    Some(view.primal[ei.evaporation_flow_col]),
+                    view.primal[ei.f_evap_plus_col], // f_evap_plus = under-evaporation (neg)
+                    view.primal[ei.f_evap_minus_col], // f_evap_minus = over-evaporation (pos)
+                ))
+            }
+            (BlockMode::Chronological, None) => Some((
+                ctx.evaporation_m3s,
+                ctx.evaporation_violation_neg_m3s,
+                ctx.evaporation_violation_pos_m3s,
+            )),
+            (BlockMode::Parallel, _) => None,
+        };
 
         #[allow(clippy::cast_possible_truncation)]
         SimulationHydroResult {
             stage_id,
             block_id: Some(b as u32),
             hydro_id,
-            turbined_m3s: turbined,
-            spillage_m3s: spillage,
-            evaporation_m3s,
+            turbined_m3s: Some(turbined),
+            spillage_m3s: Some(spillage),
+            evaporation_m3s: evaporation.and_then(|e| e.0),
             diverted_inflow_m3s: Some(diverted_inflow),
             diverted_outflow_m3s: Some(diverted_outflow),
-            incremental_inflow_m3s: ctx.incremental_inflow,
-            inflow_m3s: total_inflow_m3s(view, spec, h * n_blks + b),
-            storage_initial_hm3: storage_initial,
-            storage_final_hm3: storage_final,
-            generation_mw,
-            equivalent_productivity_mw_per_m3s: ctx.equivalent_productivity_mw_per_m3s,
-            accumulated_productivity_mw_per_m3s: ctx.accumulated_productivity_mw_per_m3s,
-            incremental_inflow_energy_mw: ctx.incremental_inflow_energy_mw,
+            incremental_inflow_m3s: None,
+            inflow_m3s: Some(total_inflow_m3s(view, spec, h * n_blks + b)),
+            storage_initial_hm3: storage.map(|(initial, _)| initial),
+            storage_final_hm3: storage.map(|(_, last)| last),
+            generation_mw: Some(generation_mw),
+            equivalent_productivity_mw_per_m3s: None,
+            accumulated_productivity_mw_per_m3s: None,
+            incremental_inflow_energy_mw: None,
             stored_energy_initial_mwh,
             stored_energy_final_mwh,
-            spillage_cost: spillage * view.objective_coeffs[s_col] / spec.col_scale_factor(s_col)
-                * spec.cost_scale_factor,
-            water_value_per_hm3: water_value_per_hm3(view, spec, h, blk),
-            storage_binding_code: 0,
-            operative_state_code: 1,
-            turbined_slack_m3s: turbined_slack,
-            outflow_slack_below_m3s: outflow_slack_below,
-            outflow_slack_above_m3s: outflow_slack_above,
-            generation_slack_mw: generation_slack,
-            fpha_violation_mw,
-            storage_violation_below_hm3: ctx.storage_violation_below,
-            filling_target_violation_hm3: ctx.filling_target_violation,
-            evaporation_violation_pos_m3s,
-            evaporation_violation_neg_m3s,
-            inflow_nonnegativity_slack_m3s: ctx.inflow_slack,
-            water_withdrawal_violation_pos_m3s: ctx.withdrawal_pos,
-            water_withdrawal_violation_neg_m3s: ctx.withdrawal_neg,
-            integrated_equivalent_productivity_mw_per_m3s: ctx
-                .integrated_equivalent_productivity_mw_per_m3s,
-            integrated_accumulated_productivity_mw_per_m3s: ctx
-                .integrated_accumulated_productivity_mw_per_m3s,
-            stored_energy_initial_mw,
-            stored_energy_final_mw,
+            spillage_cost: Some(
+                spillage * view.objective_coeffs[s_col] / spec.col_scale_factor(s_col)
+                    * spec.cost_scale_factor,
+            ),
+            water_value_per_hm3: storage.map(|_| water_value_per_hm3(view, spec, h, blk)),
+            storage_binding_code: None,
+            operative_state_code: None,
+            turbined_slack_m3s: Some(turbined_slack),
+            outflow_slack_below_m3s: Some(outflow_slack_below),
+            outflow_slack_above_m3s: Some(outflow_slack_above),
+            generation_slack_mw: Some(generation_slack),
+            fpha_violation_mw: Some(fpha_violation_mw),
+            storage_violation_below_hm3: None,
+            filling_target_violation_hm3: None,
+            evaporation_violation_pos_m3s: evaporation.map(|e| e.2),
+            evaporation_violation_neg_m3s: evaporation.map(|e| e.1),
+            inflow_nonnegativity_slack_m3s: None,
+            water_withdrawal_violation_pos_m3s: None,
+            water_withdrawal_violation_neg_m3s: None,
+            integrated_equivalent_productivity_mw_per_m3s: None,
+            integrated_accumulated_productivity_mw_per_m3s: None,
+            stored_energy_initial_mw: stored_energy_initial_mwh
+                .map(|mwh| mwh / ctx.stage_total_hours),
+            stored_energy_final_mw: stored_energy_final_mwh.map(|mwh| mwh / ctx.stage_total_hours),
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
             limit_prices: HydroLimitPrices::default(),
         }
-    })
+    }))
+}
+
+fn hydro_stage_row(
+    view: &SolutionView<'_>,
+    spec: &StageExtractionSpec<'_>,
+    ctx: &HydroStageContext,
+    h: usize,
+    hydro_id: i32,
+    stage_id: u32,
+) -> SimulationHydroResult {
+    let parallel = spec.geometry.block_mode == BlockMode::Parallel;
+    let stored_energy_initial_mwh =
+        stored_energy_mwh(ctx.storage_initial, ctx.v_min, ctx.rho_acum_integrated);
+    let stored_energy_final_mwh =
+        stored_energy_mwh(ctx.storage_final, ctx.v_min, ctx.rho_acum_integrated);
+    SimulationHydroResult {
+        stage_id,
+        block_id: None,
+        hydro_id,
+        turbined_m3s: None,
+        spillage_m3s: None,
+        evaporation_m3s: if parallel { ctx.evaporation_m3s } else { None },
+        diverted_inflow_m3s: None,
+        diverted_outflow_m3s: None,
+        incremental_inflow_m3s: Some(ctx.incremental_inflow),
+        inflow_m3s: None,
+        storage_initial_hm3: Some(ctx.storage_initial),
+        storage_final_hm3: Some(ctx.storage_final),
+        generation_mw: None,
+        equivalent_productivity_mw_per_m3s: Some(ctx.equivalent_productivity_mw_per_m3s),
+        accumulated_productivity_mw_per_m3s: Some(ctx.accumulated_productivity_mw_per_m3s),
+        incremental_inflow_energy_mw: Some(ctx.incremental_inflow_energy_mw),
+        stored_energy_initial_mwh: Some(stored_energy_initial_mwh),
+        stored_energy_final_mwh: Some(stored_energy_final_mwh),
+        spillage_cost: None,
+        water_value_per_hm3: parallel.then(|| water_value_per_hm3(view, spec, h, BlockIdx::new(0))),
+        storage_binding_code: Some(0),
+        operative_state_code: Some(1),
+        turbined_slack_m3s: None,
+        outflow_slack_below_m3s: None,
+        outflow_slack_above_m3s: None,
+        generation_slack_mw: None,
+        fpha_violation_mw: None,
+        storage_violation_below_hm3: Some(ctx.storage_violation_below),
+        filling_target_violation_hm3: Some(ctx.filling_target_violation),
+        evaporation_violation_pos_m3s: parallel.then_some(ctx.evaporation_violation_pos_m3s),
+        evaporation_violation_neg_m3s: parallel.then_some(ctx.evaporation_violation_neg_m3s),
+        inflow_nonnegativity_slack_m3s: Some(ctx.inflow_slack),
+        water_withdrawal_violation_pos_m3s: Some(ctx.withdrawal_pos),
+        water_withdrawal_violation_neg_m3s: Some(ctx.withdrawal_neg),
+        integrated_equivalent_productivity_mw_per_m3s: Some(
+            ctx.integrated_equivalent_productivity_mw_per_m3s,
+        ),
+        integrated_accumulated_productivity_mw_per_m3s: Some(
+            ctx.integrated_accumulated_productivity_mw_per_m3s,
+        ),
+        stored_energy_initial_mw: Some(stored_energy_initial_mwh / ctx.stage_total_hours),
+        stored_energy_final_mw: Some(stored_energy_final_mwh / ctx.stage_total_hours),
+        tailrace_flow_m3s: None,
+        tailrace_level_m: None,
+        net_head_m: None,
+        limit_prices: HydroLimitPrices::default(),
+    }
 }
 
 fn extract_hydros(
@@ -1158,14 +1222,15 @@ fn extract_hydros(
     stage_id: u32,
     lookup: &HydroReverseLookup,
 ) -> Vec<SimulationHydroResult> {
-    let mut results = Vec::with_capacity(spec.entity_counts.hydro_ids.len() * spec.geometry.n_blks);
+    let mut results =
+        Vec::with_capacity(spec.entity_counts.hydro_ids.len() * (spec.geometry.n_blks + 1));
     results.extend(
         spec.entity_counts
             .hydro_ids
             .iter()
             .enumerate()
             .flat_map(|(h, &hydro_id)| {
-                extract_hydro_per_block(view, spec, lookup, h, hydro_id, stage_id)
+                extract_hydro_rows(view, spec, lookup, h, hydro_id, stage_id)
             }),
     );
     results
@@ -1173,7 +1238,7 @@ fn extract_hydros(
 
 /// Extract one row per `(hydro, block, cell)`, hydro-major/block-middle/
 /// cell-minor. `cells_of` is iterated in the SAME ascending order
-/// `extract_hydro_per_block`'s per-hydro `.sum()` consumes, so summing one
+/// `extract_hydro_rows`'s per-hydro `.sum()` consumes, so summing one
 /// `(hydro, block)`'s `turbined_m3s` rows reproduces that plant's `hydros` row
 /// bit-for-bit.
 fn extract_hydro_bus_generation(
@@ -1224,13 +1289,38 @@ fn extract_thermals(
     anticipated_plants: &AnticipatedPlants,
 ) -> Vec<SimulationThermalResult> {
     let n_blks = spec.geometry.n_blks;
-    let mut results = Vec::with_capacity(spec.entity_counts.thermal_ids.len() * n_blks);
+    let mut results = Vec::with_capacity(
+        spec.entity_counts.thermal_ids.len() * n_blks + anticipated_plants.len(),
+    );
     for (t, &thermal_id) in spec.entity_counts.thermal_ids.iter().enumerate() {
         let is_anticipated = anticipated_plants.local_of(ThermalSys::new(t)).is_some();
-        let anticipated_decision_mw =
-            compute_anticipated_decision_mw(view, spec, anticipated_plants, t);
-        let anticipated_committed_mw =
-            compute_anticipated_committed_mw(view, spec, anticipated_plants, t);
+        if is_anticipated {
+            results.push(SimulationThermalResult {
+                stage_id,
+                block_id: None,
+                thermal_id,
+                generation_mw: None,
+                generation_cost: None,
+                is_anticipated,
+                anticipated_committed_mw: compute_anticipated_committed_mw(
+                    view,
+                    spec,
+                    anticipated_plants,
+                    t,
+                ),
+                anticipated_decision_mw: compute_anticipated_decision_mw(
+                    view,
+                    spec,
+                    anticipated_plants,
+                    t,
+                ),
+                operative_state_code: 1,
+                min_generation_marginal_cost_per_mwh: None,
+                max_generation_benefit_per_mwh: None,
+                anticipated_decision_benefit_per_mwh: None,
+                anticipated_committed_benefit_per_mwh: None,
+            });
+        }
         for b in 0..n_blks {
             let col = spec
                 .geometry
@@ -1241,12 +1331,14 @@ fn extract_thermals(
                 stage_id,
                 block_id: Some(b as u32),
                 thermal_id,
-                generation_mw: gen_mw,
-                generation_cost: gen_mw * view.objective_coeffs[col] / spec.col_scale_factor(col)
-                    * spec.cost_scale_factor,
+                generation_mw: Some(gen_mw),
+                generation_cost: Some(
+                    gen_mw * view.objective_coeffs[col] / spec.col_scale_factor(col)
+                        * spec.cost_scale_factor,
+                ),
                 is_anticipated,
-                anticipated_committed_mw,
-                anticipated_decision_mw,
+                anticipated_committed_mw: None,
+                anticipated_decision_mw: None,
                 operative_state_code: 1,
                 min_generation_marginal_cost_per_mwh: None,
                 max_generation_benefit_per_mwh: None,
@@ -2546,41 +2638,41 @@ mod transit_seed_tests {
             stage_id,
             block_id: Some(block_id),
             hydro_id,
-            turbined_m3s: turbined,
-            spillage_m3s: spillage,
+            turbined_m3s: Some(turbined),
+            spillage_m3s: Some(spillage),
             evaporation_m3s: None,
             diverted_inflow_m3s: None,
             diverted_outflow_m3s: None,
-            incremental_inflow_m3s: 0.0,
-            inflow_m3s: 0.0,
-            storage_initial_hm3: 0.0,
-            storage_final_hm3: 0.0,
-            generation_mw: 0.0,
-            equivalent_productivity_mw_per_m3s: 0.0,
-            accumulated_productivity_mw_per_m3s: 0.0,
-            incremental_inflow_energy_mw: 0.0,
-            stored_energy_initial_mwh: 0.0,
-            stored_energy_final_mwh: 0.0,
-            spillage_cost: 0.0,
-            water_value_per_hm3: 0.0,
-            storage_binding_code: 0,
-            operative_state_code: 0,
-            turbined_slack_m3s: 0.0,
-            outflow_slack_below_m3s: 0.0,
-            outflow_slack_above_m3s: 0.0,
-            generation_slack_mw: 0.0,
-            fpha_violation_mw: 0.0,
-            storage_violation_below_hm3: 0.0,
-            filling_target_violation_hm3: 0.0,
-            evaporation_violation_pos_m3s: 0.0,
-            evaporation_violation_neg_m3s: 0.0,
-            inflow_nonnegativity_slack_m3s: 0.0,
-            water_withdrawal_violation_pos_m3s: 0.0,
-            water_withdrawal_violation_neg_m3s: 0.0,
-            integrated_equivalent_productivity_mw_per_m3s: 0.0,
-            integrated_accumulated_productivity_mw_per_m3s: 0.0,
-            stored_energy_initial_mw: 0.0,
-            stored_energy_final_mw: 0.0,
+            incremental_inflow_m3s: Some(0.0),
+            inflow_m3s: Some(0.0),
+            storage_initial_hm3: Some(0.0),
+            storage_final_hm3: Some(0.0),
+            generation_mw: Some(0.0),
+            equivalent_productivity_mw_per_m3s: Some(0.0),
+            accumulated_productivity_mw_per_m3s: Some(0.0),
+            incremental_inflow_energy_mw: Some(0.0),
+            stored_energy_initial_mwh: Some(0.0),
+            stored_energy_final_mwh: Some(0.0),
+            spillage_cost: Some(0.0),
+            water_value_per_hm3: Some(0.0),
+            storage_binding_code: Some(0),
+            operative_state_code: Some(0),
+            turbined_slack_m3s: Some(0.0),
+            outflow_slack_below_m3s: Some(0.0),
+            outflow_slack_above_m3s: Some(0.0),
+            generation_slack_mw: Some(0.0),
+            fpha_violation_mw: Some(0.0),
+            storage_violation_below_hm3: Some(0.0),
+            filling_target_violation_hm3: Some(0.0),
+            evaporation_violation_pos_m3s: Some(0.0),
+            evaporation_violation_neg_m3s: Some(0.0),
+            inflow_nonnegativity_slack_m3s: Some(0.0),
+            water_withdrawal_violation_pos_m3s: Some(0.0),
+            water_withdrawal_violation_neg_m3s: Some(0.0),
+            integrated_equivalent_productivity_mw_per_m3s: Some(0.0),
+            integrated_accumulated_productivity_mw_per_m3s: Some(0.0),
+            stored_energy_initial_mw: Some(0.0),
+            stored_energy_final_mw: Some(0.0),
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,

@@ -2817,7 +2817,7 @@ mod duals_export {
     use super::common::parquet_fixtures::write_seasonal_stats;
     use super::common::{
         StubComm, copy_toy_case, edit_json, fresh_setup_with, fresh_system_and_setup_with,
-        run_simulation, simulate_policy,
+        row_layout, run_simulation, simulate_policy,
     };
 
     const D53: &str = "../../examples/deterministic/d53-hydro-cell-min-floor";
@@ -2919,6 +2919,9 @@ mod duals_export {
             |s| &s.hydros,
             |r| {
                 let prices = r.limit_prices;
+                if r.block_id.is_none() {
+                    return prices == HydroLimitPrices::default();
+                }
                 prices
                     == HydroLimitPrices {
                         min_outflow_marginal_cost_per_hm3: prices.min_outflow_marginal_cost_per_hm3,
@@ -2952,10 +2955,13 @@ mod duals_export {
             |s| &s.hydros,
             |r| {
                 let prices = r.limit_prices;
-                prices.min_outflow_marginal_cost_per_hm3.is_some()
-                    && prices.max_outflow_benefit_per_hm3.is_some()
-                    && prices.min_storage_marginal_cost_per_hm3.is_some()
-                    && prices.max_storage_benefit_per_hm3.is_some()
+                if r.block_id.is_none() {
+                    prices.min_storage_marginal_cost_per_hm3.is_some()
+                        && prices.max_storage_benefit_per_hm3.is_some()
+                } else {
+                    prices.min_outflow_marginal_cost_per_hm3.is_some()
+                        && prices.max_outflow_benefit_per_hm3.is_some()
+                }
             }
         ));
         assert!(every(
@@ -3378,8 +3384,8 @@ mod duals_export {
             assert_eq!(d.buses.len(), a.buses.len());
             for (dh, ah) in d.hydros.iter().zip(&a.hydros) {
                 assert_eq!(
-                    dh.water_value_per_hm3.to_bits(),
-                    ah.water_value_per_hm3.to_bits(),
+                    dh.water_value_per_hm3.map(f64::to_bits),
+                    ah.water_value_per_hm3.map(f64::to_bits),
                     "stage {} hydro {} block {:?}",
                     d.stage_id,
                     dh.hydro_id,
@@ -3695,6 +3701,7 @@ mod duals_export {
                             .find(|t| t.thermal_id == 0 && t.block_id == row.block_id)
                             .expect("thermal 0 dispatches on every block")
                             .generation_mw;
+                        let generation = row_layout::held(generation);
                         (
                             generation,
                             row.bound_lower_marginal_cost,
@@ -3881,17 +3888,32 @@ mod duals_export {
             last * (1.0 - evaporated_share(696.0) / 2.0) / (1.0 + evaporated_share(744.0) / 2.0);
 
         let d08 = simulate_case(&deck(D08), 1, DualsExportConfig::All {});
-        let rows: Vec<_> = d08.iter().flat_map(|stage| &stage.hydros).collect();
-        assert_eq!(rows.len(), 2, "d08 has one hydro, two stages and one block");
-        for (row, expected) in rows.into_iter().zip([first, last]) {
-            let at = format!("d08 stage {}", row.stage_id);
+        assert_eq!(d08.len(), 2, "d08 has two stages");
+        for (stage, expected) in d08.iter().zip([first, last]) {
+            let hydro_id = stage.hydros[0].hydro_id;
+            assert_eq!(
+                stage.hydros.len(),
+                2,
+                "d08 has one hydro and one block: a stage row and a block row"
+            );
+            let at = format!("d08 stage {}", stage.hydros[0].stage_id);
             assert_price(
-                row.limit_prices.evaporation_marginal_cost_per_hm3,
+                Some(row_layout::hydro_value_at_block(
+                    &stage.hydros,
+                    hydro_id,
+                    0,
+                    |r| r.limit_prices.evaporation_marginal_cost_per_hm3,
+                )),
                 expected,
                 &format!("{at} evaporation"),
             );
             assert_price(
-                Some(-row.water_value_per_hm3),
+                Some(-row_layout::hydro_value_at_block(
+                    &stage.hydros,
+                    hydro_id,
+                    0,
+                    |r| r.water_value_per_hm3,
+                )),
                 expected,
                 &format!("{at} negated water value"),
             );
@@ -3900,8 +3922,10 @@ mod duals_export {
         let d51 = simulate_d51(DualsExportConfig::All {});
         let turbined =
             (0.80 * 1000.0 - 0.01) / HM3_PER_M3S_HOUR - 1000.0 * STAGE_HOURS * 0.002 / 2.0;
-        assert!(!d51[0].hydros.is_empty(), "d51 stage 0 has hydro rows");
-        for row in &d51[0].hydros {
+        let d51_blocks: Vec<_> =
+            row_layout::hydro_block_rows(&d51[0].hydros, d51[0].hydros[0].hydro_id).collect();
+        assert!(!d51_blocks.is_empty(), "d51 stage 0 has hydro block rows");
+        for row in d51_blocks {
             assert_price(
                 row.limit_prices.production.max_turbined_benefit_per_hm3,
                 turbined,
@@ -4016,17 +4040,24 @@ mod duals_export {
         );
 
         let stages = simulate_case(case.path(), 1, DualsExportConfig::All {});
-        let blocks: Vec<_> = stages.iter().map(|stage| stage.hydros.len()).collect();
-        assert_eq!(blocks, [2, 1], "one hydro, two blocks and then one");
-        for (stage, row) in stages
+        let hydro_id = stages[0].hydros[0].hydro_id;
+        let blocks: Vec<_> = stages
             .iter()
-            .flat_map(|stage| stage.hydros.iter().map(move |row| (stage, row)))
-        {
+            .map(|stage| row_layout::hydro_block_rows(&stage.hydros, hydro_id).count())
+            .collect();
+        assert_eq!(blocks, [2, 1], "one hydro, two blocks and then one");
+        for (stage, row) in stages.iter().flat_map(|stage| {
+            row_layout::hydro_block_rows(&stage.hydros, hydro_id).map(move |row| (stage, row))
+        }) {
             let dry = stage.stage_id == 0;
             let at = format!("stage {} block {:?}", stage.stage_id, row.block_id);
 
-            let outflow = row.turbined_m3s + row.spillage_m3s;
-            assert_eq!(row.outflow_slack_below_m3s > SLACK, dry, "{at} outflow");
+            let outflow = row_layout::held(row.turbined_m3s) + row_layout::held(row.spillage_m3s);
+            assert_eq!(
+                row_layout::held(row.outflow_slack_below_m3s) > SLACK,
+                dry,
+                "{at} outflow"
+            );
             assert!(dry || outflow > MIN_OUTFLOW_M3S + SLACK, "{at}: {outflow}");
             assert_price(
                 row.limit_prices.min_outflow_marginal_cost_per_hm3,
@@ -4050,7 +4081,7 @@ mod duals_export {
                     "turbined",
                     TURBINED_COST / HM3_PER_M3S_HOUR,
                     PLANT_TURBINED_M3S,
-                    row.turbined_slack_m3s,
+                    row_layout::held(row.turbined_slack_m3s),
                     plant.min_turbined_marginal_cost_per_hm3,
                     [0, 1].map(|c| {
                         (
@@ -4064,7 +4095,7 @@ mod duals_export {
                     "generation",
                     GENERATION_COST,
                     PLANT_GENERATION_MW,
-                    row.generation_slack_mw,
+                    row_layout::held(row.generation_slack_mw),
                     plant.min_generation_marginal_cost_per_mwh,
                     [0, 1].map(|c| {
                         (
@@ -4135,15 +4166,17 @@ mod duals_export {
         let head = HM3_PER_M3S_HOUR * 730.0 * 0.002 / 2.0;
         let water = 0.01 * (1.0 + 2.0 * head / (0.80 - head));
         let stages = simulate_case(case.path(), 1, DualsExportConfig::All {});
-        assert_eq!(stages[0].hydros.len(), 2, "one hydro, two blocks");
-        for row in &stages[0].hydros {
+        let block_rows: Vec<_> =
+            row_layout::hydro_block_rows(&stages[0].hydros, stages[0].hydros[0].hydro_id).collect();
+        assert_eq!(block_rows.len(), 2, "one hydro, two blocks");
+        for row in block_rows {
             let at = format!("block {:?}", row.block_id);
             assert!(
-                (row.generation_mw - MAX_GENERATION_MW).abs() <= SLACK
-                    && row.turbined_m3s < MAX_TURBINED_M3S - SLACK,
+                (row_layout::held(row.generation_mw) - MAX_GENERATION_MW).abs() <= SLACK
+                    && row_layout::held(row.turbined_m3s) < MAX_TURBINED_M3S - SLACK,
                 "{at}: {} MW, {} m³/s",
-                row.generation_mw,
-                row.turbined_m3s
+                row_layout::held(row.generation_mw),
+                row_layout::held(row.turbined_m3s)
             );
             let prices = row.limit_prices.production;
             assert_price(
@@ -4173,8 +4206,13 @@ mod duals_export {
         ] {
             let path = deck("../../examples/deterministic").join(case);
             let stages = simulate_case(&path, 1, DualsExportConfig::All {});
-            assert!(!stages[last_stage].hydros.is_empty());
-            for row in &stages[last_stage].hydros {
+            let stage_rows: Vec<_> = stages[last_stage]
+                .hydros
+                .iter()
+                .filter(|row| row.block_id.is_none())
+                .collect();
+            assert!(!stage_rows.is_empty(), "{case} has a hydro stage row");
+            for row in stage_rows {
                 let prices = row.limit_prices;
                 assert_price(
                     prices.min_storage_marginal_cost_per_hm3,
@@ -4190,29 +4228,34 @@ mod duals_export {
         }
     }
 
-    /// The (decision, committed) prices of `thermal_id` at `stage_id`, which every
-    /// block row must repeat.
+    /// The (decision, committed) prices of `thermal_id` at `stage_id`, which its stage
+    /// row holds and no block row does.
     fn anticipated_prices(
         stages: &[SimulationStageResult],
         stage_id: u32,
         thermal_id: i32,
     ) -> (Option<f64>, Option<f64>) {
-        let mut rows = stages
+        let rows: Vec<_> = stages
             .iter()
             .flat_map(|s| &s.thermals)
-            .filter(|r| r.stage_id == stage_id && r.thermal_id == thermal_id)
-            .map(|r| {
-                (
-                    r.anticipated_decision_benefit_per_mwh,
-                    r.anticipated_committed_benefit_per_mwh,
-                )
-            });
-        let first = rows.next().expect("the thermal has rows at the stage");
+            .filter(|r| r.stage_id == stage_id)
+            .cloned()
+            .collect();
         assert!(
-            rows.all(|row| row == first),
-            "stage {stage_id} thermal {thermal_id}: a stage price must repeat on each block"
+            row_layout::thermal_block_rows(&rows, thermal_id).all(|r| {
+                r.anticipated_decision_benefit_per_mwh.is_none()
+                    && r.anticipated_committed_benefit_per_mwh.is_none()
+            }),
+            "stage {stage_id} thermal {thermal_id}: a block row holds no stage price"
         );
-        first
+        (
+            row_layout::thermal_stage_value(&rows, thermal_id, |r| {
+                r.anticipated_decision_benefit_per_mwh
+            }),
+            row_layout::thermal_stage_value(&rows, thermal_id, |r| {
+                r.anticipated_committed_benefit_per_mwh
+            }),
+        )
     }
 
     /// d37 with T1 entering at stage 0 and capped at 50 MW, 40 MW committed to each

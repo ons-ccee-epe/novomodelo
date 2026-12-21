@@ -476,14 +476,15 @@ def test_lognormal_fallback_cli_python_parquet_files_match(
     _assert_parquet_files_match(lognormal_cli_output, lognormal_python_output)
 
 
-def _simulation_hydro_rows(
+def _simulation_hydro_stage_rows(
     output_dir: pathlib.Path,
-) -> dict[tuple[int, int, int, int], dict[str, Any]]:
-    key_columns = ("scenario_id", "stage_id", "block_id", "hydro_id")
-    rows: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+) -> dict[tuple[int, int, int], dict[str, Any]]:
+    key_columns = ("scenario_id", "stage_id", "hydro_id")
+    rows: dict[tuple[int, int, int], dict[str, Any]] = {}
     for path in sorted((output_dir / "simulation" / "hydros").rglob("*.parquet")):
         for row in pq.ParquetFile(path).read().to_pylist():
-            rows[tuple(row[column] for column in key_columns)] = row
+            if row["block_id"] is None:
+                rows[tuple(row[column] for column in key_columns)] = row
     return rows
 
 
@@ -493,22 +494,22 @@ def test_lognormal_fallback_case_reaches_both_residual_branches(
     """The lognormal deck takes the fallback at one stage and the lognormal term at stage 0.
 
     Fallback branch: with a zero conditional mean the stage realizes `σ·η`, so
-    some simulation row of that stage carries a positive
+    some stage row of that stage carries a positive
     `inflow_nonnegativity_slack_m3s`. Lognormal branch: stage 0 keeps its mean
     of 40, so each realized inflow equals `p + p·expm1(s·η − s²/2)` for the
     draw `η` the normal run (same seed, same keys) realized as `p + σ·η`, with
     `s² = ln(1 + (σ/p)²)`. Power: at least one stage-0 inflow differs from the
     normal run's, so the formula is not met by the identity.
     """
-    lognormal = _simulation_hydro_rows(lognormal_cli_output)
-    normal = _simulation_hydro_rows(toy_cli_output)
+    lognormal = _simulation_hydro_stage_rows(lognormal_cli_output)
+    normal = _simulation_hydro_stage_rows(toy_cli_output)
 
     fallback_rows = [
         row for key, row in lognormal.items() if key[1] == _LOGNORMAL_FALLBACK_STAGE
     ]
     assert any(row["inflow_nonnegativity_slack_m3s"] > 0.0 for row in fallback_rows), (
-        f"fallback branch not reached: no stage-{_LOGNORMAL_FALLBACK_STAGE} row "
-        f"has a positive inflow_nonnegativity_slack_m3s "
+        f"fallback branch not reached: no stage-{_LOGNORMAL_FALLBACK_STAGE} stage "
+        f"row has a positive inflow_nonnegativity_slack_m3s "
         f"({len(fallback_rows)} rows checked)"
     )
 

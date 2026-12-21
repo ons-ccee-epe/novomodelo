@@ -2897,10 +2897,11 @@ mod diversion_outflow_bounds {
             .iter()
             .flat_map(|scenario| &scenario.stages)
             .flat_map(|stage| &stage.hydros)
-            .filter(|h| h.hydro_id == SOURCE_ID)
+            .filter(|h| h.hydro_id == SOURCE_ID && h.block_id.is_some())
             .map(|h| {
                 (
-                    h.outflow_slack_above_m3s,
+                    h.outflow_slack_above_m3s
+                        .expect("a block row holds the outflow slack"),
                     h.limit_prices.min_outflow_marginal_cost_per_hm3,
                     h.limit_prices.max_outflow_benefit_per_hm3,
                 )

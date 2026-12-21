@@ -4,7 +4,7 @@
 
 use novomodelo_core::commissioning::commissioning_active;
 
-use crate::indexer::{BlockIdx, ThermalSys, anticipated_resolution_for};
+use crate::indexer::{AnticipatedLocal, BlockIdx, ThermalSys, anticipated_resolution_for};
 use crate::lp::builder::RowFamily;
 use crate::simulation::extraction::{SolutionView, StageExtractionSpec, StudyExtractionInputs};
 use crate::simulation::prices::conversion::per_hour;
@@ -60,7 +60,8 @@ pub(crate) fn fill_anticipated_benefits(
     let geometry = spec.geometry;
     let entities = &geometry.sparse_row_entities;
     let n_blks = geometry.n_blks;
-    let plant_rows = |thermal: ThermalSys| thermal.get() * n_blks..(thermal.get() + 1) * n_blks;
+    let stage_row =
+        |thermal: ThermalSys, local: AnticipatedLocal| thermal.get() * n_blks + local.get();
 
     let maturity = geometry.row_family(RowFamily::AnticipatedFishing);
     debug_assert_eq!(maturity.len(), entities.anticipated_fishing.len());
@@ -69,15 +70,19 @@ pub(crate) fn fill_anticipated_benefits(
         // limit in every block leaves the solver free to move its price to the limits.
         let benefit = signed_benefit_per_hour(view.dual[row], spec.cost_scale_factor, 1.0)
             + shared_generation_limit_benefit(view, spec, thermal);
-        for r in &mut result.thermals[plant_rows(thermal)] {
-            r.anticipated_committed_benefit_per_mwh = Some(benefit);
-        }
+        let Some(local) = spec.study_dims.anticipated_plants.local_of(thermal) else {
+            debug_assert!(false, "a maturity row belongs to an anticipated thermal");
+            continue;
+        };
+        let row = &mut result.thermals[stage_row(thermal, local)];
+        debug_assert!(row.block_id.is_none());
+        row.anticipated_committed_benefit_per_mwh = Some(benefit);
     }
 
     let decision = geometry.row_family(RowFamily::AnticipatedStateOutDef);
     debug_assert_eq!(decision.len(), entities.anticipated_state_out_def.len());
     for (row, &thermal) in decision.zip(&entities.anticipated_state_out_def) {
-        let Some(delivery) = spec
+        let Some((local, delivery)) = spec
             .study_dims
             .anticipated_plants
             .local_of(thermal)
@@ -85,6 +90,7 @@ pub(crate) fn fill_anticipated_benefits(
                 anticipated_resolution_for(spec.state, local)
                     .genuine_decisions_at(spec.stage_index)
                     .next()
+                    .map(|delivery| (local, delivery))
             })
         else {
             debug_assert!(false, "a decision row exists only for a genuine decision");
@@ -96,9 +102,9 @@ pub(crate) fn fill_anticipated_benefits(
             extraction.delivery_total_hours[delivery],
         );
         if delivery < spec.horizon.num_stages() {
-            for r in &mut result.thermals[plant_rows(thermal)] {
-                r.anticipated_decision_benefit_per_mwh = Some(benefit);
-            }
+            let row = &mut result.thermals[stage_row(thermal, local)];
+            debug_assert!(row.block_id.is_none());
+            row.anticipated_decision_benefit_per_mwh = Some(benefit);
         } else {
             let thermal_id = spec.entity_counts.thermal_ids[thermal.get()];
             let start = extraction.extended_stage_dates.delivery()[delivery].start;

@@ -98,67 +98,67 @@ fn build_hydros_schema() -> Schema {
     fields.extend([
         Field::new("block_id", DataType::Int32, true),
         Field::new("hydro_id", DataType::Int32, false),
-        Field::new("turbined_m3s", DataType::Float64, false),
-        Field::new("spillage_m3s", DataType::Float64, false),
-        Field::new("outflow_m3s", DataType::Float64, false),
+        Field::new("turbined_m3s", DataType::Float64, true),
+        Field::new("spillage_m3s", DataType::Float64, true),
+        Field::new("outflow_m3s", DataType::Float64, true),
         Field::new("evaporation_m3s", DataType::Float64, true),
         Field::new("diverted_inflow_m3s", DataType::Float64, true),
         Field::new("diverted_outflow_m3s", DataType::Float64, true),
-        Field::new("incremental_inflow_m3s", DataType::Float64, false),
-        Field::new("inflow_m3s", DataType::Float64, false),
-        Field::new("storage_initial_hm3", DataType::Float64, false),
-        Field::new("storage_final_hm3", DataType::Float64, false),
-        Field::new("generation_mw", DataType::Float64, false),
-        Field::new("generation_mwh", DataType::Float64, false),
+        Field::new("incremental_inflow_m3s", DataType::Float64, true),
+        Field::new("inflow_m3s", DataType::Float64, true),
+        Field::new("storage_initial_hm3", DataType::Float64, true),
+        Field::new("storage_final_hm3", DataType::Float64, true),
+        Field::new("generation_mw", DataType::Float64, true),
+        Field::new("generation_mwh", DataType::Float64, true),
         Field::new(
             "equivalent_productivity_mw_per_m3s",
             DataType::Float64,
-            false,
+            true,
         ),
         Field::new(
             "accumulated_productivity_mw_per_m3s",
             DataType::Float64,
-            false,
+            true,
         ),
-        Field::new("incremental_inflow_energy_mw", DataType::Float64, false),
-        Field::new("stored_energy_initial_mwh", DataType::Float64, false),
-        Field::new("stored_energy_final_mwh", DataType::Float64, false),
-        Field::new("spillage_cost", DataType::Float64, false),
-        Field::new("water_value_per_hm3", DataType::Float64, false),
-        Field::new("storage_binding_code", DataType::Int8, false),
-        Field::new("operative_state_code", DataType::Int8, false),
-        Field::new("turbined_slack_m3s", DataType::Float64, false),
-        Field::new("outflow_slack_below_m3s", DataType::Float64, false),
-        Field::new("outflow_slack_above_m3s", DataType::Float64, false),
-        Field::new("generation_slack_mw", DataType::Float64, false),
-        Field::new("fpha_violation_mw", DataType::Float64, false),
-        Field::new("storage_violation_below_hm3", DataType::Float64, false),
-        Field::new("filling_target_violation_hm3", DataType::Float64, false),
-        Field::new("evaporation_violation_pos_m3s", DataType::Float64, false),
-        Field::new("evaporation_violation_neg_m3s", DataType::Float64, false),
-        Field::new("inflow_nonnegativity_slack_m3s", DataType::Float64, false),
+        Field::new("incremental_inflow_energy_mw", DataType::Float64, true),
+        Field::new("stored_energy_initial_mwh", DataType::Float64, true),
+        Field::new("stored_energy_final_mwh", DataType::Float64, true),
+        Field::new("spillage_cost", DataType::Float64, true),
+        Field::new("water_value_per_hm3", DataType::Float64, true),
+        Field::new("storage_binding_code", DataType::Int8, true),
+        Field::new("operative_state_code", DataType::Int8, true),
+        Field::new("turbined_slack_m3s", DataType::Float64, true),
+        Field::new("outflow_slack_below_m3s", DataType::Float64, true),
+        Field::new("outflow_slack_above_m3s", DataType::Float64, true),
+        Field::new("generation_slack_mw", DataType::Float64, true),
+        Field::new("fpha_violation_mw", DataType::Float64, true),
+        Field::new("storage_violation_below_hm3", DataType::Float64, true),
+        Field::new("filling_target_violation_hm3", DataType::Float64, true),
+        Field::new("evaporation_violation_pos_m3s", DataType::Float64, true),
+        Field::new("evaporation_violation_neg_m3s", DataType::Float64, true),
+        Field::new("inflow_nonnegativity_slack_m3s", DataType::Float64, true),
         Field::new(
             "water_withdrawal_violation_pos_m3s",
             DataType::Float64,
-            false,
+            true,
         ),
         Field::new(
             "water_withdrawal_violation_neg_m3s",
             DataType::Float64,
-            false,
+            true,
         ),
         Field::new(
             "integrated_equivalent_productivity_mw_per_m3s",
             DataType::Float64,
-            false,
+            true,
         ),
         Field::new(
             "integrated_accumulated_productivity_mw_per_m3s",
             DataType::Float64,
-            false,
+            true,
         ),
-        Field::new("stored_energy_initial_mw", DataType::Float64, false),
-        Field::new("stored_energy_final_mw", DataType::Float64, false),
+        Field::new("stored_energy_initial_mw", DataType::Float64, true),
+        Field::new("stored_energy_final_mw", DataType::Float64, true),
         Field::new("tailrace_flow_m3s", DataType::Float64, true),
         Field::new("tailrace_level_m", DataType::Float64, true),
         Field::new("net_head_m", DataType::Float64, true),
@@ -191,8 +191,6 @@ fn build_hydros_schema() -> Schema {
 static HYDROS_SCHEMA: LazyLock<Arc<Schema>> = LazyLock::new(|| Arc::new(build_hydros_schema()));
 
 /// Schema of the hydro plant dispatch results.
-///
-/// See output-schemas.md SS5.2.
 pub(crate) fn hydros_schema() -> Arc<Schema> {
     Arc::clone(&HYDROS_SCHEMA)
 }
@@ -237,9 +235,9 @@ fn build_thermals_schema() -> Schema {
     fields.extend([
         Field::new("block_id", DataType::Int32, true),
         Field::new("thermal_id", DataType::Int32, false),
-        Field::new("generation_mw", DataType::Float64, false),
-        Field::new("generation_mwh", DataType::Float64, false),
-        Field::new("generation_cost", DataType::Float64, false),
+        Field::new("generation_mw", DataType::Float64, true),
+        Field::new("generation_mwh", DataType::Float64, true),
+        Field::new("generation_cost", DataType::Float64, true),
         Field::new("is_anticipated", DataType::Boolean, false),
         Field::new("anticipated_committed_mw", DataType::Float64, true),
         Field::new("anticipated_decision_mw", DataType::Float64, true),
@@ -267,8 +265,6 @@ fn build_thermals_schema() -> Schema {
 static THERMALS_SCHEMA: LazyLock<Arc<Schema>> = LazyLock::new(|| Arc::new(build_thermals_schema()));
 
 /// Schema of the thermal unit dispatch results.
-///
-/// See output-schemas.md SS5.3.
 pub(crate) fn thermals_schema() -> Arc<Schema> {
     Arc::clone(&THERMALS_SCHEMA)
 }
@@ -1442,9 +1438,9 @@ mod tests {
                 ("node_id", DataType::Int32, false),
                 ("block_id", DataType::Int32, true),
                 ("thermal_id", DataType::Int32, false),
-                ("generation_mw", DataType::Float64, false),
-                ("generation_mwh", DataType::Float64, false),
-                ("generation_cost", DataType::Float64, false),
+                ("generation_mw", DataType::Float64, true),
+                ("generation_mwh", DataType::Float64, true),
+                ("generation_cost", DataType::Float64, true),
                 ("is_anticipated", DataType::Boolean, false),
                 ("anticipated_committed_mw", DataType::Float64, true),
                 ("anticipated_decision_mw", DataType::Float64, true),
@@ -1534,67 +1530,67 @@ mod tests {
                 ("node_id", DataType::Int32, false),
                 ("block_id", DataType::Int32, true),
                 ("hydro_id", DataType::Int32, false),
-                ("turbined_m3s", DataType::Float64, false),
-                ("spillage_m3s", DataType::Float64, false),
-                ("outflow_m3s", DataType::Float64, false),
+                ("turbined_m3s", DataType::Float64, true),
+                ("spillage_m3s", DataType::Float64, true),
+                ("outflow_m3s", DataType::Float64, true),
                 ("evaporation_m3s", DataType::Float64, true),
                 ("diverted_inflow_m3s", DataType::Float64, true),
                 ("diverted_outflow_m3s", DataType::Float64, true),
-                ("incremental_inflow_m3s", DataType::Float64, false),
-                ("inflow_m3s", DataType::Float64, false),
-                ("storage_initial_hm3", DataType::Float64, false),
-                ("storage_final_hm3", DataType::Float64, false),
-                ("generation_mw", DataType::Float64, false),
-                ("generation_mwh", DataType::Float64, false),
+                ("incremental_inflow_m3s", DataType::Float64, true),
+                ("inflow_m3s", DataType::Float64, true),
+                ("storage_initial_hm3", DataType::Float64, true),
+                ("storage_final_hm3", DataType::Float64, true),
+                ("generation_mw", DataType::Float64, true),
+                ("generation_mwh", DataType::Float64, true),
                 (
                     "equivalent_productivity_mw_per_m3s",
                     DataType::Float64,
-                    false,
+                    true,
                 ),
                 (
                     "accumulated_productivity_mw_per_m3s",
                     DataType::Float64,
-                    false,
+                    true,
                 ),
-                ("incremental_inflow_energy_mw", DataType::Float64, false),
-                ("stored_energy_initial_mwh", DataType::Float64, false),
-                ("stored_energy_final_mwh", DataType::Float64, false),
-                ("spillage_cost", DataType::Float64, false),
-                ("water_value_per_hm3", DataType::Float64, false),
-                ("storage_binding_code", DataType::Int8, false),
-                ("operative_state_code", DataType::Int8, false),
-                ("turbined_slack_m3s", DataType::Float64, false),
-                ("outflow_slack_below_m3s", DataType::Float64, false),
-                ("outflow_slack_above_m3s", DataType::Float64, false),
-                ("generation_slack_mw", DataType::Float64, false),
-                ("fpha_violation_mw", DataType::Float64, false),
-                ("storage_violation_below_hm3", DataType::Float64, false),
-                ("filling_target_violation_hm3", DataType::Float64, false),
-                ("evaporation_violation_pos_m3s", DataType::Float64, false),
-                ("evaporation_violation_neg_m3s", DataType::Float64, false),
-                ("inflow_nonnegativity_slack_m3s", DataType::Float64, false),
+                ("incremental_inflow_energy_mw", DataType::Float64, true),
+                ("stored_energy_initial_mwh", DataType::Float64, true),
+                ("stored_energy_final_mwh", DataType::Float64, true),
+                ("spillage_cost", DataType::Float64, true),
+                ("water_value_per_hm3", DataType::Float64, true),
+                ("storage_binding_code", DataType::Int8, true),
+                ("operative_state_code", DataType::Int8, true),
+                ("turbined_slack_m3s", DataType::Float64, true),
+                ("outflow_slack_below_m3s", DataType::Float64, true),
+                ("outflow_slack_above_m3s", DataType::Float64, true),
+                ("generation_slack_mw", DataType::Float64, true),
+                ("fpha_violation_mw", DataType::Float64, true),
+                ("storage_violation_below_hm3", DataType::Float64, true),
+                ("filling_target_violation_hm3", DataType::Float64, true),
+                ("evaporation_violation_pos_m3s", DataType::Float64, true),
+                ("evaporation_violation_neg_m3s", DataType::Float64, true),
+                ("inflow_nonnegativity_slack_m3s", DataType::Float64, true),
                 (
                     "water_withdrawal_violation_pos_m3s",
                     DataType::Float64,
-                    false,
+                    true,
                 ),
                 (
                     "water_withdrawal_violation_neg_m3s",
                     DataType::Float64,
-                    false,
+                    true,
                 ),
                 (
                     "integrated_equivalent_productivity_mw_per_m3s",
                     DataType::Float64,
-                    false,
+                    true,
                 ),
                 (
                     "integrated_accumulated_productivity_mw_per_m3s",
                     DataType::Float64,
-                    false,
+                    true,
                 ),
-                ("stored_energy_initial_mw", DataType::Float64, false),
-                ("stored_energy_final_mw", DataType::Float64, false),
+                ("stored_energy_initial_mw", DataType::Float64, true),
+                ("stored_energy_final_mw", DataType::Float64, true),
                 ("tailrace_flow_m3s", DataType::Float64, true),
                 ("tailrace_level_m", DataType::Float64, true),
                 ("net_head_m", DataType::Float64, true),
@@ -1802,6 +1798,42 @@ mod tests {
                 "column {col} must not be nullable"
             );
         }
+    }
+
+    #[test]
+    fn hydros_schema_nullability_follows_the_column_classes() {
+        use crate::test_support::column_classes::HYDRO_COLUMN_CLASSES;
+
+        let schema = hydros_schema();
+        for (name, class) in HYDRO_COLUMN_CLASSES {
+            assert_eq!(
+                is_nullable(&schema, name),
+                class.nullable() || *name == "block_id",
+                "column {name}"
+            );
+        }
+        for key in ["scenario_id", "stage_id", "node_id", "hydro_id"] {
+            assert!(!is_nullable(&schema, key), "key {key} must not be nullable");
+        }
+    }
+
+    #[test]
+    fn thermals_schema_nullability_follows_the_column_classes() {
+        use crate::test_support::column_classes::THERMAL_COLUMN_CLASSES;
+
+        let schema = thermals_schema();
+        for (name, class) in THERMAL_COLUMN_CLASSES {
+            assert_eq!(
+                is_nullable(&schema, name),
+                class.nullable() || *name == "block_id",
+                "column {name}"
+            );
+        }
+        for key in ["scenario_id", "stage_id", "node_id", "thermal_id"] {
+            assert!(!is_nullable(&schema, key), "key {key} must not be nullable");
+        }
+        assert_eq!(field_type(&schema, "is_anticipated"), DataType::Boolean);
+        assert_eq!(field_type(&schema, "operative_state_code"), DataType::Int8);
     }
 
     #[test]

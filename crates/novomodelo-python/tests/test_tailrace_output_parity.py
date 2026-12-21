@@ -145,21 +145,32 @@ def test_tailrace_columns_identical(
         )
 
 
-def test_declared_hydro_columns_non_null(
+def test_declared_hydro_tailrace_columns_are_set_on_block_rows_only(
     cli_out: pathlib.Path, py_out: pathlib.Path
 ) -> None:
-    """The declaring hydro has every tailrace column set and a positive flow."""
+    """The declaring hydro sets every tailrace column on block rows, none on stage rows."""
     for label, output_dir in (("CLI", cli_out), ("Python", py_out)):
-        rows = [
+        hydro_rows = [
             row
             for row in _read_hydros(output_dir).to_pylist()
             if row["hydro_id"] == DECLARED_HYDRO_ID
         ]
-        assert rows, f"{label} hydros has no rows for hydro {DECLARED_HYDRO_ID}"
+        rows = [row for row in hydro_rows if row["block_id"] is not None]
+        stage_rows = [row for row in hydro_rows if row["block_id"] is None]
+        assert rows, f"{label} hydros has no block rows for hydro {DECLARED_HYDRO_ID}"
+        assert stage_rows, (
+            f"{label} hydros has no stage rows for hydro {DECLARED_HYDRO_ID}"
+        )
         for col in TAILRACE_COLUMNS:
             nulls = sum(row[col] is None for row in rows)
             assert nulls == 0, (
-                f"{label} '{col}' has {nulls} null rows for hydro {DECLARED_HYDRO_ID}"
+                f"{label} '{col}' has {nulls} null block rows for hydro "
+                f"{DECLARED_HYDRO_ID}"
+            )
+            values = sum(row[col] is not None for row in stage_rows)
+            assert values == 0, (
+                f"{label} '{col}' has {values} stage rows with a value for hydro "
+                f"{DECLARED_HYDRO_ID}"
             )
         flow_max = max(row["tailrace_flow_m3s"] for row in rows)
         assert flow_max > 0, (
