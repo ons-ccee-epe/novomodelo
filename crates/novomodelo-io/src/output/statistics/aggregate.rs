@@ -260,7 +260,6 @@ impl GroupedPlan {
 
     /// Adds the members of `units` to the sums of `carry` for the tile columns of
     /// `rules`, and fills `out` with the rows of the stages the tile finishes.
-    #[allow(clippy::too_many_lines)]
     fn accumulate(
         &self,
         entity: &EntityPlan,

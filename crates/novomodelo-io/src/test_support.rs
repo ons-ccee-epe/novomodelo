@@ -1658,7 +1658,7 @@ pub mod output {
         #[must_use]
         pub fn make_stage(id: i32, duration_hours: f64) -> Stage {
             let mut stage = crate::test_support::make_stage(id);
-            stage.index = u32::try_from(id.max(0)).unwrap_or(0) as usize;
+            stage.index = id.max(0) as usize;
             stage.season_id = Some(0);
             stage.blocks[0].name = "SINGLE".to_string();
             stage.blocks[0].duration_hours = duration_hours;
@@ -1692,7 +1692,6 @@ pub mod output {
             thermal.name = "T1".to_string();
             thermal.cost_per_mwh = 50.0;
 
-            // Stage 0: duration 720h; Stage 1: duration 744h.
             let stage0 = make_stage(0, 720.0);
             let stage1 = make_stage(1, 744.0);
 

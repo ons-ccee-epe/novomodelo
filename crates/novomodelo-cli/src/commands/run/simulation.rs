@@ -70,8 +70,7 @@ pub(super) fn run_simulation_phase(
         ))
     };
 
-    let io_capacity = sim_config.io_channel_capacity;
-    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(sim_config.io_channel_capacity);
 
     let sim_writer =
         SimulationParquetWriter::new(&ctx.output_dir, system).map_err(CliError::from)?;
@@ -739,10 +738,6 @@ mod tests {
         )
     }
 
-    /// The CLI derives its simulation weighting from the resolved `Traversal`,
-    /// exactly as `run_simulation_phase` does — under a sampled selection this
-    /// can only ever resolve to `Uniform`, never `Census`, regardless of what a
-    /// caller might otherwise assemble beside it.
     #[test]
     fn simulation_weighting_census_underivable_from_sampled_traversal() {
         let ng = one_node_graph();

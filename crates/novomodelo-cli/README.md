@@ -2,7 +2,7 @@
 
 Command-line interface for the [Novomodelo](https://github.com/ons-ccee-epe/novomodelo) power systems ecosystem.
 
-Provides five subcommands for running SDDP studies, scaffolding case
+Provides subcommands for running SDDP studies, scaffolding case
 directories, validating input data, and inspecting build
 information from the terminal.
 
@@ -16,6 +16,7 @@ programmatic embedding of the solver, depend on `novomodelo-sddp` directly.
 
 - **`init`** — scaffold a new case directory from an embedded template
 - **`run`** — load a case directory, train an SDDP policy, and run simulation
+- **`statistics`** — rebuild the statistics trees of an existing run directory without solving
 - **`validate`** — validate a case directory and print a structured diagnostic report
 - **`schema`** — manage JSON Schema files for case directory input types
 - **`version`** — print version, solver backend, and build information

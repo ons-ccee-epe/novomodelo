@@ -503,16 +503,6 @@ impl SimulationOutput {
     /// input slice is empty.
     #[must_use]
     pub fn merge(outputs: &[Self]) -> Self {
-        if outputs.is_empty() {
-            return Self {
-                n_scenarios: 0,
-                completed: 0,
-                total_time_ms: 0,
-                cost: None,
-                solve_stats: MetadataSimulationSolveStats::default(),
-            };
-        }
-
         let n_scenarios = outputs.iter().map(|o| o.n_scenarios).sum();
         let completed = outputs.iter().map(|o| o.completed).sum();
         let total_time_ms = outputs.iter().map(|o| o.total_time_ms).max().unwrap_or(0);

@@ -77,11 +77,13 @@ pub(super) fn par_order_detail_per_scheme() -> Vec<(&'static str, ParOrderDetail
     ]
     .into_iter()
     .map(|(name, scheme)| {
-        let detail = ParOrderDetail {
-            scheme,
-            ..par_order_detail_sample()
-        };
-        (name, detail)
+        (
+            name,
+            ParOrderDetail {
+                scheme,
+                ..par_order_detail_sample()
+            },
+        )
     })
     .collect()
 }

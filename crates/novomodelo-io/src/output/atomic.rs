@@ -59,7 +59,7 @@ pub(crate) fn ensure_parent_dir(path: &Path) -> Result<(), OutputError> {
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), OutputError> {
     let tmp = tmp_path(path);
 
-    let file = std::fs::File::create(&tmp).map_err(|e| OutputError::io(&tmp, e))?;
+    let file = File::create(&tmp).map_err(|e| OutputError::io(&tmp, e))?;
     let mut writer = BufWriter::new(file);
     writer
         .write_all(bytes)
@@ -78,7 +78,7 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), Output
 /// Returns [`OutputError::IoError`] if creating, writing, flushing, or syncing
 /// the file fails.
 pub(crate) fn write_bytes_synced(path: &Path, bytes: &[u8]) -> Result<(), OutputError> {
-    let file = std::fs::File::create(path).map_err(|e| OutputError::io(path, e))?;
+    let file = File::create(path).map_err(|e| OutputError::io(path, e))?;
     let mut writer = BufWriter::new(file);
     writer
         .write_all(bytes)
@@ -111,7 +111,7 @@ pub(crate) fn write_bytes_atomic_synced(path: &Path, bytes: &[u8]) -> Result<(),
 /// Returns [`OutputError::IoError`] if opening or syncing `dir` fails.
 #[cfg(unix)]
 pub(crate) fn sync_dir(dir: &Path) -> Result<(), OutputError> {
-    std::fs::File::open(dir)
+    File::open(dir)
         .and_then(|handle| handle.sync_all())
         .map_err(|e| OutputError::io(dir, e))
 }
@@ -141,7 +141,7 @@ pub(crate) fn write_json_atomic(
 ) -> Result<(), OutputError> {
     let tmp = tmp_path(path);
 
-    let file = std::fs::File::create(&tmp).map_err(|e| OutputError::io(&tmp, e))?;
+    let file = File::create(&tmp).map_err(|e| OutputError::io(&tmp, e))?;
     serialize_json_then_flush(file, value, entity, &tmp)?;
 
     std::fs::rename(&tmp, path).map_err(|e| OutputError::io(path, e))?;
@@ -180,7 +180,7 @@ fn serialize_json_then_flush<W: Write>(
 pub(crate) fn write_parquet_atomic(path: &Path, batch: &RecordBatch) -> Result<(), OutputError> {
     let tmp = tmp_path(path);
 
-    let file = std::fs::File::create(&tmp).map_err(|e| OutputError::io(&tmp, e))?;
+    let file = File::create(&tmp).map_err(|e| OutputError::io(&tmp, e))?;
     let buf = BufWriter::new(file);
 
     let mut writer = ArrowWriter::try_new(buf, batch.schema(), Some(WRITER_PROPERTIES.clone()))

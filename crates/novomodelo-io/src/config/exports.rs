@@ -553,17 +553,7 @@ mod tests {
         field: &str,
         expected: ConfigReason,
     ) {
-        match load_duals(simulation_enabled, Some(duals)) {
-            Err(LoadError::SchemaError {
-                field: got_field,
-                reason,
-                ..
-            }) => {
-                assert_eq!(got_field, field);
-                assert_eq!(reason, SchemaReason::Config(expected));
-            }
-            other => panic!("expected SchemaError on {field}, got {other:?}"),
-        }
+        assert_schema_refusal(load_duals(simulation_enabled, Some(duals)), field, expected);
     }
 
     #[test]

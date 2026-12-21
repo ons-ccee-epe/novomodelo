@@ -569,7 +569,6 @@ mod tests {
             .column_by_name("gap_percent")
             .expect("gap_percent column must exist");
 
-        // Arrow arrays track nulls via the validity bitmap.
         assert!(!gap_col.is_null(0), "row 0: Some(10.0) must not be null");
         assert!(!gap_col.is_null(1), "row 1: Some(5.0) must not be null");
         assert!(gap_col.is_null(2), "row 2: None must be null");
@@ -610,35 +609,11 @@ mod tests {
         // can verify each column carries the right field.
         let records: Vec<IterationRecord> = (1u32..=3)
             .map(|i| IterationRecord {
-                iteration: i,
-                lower_bound: f64::from(i) * 10.0,
-                upper_bound: f64::from(i) * 11.0,
-                upper_bound_std: 0.5,
-                gap_percent: Some(5.0),
-                cuts_added: 5,
-                cuts_removed: 1,
-                cuts_active: 4,
-                time_forward_ms: 100,
-                time_backward_ms: 200,
-                time_total_ms: 300,
-                time_forward_wall_ms: 100,
-                time_backward_wall_ms: 200,
-                time_cut_selection_ms: 0,
-                time_mpi_allreduce_ms: 0,
-                time_cut_sync_ms: 0,
-                time_lower_bound_ms: 0,
-                time_state_exchange_ms: 0,
-                time_cut_batch_build_ms: 0,
                 time_bwd_load_imbalance_ms: u64::from(i) * 20,
                 time_bwd_scheduling_overhead_ms: u64::from(i) * 30,
                 time_fwd_load_imbalance_ms: u64::from(i) * 50,
                 time_fwd_scheduling_overhead_ms: u64::from(i) * 60,
-                time_overhead_ms: 0,
-                forward_passes: 4,
-                lp_solves: 40,
-                solve_time_ms: 0.0,
-                mean_rows_in_lp: 0.0,
-                lazy_round_cap_hits: 0,
+                ..make_record(i, Some(5.0))
             })
             .collect();
 
@@ -816,7 +791,6 @@ mod tests {
     fn writer_fails_if_training_dir_missing() {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
 
-        // Do not create the training/ directory.
         let result = TrainingParquetWriter::new(tmp.path());
         assert!(result.is_err(), "new() must fail when training/ is missing");
     }
@@ -825,7 +799,6 @@ mod tests {
     fn writer_fails_if_timing_dir_missing() {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
 
-        // Create training/ but not training/timing/.
         std::fs::create_dir_all(tmp.path().join("training")).unwrap();
 
         let result = TrainingParquetWriter::new(tmp.path());

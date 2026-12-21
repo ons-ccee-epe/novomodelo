@@ -3887,6 +3887,7 @@ mod tests {
             }
         }
     }
+
     fn statistics_family(subpath: &str) -> &'static FamilyStatistics {
         crate::output::statistics::STATISTICS_FAMILIES
             .iter()

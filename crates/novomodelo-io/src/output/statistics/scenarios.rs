@@ -181,16 +181,15 @@ fn census_weights(
     path: &Path,
     probabilities: &[Option<f64>],
 ) -> Result<Option<Vec<f64>>, StatisticsError> {
-    let non_null = probabilities.iter().flatten().count();
-    if non_null == 0 {
+    let weights: Vec<f64> = probabilities.iter().flatten().copied().collect();
+    if weights.is_empty() {
         return Ok(None);
     }
-    if non_null != probabilities.len() {
+    if weights.len() != probabilities.len() {
         return Err(StatisticsError::MixedWeights {
             path: path.to_owned(),
         });
     }
-    let weights: Vec<f64> = probabilities.iter().flatten().copied().collect();
     let mut total = NeumaierSum::new();
     for &weight in &weights {
         total.add(weight);

@@ -130,8 +130,12 @@ pub fn write_simulation_results(
     duals: &DualsExportConfig,
     ctx: &OutputContext,
 ) -> Result<(), OutputError> {
-    let duals = Some(MetadataDuals::from(duals));
-    let metadata = simulation_metadata(simulation_output, RunStatus::Complete, duals, ctx);
+    let metadata = simulation_metadata(
+        simulation_output,
+        RunStatus::Complete,
+        Some(MetadataDuals::from(duals)),
+        ctx,
+    );
     write_simulation_metadata(&output_dir.join(SIMULATION_METADATA_FILE), &metadata)
 }
 

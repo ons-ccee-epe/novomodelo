@@ -74,17 +74,14 @@ def parse_imports(text: str) -> dict[str, str]:
 
     for line in text.splitlines():
         stripped = line.strip()
-        # Skip comments and attributes.
         if stripped.startswith("//") or stripped.startswith("#["):
             continue
 
         current += " " + line
         if ";" in current:
-            # Process complete statement.
             statement = current[: current.index(";") + 1]
             current = ""
 
-            # Check if it's a relevant import.
             if not (
                 "use novomodelo_io::" in statement
                 or "use novomodelo_sddp::orchestration::" in statement
@@ -92,7 +89,6 @@ def parse_imports(text: str) -> dict[str, str]:
             ):
                 continue
 
-            # Parse the import.
             _parse_import_statement(statement, import_map)
 
     return import_map
@@ -102,9 +98,7 @@ def _parse_import_statement(statement: str, import_map: dict[str, str]) -> None:
     """Parse a single import statement and update import_map."""
     statement = statement.strip()
 
-    # Handle `as` aliases.
     if " as " in statement:
-        # Extract the original name and the alias.
         match = re.search(r"use\s+([\w:]+)\s+as\s+(\w+)\s*;", statement)
         if match:
             full_path = match.group(1)
@@ -113,29 +107,17 @@ def _parse_import_statement(statement: str, import_map: dict[str, str]) -> None:
             import_map[alias] = canonical
             return
 
-    # Handle brace groups.
     if "{" in statement:
-        # Extract base path and items.
         match = re.match(r".*use\s+([\w:]+)::\{([^}]+)\}", statement)
         if match:
-            items_str = match.group(2)
-
-            for item in items_str.split(","):
+            for item in match.group(2).split(","):
                 item = item.strip()
                 if not item:
                     continue
 
-                # Handle nested paths.
-                if "::" in item:
-                    # Nested item like `output::write_foo`.
-                    parts = item.split("::")
-                    canonical = parts[-1]
-                    import_map[canonical] = canonical
-                else:
-                    # Simple item.
-                    import_map[item] = item
+                canonical = item.split("::")[-1]
+                import_map[canonical] = canonical
     else:
-        # Single-item import.
         match = re.match(r".*use\s+([\w:]+)::(\w+)\s*;", statement)
         if match:
             canonical = match.group(2)
@@ -154,15 +136,12 @@ def _extract_from_text(text: str, names: set[str], import_map: dict[str, str]) -
         ):
             continue
 
-        # Match fully-qualified calls.
         for match in re.finditer(
             r"(?:novomodelo_io|novomodelo_sddp::(?:policy::)?orchestration)::([\w:]+::)*(write_\w+|export_\w+)\s*\(",
             line,
         ):
             name = match.group(2)
-            if name:
-                name = NORMALISE.get(name, name)
-                names.add(name)
+            names.add(NORMALISE.get(name, name))
 
         # Match bare calls and resolve through import map.
         # Matches write_foo(, export_foo(, FooWriter(, and FooWriter::
@@ -172,8 +151,7 @@ def _extract_from_text(text: str, names: set[str], import_map: dict[str, str]) -
             name = match.group(1)
             if name in import_map:
                 canonical = import_map[name]
-                canonical = NORMALISE.get(canonical, canonical)
-                names.add(canonical)
+                names.add(NORMALISE.get(canonical, canonical))
 
 
 def extract_write_functions(path: Path) -> set[str]:
@@ -184,22 +162,18 @@ def extract_write_functions(path: Path) -> set[str]:
     extracted names are unioned. This keeps the full CLI write surface in scope
     even when the writes are spread across submodules of a directory module.
     """
-    names: set[str] = set()
-
     if path.is_dir():
-        for rs_file in sorted(path.rglob("*.rs")):
-            text = rs_file.read_text(errors="replace")
-            import_map = parse_imports(text)
-            _extract_from_text(text, names, import_map)
-        return names
-
-    if not path.exists():
+        sources = sorted(path.rglob("*.rs"))
+    elif path.exists():
+        sources = [path]
+    else:
         print(f"WARNING: {path} does not exist", file=sys.stderr)
         return set()
 
-    text = path.read_text(errors="replace")
-    import_map = parse_imports(text)
-    _extract_from_text(text, names, import_map)
+    names: set[str] = set()
+    for source in sources:
+        text = source.read_text(errors="replace")
+        _extract_from_text(text, names, parse_imports(text))
     return names
 
 

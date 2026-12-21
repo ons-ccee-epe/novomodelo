@@ -957,17 +957,7 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         write_forward_tree(dir.path(), &[1, 3], &[1, 3]);
 
-        assert_eq!(
-            write_forward_pass_statistics(
-                dir.path(),
-                &context(),
-                COMPLETED_AT,
-                threads(2),
-                &|| false
-            )
-            .expect("the tree computes"),
-            StatisticsOutcome::Complete
-        );
+        write_forward(dir.path());
 
         let target = forward_statistics_dir(dir.path());
         assert_eq!(files_under(&target), forward_files(&[1, 3]));
@@ -986,17 +976,7 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         write_forward_tree(dir.path(), &[1, 3, 4], &[1, 3]);
 
-        assert_eq!(
-            write_forward_pass_statistics(
-                dir.path(),
-                &context(),
-                COMPLETED_AT,
-                threads(2),
-                &|| false
-            )
-            .expect("the tree computes"),
-            StatisticsOutcome::Complete
-        );
+        write_forward(dir.path());
 
         let target = forward_statistics_dir(dir.path());
         assert_eq!(files_under(&target), forward_files(&[1, 3]));
@@ -1008,17 +988,7 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         write_forward_tree(dir.path(), &[], &[]);
 
-        assert_eq!(
-            write_forward_pass_statistics(
-                dir.path(),
-                &context(),
-                COMPLETED_AT,
-                threads(2),
-                &|| false
-            )
-            .expect("the step runs"),
-            StatisticsOutcome::Complete
-        );
+        write_forward(dir.path());
 
         let target = forward_statistics_dir(dir.path());
         assert_eq!(files_under(&target), ["metadata.json"]);
