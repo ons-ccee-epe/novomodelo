@@ -32,6 +32,10 @@ impl HelpText for PtBr {
     const RUN_QUIET_HELP: &'static str =
         "Suprime o banner e as barras de progresso. Os erros continuam indo para o stderr";
     const RUN_THREADS_HELP: &'static str = "Threads de trabalho por processo (rank MPI) para o processamento paralelo de cenários. O padrão é 1 quando a opção é omitida";
+    const STATISTICS_OUTPUT_HELP: &'static str = "Diretório da execução cujas árvores de estatísticas são reconstruídas (padrão: `<CASE_DIR>/output/`)";
+    const STATISTICS_QUIET_HELP: &'static str = "Suprime as linhas de fontes ignoradas e as linhas de tempo, de modo que o stdout fica vazio. Os erros continuam indo para o stderr";
+    const STATISTICS_THREADS_HELP: &'static str =
+        "Threads de trabalho da etapa de estatísticas. O padrão é 1 quando a opção é omitida";
     const RUN_COMM_BACKEND_HELP: &'static str = "Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado por um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força a execução em processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado por um lançador MPI) [padrão: auto] [valores possíveis: auto, local, mpi]";
     const RUN_COMM_BACKEND_LONG_HELP: &'static str = "Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado por um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força a execução em processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado por um lançador MPI).\n\nValores possíveis:\n- auto:  Detecção automática (padrão): o backend MPI quando iniciado por um lançador MPI (`mpiexec`/`mpirun`/`srun`); caso contrário, o backend local\n- local: Backend local de processo único\n- mpi:   Backend MPI; requer que o binário tenha sido compilado com a feature `mpi`\n\n[padrão: auto]";
     const COMM_BACKEND_AUTO_HELP: &'static str = "Detecção automática (padrão): o backend MPI quando iniciado por um lançador MPI (`mpiexec`/`mpirun`/`srun`); caso contrário, o backend local";

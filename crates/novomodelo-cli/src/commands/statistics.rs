@@ -34,16 +34,16 @@ pub struct StatisticsArgs {
     )]
     pub case_dir: PathBuf,
 
-    #[arg(long, value_name = "DIR", help = <T as HelpText>::RUN_OUTPUT_HELP)]
+    #[arg(long, value_name = "DIR", help = <T as HelpText>::STATISTICS_OUTPUT_HELP)]
     pub output: Option<PathBuf>,
 
-    #[arg(long, help = <T as HelpText>::RUN_QUIET_HELP)]
+    #[arg(long, help = <T as HelpText>::STATISTICS_QUIET_HELP)]
     pub quiet: bool,
 
     #[arg(
         long,
         value_parser = parse_threads,
-        help = <T as HelpText>::RUN_THREADS_HELP
+        help = <T as HelpText>::STATISTICS_THREADS_HELP
     )]
     pub threads: Option<u32>,
 

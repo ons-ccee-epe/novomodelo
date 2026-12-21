@@ -533,6 +533,9 @@ pub trait HelpText {
     const RUN_OUTPUT_HELP: &'static str;
     const RUN_QUIET_HELP: &'static str;
     const RUN_THREADS_HELP: &'static str;
+    const STATISTICS_OUTPUT_HELP: &'static str;
+    const STATISTICS_QUIET_HELP: &'static str;
+    const STATISTICS_THREADS_HELP: &'static str;
     const RUN_COMM_BACKEND_HELP: &'static str;
     const RUN_COMM_BACKEND_LONG_HELP: &'static str;
     const COMM_BACKEND_AUTO_HELP: &'static str;

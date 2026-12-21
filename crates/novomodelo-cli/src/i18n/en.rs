@@ -1245,6 +1245,11 @@ impl HelpText for En {
         "Suppress the banner and progress bars. Errors still go to stderr";
     const RUN_THREADS_HELP: &'static str =
         "Worker threads per MPI rank for parallel scenario processing. Defaults to 1 when omitted";
+    const STATISTICS_OUTPUT_HELP: &'static str =
+        "Run directory whose statistics trees are rebuilt (defaults to `<CASE_DIR>/output/`)";
+    const STATISTICS_QUIET_HELP: &'static str = "Suppress the skip lines and the timing lines, so stdout stays empty. Errors still go to stderr";
+    const STATISTICS_THREADS_HELP: &'static str =
+        "Worker threads of the statistics step. Defaults to 1 when omitted";
     const RUN_COMM_BACKEND_HELP: &'static str = "Communication backend. `auto` (default) selects `mpi` when launched under an MPI launcher (`mpiexec`/`mpirun`/`srun`) and `local` otherwise; `local` forces single-process; `mpi` forces the MPI backend (requires the binary to be built with the `mpi` feature and launched under an MPI launcher)";
     const RUN_COMM_BACKEND_LONG_HELP: &'static str = Self::RUN_COMM_BACKEND_HELP;
     const COMM_BACKEND_AUTO_HELP: &'static str = "Auto-detect (default): the MPI backend when launched under an MPI launcher (`mpiexec`/`mpirun`/`srun`), otherwise the local backend";
