@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Float64Array, Int32Array};
+use arrow::array::{Array, ArrayRef, Float64Array, Int32Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
@@ -1164,15 +1164,15 @@ fn external_constant_inflow_column_under_an_ar_model_replays_as_recorded() {
         let batch = batch.unwrap();
         let column = |name: &str| batch.column_by_name(name).unwrap().clone();
         let stage_ids = column("stage_id");
+        let block_ids = column("block_id");
         let inflows = column("incremental_inflow_m3s");
         let stage_ids = stage_ids.as_any().downcast_ref::<Int32Array>().unwrap();
+        let block_ids = block_ids.as_any().downcast_ref::<Int32Array>().unwrap();
         let inflows = inflows.as_any().downcast_ref::<Float64Array>().unwrap();
         inflow_by_stage.extend(
-            stage_ids
-                .values()
-                .iter()
-                .copied()
-                .zip(inflows.values().iter().copied()),
+            (0..batch.num_rows())
+                .filter(|&row| block_ids.is_null(row))
+                .map(|row| (stage_ids.value(row), inflows.value(row))),
         );
     }
     inflow_by_stage.sort_by_key(|&(stage_id, _)| stage_id);
