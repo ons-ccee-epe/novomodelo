@@ -1,6 +1,6 @@
 use std::fs;
 
-use novomodelo_comm::{BackendKind, CommError, Communicator, create_communicator};
+use novomodelo_comm::{BackendKind, Communicator, create_communicator};
 use novomodelo_sddp::{ErrorClass, ForwardPassExportError, SddpError};
 use serde_json::json;
 use tempfile::TempDir;
@@ -51,10 +51,9 @@ fn a_rank_zero_write_failure_is_agreed_by_every_rank() {
         assert!(
             matches!(
                 outcome.error,
-                Some(SddpError::Communication(CommError::CollectiveFailed {
-                    operation: "reconcile_error_flag",
-                    ..
-                }))
+                Some(SddpError::PeerFailed {
+                    operation: "reconcile_error_flag"
+                })
             ),
             "rank {rank}: {:?}",
             outcome.error

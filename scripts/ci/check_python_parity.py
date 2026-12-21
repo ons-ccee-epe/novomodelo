@@ -10,6 +10,9 @@ Also checks that `write_success_marker` is the last write of each phase writer
 in `PHASE_WRITERS`, and of every other function in either tree that calls it.
 A crate-local helper that writes counts as a write.
 
+Also checks that every call to a `STATISTICS_ENTRY_POINTS` writer, under its
+imported name or alias, sits in a function of `PHASE_WRITERS`.
+
 Usage:
     python3 scripts/ci/check_python_parity.py              # default: --max 0, --min-shared 24
     python3 scripts/ci/check_python_parity.py --max 0 --min-shared 24
@@ -41,15 +44,21 @@ PHASE_WRITERS: tuple[tuple[str, str], ...] = (
     ("crates/novomodelo-python/src/run.rs", "write_training_outputs"),
     ("crates/novomodelo-python/src/run.rs", "run_simulation_phase_py"),
     (
-        "crates/novomodelo-cli/src/commands/run/outputs.rs",
+        "crates/novomodelo-cli/src/commands/statistics_step.rs",
         "write_simulation_statistics_outputs",
     ),
     (
-        "crates/novomodelo-cli/src/commands/run/outputs.rs",
+        "crates/novomodelo-cli/src/commands/statistics_step.rs",
         "write_forward_pass_statistics_outputs",
     ),
     ("crates/novomodelo-python/src/run.rs", "write_simulation_statistics_outputs"),
     ("crates/novomodelo-python/src/run.rs", "write_forward_pass_statistics_outputs"),
+)
+
+
+STATISTICS_ENTRY_POINTS = (
+    "write_simulation_statistics",
+    "write_forward_pass_statistics",
 )
 
 
@@ -346,14 +355,8 @@ def local_writers(files: dict[str, str]) -> set[str]:
         writers |= callers
 
 
-def check_marker_order(root: Path) -> list[str]:
-    """Return one `<file>::<function>: ...` failure per marker-order violation.
-
-    Presence: every `PHASE_WRITERS` function exists and calls `MARKER_WRITER`
-    directly exactly once. Order: no function in either crate tree that calls
-    `MARKER_WRITER` directly makes a writer call, or a call to a local writer,
-    after its first marker call.
-    """
+def scan_crates(root: Path) -> dict[str, tuple[list, set[str]]]:
+    """Return `(functions, local writers)` for each `.rs` file of the two crate trees."""
     scanned: dict[str, tuple[list, set[str]]] = {}
     for tree in ("crates/novomodelo-cli/src", "crates/novomodelo-python/src"):
         files: dict[str, str] = {}
@@ -363,6 +366,34 @@ def check_marker_order(root: Path) -> list[str]:
         writers = local_writers(files)
         for file, code in files.items():
             scanned[file] = (_function_calls(code, parse_imports(code)), writers)
+    return scanned
+
+
+def check_statistics_entry_points(root: Path) -> list[str]:
+    """Return one `<file>::<function>: ...` failure per statistics entry point called outside `PHASE_WRITERS`."""
+    failures: list[str] = []
+    for file, (functions, _) in scan_crates(root).items():
+        for name, direct, _ in functions:
+            if (file, name) in PHASE_WRITERS:
+                continue
+            for callee in sorted(
+                {c for _, c in direct if c in STATISTICS_ENTRY_POINTS}
+            ):
+                failures.append(
+                    f"{file}::{name}: calls {callee} outside a registered phase writer"
+                )
+    return failures
+
+
+def check_marker_order(root: Path) -> list[str]:
+    """Return one `<file>::<function>: ...` failure per marker-order violation.
+
+    Presence: every `PHASE_WRITERS` function exists and calls `MARKER_WRITER`
+    directly exactly once. Order: no function in either crate tree that calls
+    `MARKER_WRITER` directly makes a writer call, or a call to a local writer,
+    after its first marker call.
+    """
+    scanned = scan_crates(root)
 
     failures: list[str] = []
     for file, function in PHASE_WRITERS:
@@ -432,7 +463,9 @@ def main() -> None:
     mismatches = len(cli_only) + len(python_only)
     shared = sorted(cli_writes & python_writes)
 
-    order_failures = check_marker_order(args.root)
+    order_failures = check_marker_order(args.root) + check_statistics_entry_points(
+        args.root
+    )
 
     # Check floor before mismatch.
     set_failed = True

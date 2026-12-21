@@ -647,7 +647,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "hydros",
-        "inflow_m3s",
+        "total_inflow_m3s",
         "Total inflow of the plant in the block: its incremental inflow plus the upstream releases, travel-time arrivals and diversions that reach it. Not summable over plants (m3/s), on block rows",
     ),
     (
@@ -5835,10 +5835,10 @@ mod tests {
             "$/hm3"
         );
         assert_eq!(
-            description_for("forward_pass_hydros", "inflow_m3s"),
-            description_for("hydros", "inflow_m3s")
+            description_for("forward_pass_hydros", "total_inflow_m3s"),
+            description_for("hydros", "total_inflow_m3s")
         );
-        assert!(!description_for("hydros", "inflow_m3s").is_empty());
+        assert!(!description_for("hydros", "total_inflow_m3s").is_empty());
         assert_eq!(
             description_for("forward_pass_hydros", "iteration"),
             "Training iteration (1-based) the forward pass belongs to"
@@ -5911,11 +5911,11 @@ mod tests {
     }
 
     #[test]
-    fn hydros_inflow_m3s_description_states_the_total_inflow() {
-        let total = description_for("hydros", "inflow_m3s");
+    fn hydros_total_inflow_m3s_description_states_the_total_inflow() {
+        let total = description_for("hydros", "total_inflow_m3s");
         assert!(
             total.contains("Total inflow") && total.contains("Not summable over plants"),
-            "hydros.inflow_m3s holds the total inflow of the plant, got: {total:?}"
+            "hydros.total_inflow_m3s holds the total inflow of the plant, got: {total:?}"
         );
         let incremental = description_for("hydros", "incremental_inflow_m3s");
         assert!(

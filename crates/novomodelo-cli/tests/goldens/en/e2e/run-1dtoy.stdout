@@ -40,7 +40,7 @@ Output written to <OUT>/ (#.#s)
 Simulation starting... (# scenarios across 1 ranks × 1 threads)
 Simulation <PROGRESS>
 Simulation complete in <DURATION> (# scenarios)
-  Completed: 100  Failed: 0
+  Completed: 100
   Expected cost: #.#####e# +/- #.#####e# (std: #.#####e#)
   LP solves:    <ERASED>
   Avg/scenario: #.###s
@@ -48,3 +48,5 @@ Simulation complete in <DURATION> (# scenarios)
                 Other  <ERASED>
 Writing simulation outputs...
 Output written to <OUT>/ (#.#s)
+Writing simulation statistics...
+Statistics written to <OUT>/simulation/statistics/ (#.#s)

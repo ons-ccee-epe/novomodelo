@@ -1615,10 +1615,10 @@ fn simulated_inflow_matches_the_closed_form_in_both_block_modes() {
                         chronological_arrival(&releases, block_starts[b], BLOCK_HOURS[b])
                     }
                 };
-                let inflow = held(hydro_block_row(rows, DOWNSTREAM_ID, b as u32).inflow_m3s);
+                let inflow = held(hydro_block_row(rows, DOWNSTREAM_ID, b as u32).total_inflow_m3s);
                 assert!(
                     (inflow - expected).abs() <= 1e-9 * expected.abs().max(1.0),
-                    "{mode:?} stage {t} block {b}: inflow_m3s={inflow} but the upstream \
+                    "{mode:?} stage {t} block {b}: total_inflow_m3s={inflow} but the upstream \
                      releases give {expected}"
                 );
                 largest_upstream_term = largest_upstream_term.max(expected);
@@ -1656,10 +1656,10 @@ fn simulated_inflow_counts_a_prefilling_upstream_plants_water() {
         for (t, rows) in stages.iter().enumerate() {
             for (b, q) in upstream_outflow(t, rows).into_iter().enumerate() {
                 let expected = FORCED_RELEASE_M3S + q + DIVERTED_M3S;
-                let inflow = held(hydro_block_row(rows, DOWNSTREAM_ID, b as u32).inflow_m3s);
+                let inflow = held(hydro_block_row(rows, DOWNSTREAM_ID, b as u32).total_inflow_m3s);
                 assert!(
                     (inflow - expected).abs() <= 1e-9 * expected,
-                    "{mode:?} stage {t} block {b}: inflow_m3s={inflow} but the water passed \
+                    "{mode:?} stage {t} block {b}: total_inflow_m3s={inflow} but the water passed \
                      through gives {expected}"
                 );
             }

@@ -183,7 +183,7 @@ pub struct HydroWriteRecord {
     /// Incremental (local) inflow in m³/s: the raw PAR value, which may be negative.
     pub incremental_inflow_m3s: Option<f64>,
     /// Total inflow of the plant in the block in m³/s.
-    pub inflow_m3s: Option<f64>,
+    pub total_inflow_m3s: Option<f64>,
     /// Reservoir storage at block start in hm³.
     pub storage_initial_hm3: Option<f64>,
     /// Reservoir storage at block end in hm³.
@@ -853,6 +853,28 @@ impl SimulationParquetWriter {
         })
     }
 
+    /// Writes each result in arrival order through [`Self::write_scenario`].
+    ///
+    /// The first failed write stops the loop and is returned. The iterator is
+    /// dropped with the writer, so a channel receiver passed in disconnects its
+    /// senders.
+    ///
+    /// # Errors
+    ///
+    /// The first error of [`Self::write_scenario`].
+    pub fn write_scenarios<T>(
+        mut self,
+        results: impl IntoIterator<Item = T>,
+    ) -> Result<Self, OutputError>
+    where
+        ScenarioWritePayload: From<T>,
+    {
+        for result in results {
+            self.write_scenario(ScenarioWritePayload::from(result))?;
+        }
+        Ok(self)
+    }
+
     /// Write one scenario's results to Hive-partitioned Parquet files.
     ///
     /// Iterates [`SIMULATION_FAMILIES`]: a partition is written for a family
@@ -912,7 +934,6 @@ impl SimulationParquetWriter {
         SimulationOutput {
             n_scenarios: self.scenarios_written,
             completed: self.scenarios_written,
-            failed: 0,
             total_time_ms,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -1835,7 +1856,7 @@ struct HydroBuilders {
     diverted_inflow_m3s: Float64Builder,
     diverted_outflow_m3s: Float64Builder,
     incremental_inflow_m3s: Float64Builder,
-    inflow_m3s: Float64Builder,
+    total_inflow_m3s: Float64Builder,
     storage_initial_hm3: Float64Builder,
     storage_final_hm3: Float64Builder,
     generation_mw: Float64Builder,
@@ -1895,7 +1916,7 @@ impl HydroBuilders {
             diverted_inflow_m3s: Float64Builder::with_capacity(n),
             diverted_outflow_m3s: Float64Builder::with_capacity(n),
             incremental_inflow_m3s: Float64Builder::with_capacity(n),
-            inflow_m3s: Float64Builder::with_capacity(n),
+            total_inflow_m3s: Float64Builder::with_capacity(n),
             storage_initial_hm3: Float64Builder::with_capacity(n),
             storage_final_hm3: Float64Builder::with_capacity(n),
             generation_mw: Float64Builder::with_capacity(n),
@@ -1968,7 +1989,7 @@ fn fill_hydro_builders<'a>(
         b.diverted_outflow_m3s.append_option(r.diverted_outflow_m3s);
         b.incremental_inflow_m3s
             .append_option(r.incremental_inflow_m3s);
-        b.inflow_m3s.append_option(r.inflow_m3s);
+        b.total_inflow_m3s.append_option(r.total_inflow_m3s);
         b.storage_initial_hm3.append_option(r.storage_initial_hm3);
         b.storage_final_hm3.append_option(r.storage_final_hm3);
         b.generation_mw.append_option(r.generation_mw);
@@ -2076,7 +2097,7 @@ fn build_hydros_batch<'a>(
             Arc::new(b.diverted_inflow_m3s.finish()),
             Arc::new(b.diverted_outflow_m3s.finish()),
             Arc::new(b.incremental_inflow_m3s.finish()),
-            Arc::new(b.inflow_m3s.finish()),
+            Arc::new(b.total_inflow_m3s.finish()),
             Arc::new(b.storage_initial_hm3.finish()),
             Arc::new(b.storage_final_hm3.finish()),
             Arc::new(b.generation_mw.finish()),
@@ -3892,6 +3913,35 @@ mod tests {
     }
 
     #[test]
+    fn write_scenarios_stops_at_the_first_failed_write() {
+        let tmp = tempfile::tempdir().expect("tempdir must succeed");
+        std::fs::create_dir_all(
+            tmp.path()
+                .join("simulation/costs/scenario_id=0001/data.parquet.tmp"),
+        )
+        .unwrap();
+        let writer = SimulationParquetWriter::new(tmp.path(), &make_test_system())
+            .expect("new must succeed");
+
+        let err = writer
+            .write_scenarios((0..3).map(|id| make_scenario_payload(id, 2)))
+            .err()
+            .expect("the blocked scenario must fail the batch");
+
+        assert!(matches!(err, OutputError::IoError { .. }));
+        assert!(
+            tmp.path()
+                .join("simulation/costs/scenario_id=0000/data.parquet")
+                .exists()
+        );
+        assert!(
+            !tmp.path()
+                .join("simulation/costs/scenario_id=0002")
+                .exists()
+        );
+    }
+
+    #[test]
     fn entity_rows_carry_node_id_and_scenario_id_columns() {
         use arrow::array::Array;
 
@@ -4334,7 +4384,6 @@ mod tests {
         let output = writer.finalize(0);
         assert_eq!(output.n_scenarios, 2, "n_scenarios must be 2");
         assert_eq!(output.completed, 2, "completed must be 2");
-        assert_eq!(output.failed, 0, "failed must be 0");
     }
 
     #[test]

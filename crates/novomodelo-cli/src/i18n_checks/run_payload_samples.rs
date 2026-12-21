@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use novomodelo_core::{EntityId, EntityLabel};
-use novomodelo_io::{ConstraintReason, StateFamily, StatisticsWarning};
+use novomodelo_io::{ConstraintReason, StateFamily};
 use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
 use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
 use novomodelo_sddp::validation_reason::{
@@ -44,14 +44,6 @@ pub(super) fn run_payload_sample_blocks() -> Vec<(String, Vec<Case>)> {
                 PolicyLoadWarning::samples(),
                 |w| En.policy_load_warning(w),
                 |w| PtBr.policy_load_warning(w),
-            ),
-        ),
-        (
-            "statistics-warning".to_owned(),
-            registry_cases(
-                StatisticsWarning::samples(),
-                |w| En.statistics_warning(w),
-                |w| PtBr.statistics_warning(w),
             ),
         ),
         (

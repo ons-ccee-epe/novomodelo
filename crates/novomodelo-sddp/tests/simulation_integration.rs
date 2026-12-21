@@ -18,6 +18,7 @@ use novomodelo_io::config::{
     InflowResidualDistribution, SimulationSelection, StoppingRuleConfig, TrainingSelection,
 };
 use novomodelo_io::test_support::{producer_block_defaults, stage_cuts_payload_defaults};
+use novomodelo_sddp::scenario_result_channel;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::mpsc;
@@ -780,7 +781,7 @@ fn train_simulate_write_cycle() {
 
     let entity_counts = default_single_hydro_entity_counts();
 
-    let (result_tx, result_rx) = mpsc::sync_channel(4);
+    let (result_tx, result_rx) = scenario_result_channel(4);
 
     let io_thread = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -850,7 +851,6 @@ fn train_simulate_write_cycle() {
     let sim_output = SimulationOutput {
         n_scenarios: 2,
         completed: 2,
-        failed: 0,
         total_time_ms: 0,
         cost: None,
         solve_stats: MetadataSimulationSolveStats::default(),
@@ -1299,7 +1299,7 @@ fn simulation_min_outflow_slack_extracted_from_primal() {
     let block_hours_per_stage = vec![vec![total_hours]; n_stages];
     let hydro_productivities_per_stage = vec![vec![1.0]; n_stages];
 
-    let (result_tx, result_rx) = mpsc::sync_channel(4);
+    let (result_tx, result_rx) = scenario_result_channel(4);
 
     let io_thread = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -1504,7 +1504,7 @@ fn enumerated_census_k1_matches_sampled_single_scenario() {
                 &stage_ctx,
                 WorkspaceSizing::default(),
             )];
-            let (result_tx, result_rx) = mpsc::sync_channel(4);
+            let (result_tx, result_rx) = scenario_result_channel(4);
             simulate(
                 &mut sim_workspaces,
                 &stage_ctx,
@@ -1661,7 +1661,7 @@ fn run_census<C: Communicator>(setup: &StudySetup, comm: &C, n_threads: usize) -
         .collect();
 
     let n_scenarios = setup.simulation_config().n_scenarios.max(1) as usize;
-    let (result_tx, result_rx) = mpsc::sync_channel(n_scenarios);
+    let (result_tx, result_rx) = scenario_result_channel(n_scenarios);
     let sim_run_result = setup
         .simulate(&mut pool.workspaces, comm, &result_tx, None, None, &[])
         .expect("census simulate must succeed");
@@ -1763,7 +1763,7 @@ fn run_census_with_bases<C: Communicator>(
         .collect();
 
     let n_scenarios = setup.simulation_config().n_scenarios.max(1) as usize;
-    let (result_tx, result_rx) = mpsc::sync_channel(n_scenarios);
+    let (result_tx, result_rx) = scenario_result_channel(n_scenarios);
     let sim_run_result = setup
         .simulate(
             &mut pool.workspaces,
@@ -2408,7 +2408,7 @@ fn warm_4ree_solves_meet_every_row() {
         .create_workspace_pool(&StubComm, 1, ActiveSolver::new)
         .expect("workspace pool");
     let n_scenarios = setup.simulation_config().n_scenarios.max(1) as usize;
-    let (result_tx, result_rx) = mpsc::sync_channel(n_scenarios);
+    let (result_tx, result_rx) = scenario_result_channel(n_scenarios);
     let drain = std::thread::spawn(move || result_rx.into_iter().count());
     let simulation = setup
         .simulate(
@@ -2447,7 +2447,7 @@ fn warm_4ree_solves_meet_every_row() {
 }
 
 mod compact_simulation_outputs {
-    use std::sync::mpsc;
+    use novomodelo_sddp::scenario_result_channel;
 
     use novomodelo_io::Config;
     use novomodelo_io::config::{
@@ -2472,7 +2472,7 @@ mod compact_simulation_outputs {
         let mut pool = setup
             .create_workspace_pool(&StubComm, 1, ActiveSolver::new)
             .expect("workspace pool");
-        let (result_tx, result_rx) = mpsc::sync_channel(NUM_SCENARIOS as usize);
+        let (result_tx, result_rx) = scenario_result_channel(NUM_SCENARIOS as usize);
         setup
             .simulate(&mut pool.workspaces, &StubComm, &result_tx, None, None, &[])
             .expect("simulate must succeed");
@@ -2797,8 +2797,8 @@ mod duals_export {
         PolicyCheckpoint, PolicyCutRecord, StageCutsPayload, parse_fpha_hyperplanes,
         read_policy_checkpoint, write_fpha_hyperplanes, write_policy_checkpoint,
     };
+    use novomodelo_sddp::scenario_result_channel;
     use std::collections::BTreeMap;
-    use std::sync::mpsc;
 
     use novomodelo_sddp::indexer::{BlockIdx, ThermalSys};
     use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadKind, check_full_fcf_load};
@@ -3290,7 +3290,7 @@ mod duals_export {
         let mut pool = setup
             .create_workspace_pool(&StubComm, 1, ActiveSolver::new)
             .expect("workspace pool");
-        let (result_tx, result_rx) = mpsc::sync_channel(1);
+        let (result_tx, result_rx) = scenario_result_channel(1);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(

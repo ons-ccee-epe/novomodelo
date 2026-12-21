@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-use std::sync::mpsc::{Sender, SyncSender};
+use std::sync::mpsc::Sender;
 
 use chrono::NaiveDate;
 use novomodelo_comm::Communicator;
@@ -18,9 +18,9 @@ use crate::{
     error::SddpError,
     hydro_models::ProductionModelSet,
     simulation::{
-        SimulationOutputSpec, SimulationTailrace, StudyExtractionInputs, TransitSeedInputs,
-        error::SimulationError, extraction::TransitSeedArc, pipeline::SimulationRunResult,
-        types::SimulationScenarioResult,
+        ScenarioResultSender, SimulationOutputSpec, SimulationTailrace, StudyExtractionInputs,
+        TransitSeedInputs, error::SimulationError, extraction::TransitSeedArc,
+        pipeline::SimulationRunResult,
     },
     solve::solver_phase::SolverProfiles,
     training::{TrainingOutcome, TrainingResult},
@@ -221,7 +221,7 @@ impl StudySetup {
         &self,
         workspaces: &mut [SolverWorkspace<S>],
         comm: &C,
-        result_tx: &SyncSender<SimulationScenarioResult>,
+        result_tx: &ScenarioResultSender,
         event_sender: Option<Sender<TrainingEvent>>,
         frozen_templates: Option<&[StageTemplate]>,
         stage_bases: &[Option<CapturedBasis>],

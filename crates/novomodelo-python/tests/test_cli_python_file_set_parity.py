@@ -57,10 +57,10 @@ iterations and `exports.forward_passes` set to iterations 1 and 2. It is here to
 check that both write paths emit the forward-pass export, which only a run with
 that key writes.
 
-The seventh case (`statistics`) is a copy of `examples/1dtoy` with
-`exports.statistics` on for the simulation and the forward passes. It is here to
-check that both write paths emit the two statistics trees.
-`test_statistics_output_parity.py` compares their bytes.
+The seventh case (`statistics`) is a copy of `examples/1dtoy` with two forward
+passes per iteration, eight simulated scenarios and `exports.forward_passes` set,
+so a run writes both statistics trees. It is here to check that both write paths
+emit them. `test_statistics_output_parity.py` compares their bytes.
 """
 
 from __future__ import annotations
@@ -288,7 +288,7 @@ def forward_export_python_output(
 
 @pytest.fixture(scope="module")
 def statistics_case(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
-    """Copy 1dtoy with the forward-pass export and both statistics trees on."""
+    """Copy 1dtoy with two forward passes, eight simulated scenarios and the forward-pass export."""
     case_dir = tmp_path_factory.mktemp("statistics_case")
     shutil.copytree(TOY_CASE, case_dir, dirs_exist_ok=True)
     config_path = case_dir / "config.json"
@@ -298,7 +298,6 @@ def statistics_case(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
     config["simulation"]["selection"]["num_scenarios"] = 8
     config["exports"] = {
         "forward_passes": {"iterations": {"method": "list", "values": [1, 2]}},
-        "statistics": {"simulation": True, "forward_passes": True},
     }
     config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     return case_dir

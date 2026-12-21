@@ -23,34 +23,49 @@ use crate::compensated_sum::NeumaierSum;
 /// then one stage row per group of stage and bus.
 pub(crate) struct AggregationPlan {
     rules: Vec<ColumnRule>,
-    /// Entity-summed measures before each measure position, one more entry than measures.
-    sums_before: Vec<usize>,
     pub(crate) entity: EntityPlan,
     pub(crate) by_bus: Option<GroupedPlan>,
     pub(crate) system: Option<GroupedPlan>,
 }
 
+/// Entity output row `o` below `passed.len()` is raw row `passed[o]`, ascending;
+/// the others are the derived stage rows of the units.
 pub(crate) struct EntityPlan {
     pub(crate) keys: RecordBatch,
     passed: Vec<usize>,
-    derived: Vec<DerivedStageRow>,
+    units: Vec<Unit>,
+    derived: usize,
     block_rows: Vec<usize>,
     block_hours: Vec<f64>,
 }
 
+/// One entity-stage in plan order, (stage, entity), or one raw row of a family
+/// without `block_id`. A row tile never splits a unit.
+enum Unit {
+    /// A raw row passed through: the stage row of an entity-stage without blocks, or a
+    /// row of a family without `block_id`.
+    Passed(usize),
+    /// An entity-stage with block rows, which pass through, and a derived stage row.
+    Derived(DerivedStageRow),
+}
+
 struct DerivedStageRow {
+    row: usize,
     stage_row: Option<usize>,
     blocks: Range<usize>,
     hours: f64,
 }
 
+/// `members` are positions in the entity plan's `block_rows`, each block group's in
+/// entity order; `stage_members` are entity-plan units.
 pub(crate) struct GroupedPlan {
     pub(crate) keys: RecordBatch,
     members: Vec<usize>,
     block_members: Vec<Range<usize>>,
     block_hours: Vec<f64>,
     stage_rows: Vec<GroupedStageRow>,
-    stage_members: Vec<Option<usize>>,
+    stage_members: Vec<usize>,
+    stages: Vec<GroupStage>,
 }
 
 struct GroupedStageRow {
@@ -59,25 +74,172 @@ struct GroupedStageRow {
     members: Range<usize>,
 }
 
-impl EntityPlan {
-    pub(crate) fn rows(&self) -> usize {
-        self.passed.len() + self.derived.len()
+/// The block groups and stage rows of one stage, and the units its members span.
+struct GroupStage {
+    units: Range<usize>,
+    blocks: Range<usize>,
+    stage_rows: Range<usize>,
+}
+
+impl GroupStage {
+    fn groups(&self) -> usize {
+        self.blocks.len() + self.stage_rows.len()
+    }
+}
+
+/// A Neumaier sum that remembers a NaN term, NaN then being its value.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CarriedSum {
+    total: NeumaierSum,
+    nan: bool,
+}
+
+impl CarriedSum {
+    pub(crate) const fn new() -> Self {
+        Self {
+            total: NeumaierSum::new(),
+            nan: false,
+        }
     }
 
-    fn fill(&self, rule: BlockRule, src: &[f64], scenarios: usize, dst: &mut [f64]) {
-        for (o, &r) in self.passed.iter().enumerate() {
-            dst[o * scenarios..(o + 1) * scenarios]
-                .copy_from_slice(&src[r * scenarios..(r + 1) * scenarios]);
+    fn add(&mut self, x: f64) {
+        if x.is_nan() {
+            self.nan = true;
+        } else if !self.nan {
+            self.total.add(x);
         }
-        let first = self.passed.len();
-        for (j, row) in self.derived.iter().enumerate() {
-            for s in 0..scenarios {
-                let stage = row.stage_row.map(|r| src[r * scenarios + s]);
-                let terms = row
-                    .blocks
-                    .clone()
-                    .map(|i| (src[self.block_rows[i] * scenarios + s], self.block_hours[i]));
-                dst[(first + j) * scenarios + s] = derive(rule, stage, terms, row.hours);
+    }
+
+    fn value(&self) -> f64 {
+        if self.nan {
+            f64::NAN
+        } else {
+            self.total.total()
+        }
+    }
+}
+
+/// The sums of a grouped table carried across the row tiles of one column tile:
+/// `next` is its first unfinished stage, open when `sums` holds its members so far,
+/// laid out `sums[(c * groups + g) * scenarios + s]`.
+#[derive(Debug, Default)]
+pub(crate) struct GroupCarry {
+    next: usize,
+    open: bool,
+    sums: Vec<CarriedSum>,
+}
+
+impl EntityPlan {
+    pub(crate) fn rows(&self) -> usize {
+        self.passed.len() + self.derived
+    }
+
+    pub(crate) fn units(&self) -> usize {
+        self.units.len()
+    }
+
+    /// The raw rows of unit `u`.
+    pub(crate) fn unit_rows(&self, u: usize) -> usize {
+        match &self.units[u] {
+            Unit::Passed(_) => 1,
+            Unit::Derived(d) => usize::from(d.stage_row.is_some()) + d.blocks.len(),
+        }
+    }
+
+    /// Replaces `rows` by the raw rows of `units`, ascending.
+    pub(crate) fn raw_rows(&self, units: Range<usize>, rows: &mut Vec<usize>) {
+        rows.clear();
+        for unit in &self.units[units] {
+            match unit {
+                Unit::Passed(r) => rows.push(*r),
+                Unit::Derived(d) => {
+                    rows.extend(d.stage_row);
+                    rows.extend_from_slice(&self.block_rows[d.blocks.clone()]);
+                }
+            }
+        }
+        rows.sort_unstable();
+    }
+
+    fn passed_row(&self, raw: usize) -> usize {
+        let o = self.passed.partition_point(|&p| p < raw);
+        debug_assert_eq!(self.passed.get(o), Some(&raw));
+        o
+    }
+
+    fn stage_row(&self, u: usize) -> Option<usize> {
+        match &self.units[u] {
+            Unit::Passed(r) => Some(*r),
+            Unit::Derived(d) => d.stage_row,
+        }
+    }
+
+    /// The positions in `block_rows` of the block rows of `units`.
+    fn block_span(&self, units: Range<usize>) -> Range<usize> {
+        let blocks = |unit: &Unit| match unit {
+            Unit::Passed(_) => None,
+            Unit::Derived(d) => Some(d.blocks.clone()),
+        };
+        let units = &self.units[units];
+        match (
+            units.iter().find_map(blocks),
+            units.iter().rev().find_map(blocks),
+        ) {
+            (Some(first), Some(last)) => first.start..last.end,
+            _ => 0..0,
+        }
+    }
+
+    /// Appends the output rows of `units` in the order [`Self::fill`] writes them.
+    fn outputs(&self, units: Range<usize>, out: &mut Vec<usize>) {
+        for unit in &self.units[units] {
+            match unit {
+                Unit::Passed(r) => out.push(self.passed_row(*r)),
+                Unit::Derived(d) => {
+                    out.extend(
+                        self.block_rows[d.blocks.clone()]
+                            .iter()
+                            .map(|&r| self.passed_row(r)),
+                    );
+                    out.push(d.row);
+                }
+            }
+        }
+    }
+
+    fn fill(&self, units: Range<usize>, rule: BlockRule, tile: &Tile, c: usize, dst: &mut [f64]) {
+        let scenarios = tile.scenarios;
+        let mut o = 0;
+        let pass = |dst: &mut [f64], o: usize, raw: usize| {
+            for (s, x) in dst[o * scenarios..(o + 1) * scenarios]
+                .iter_mut()
+                .enumerate()
+            {
+                *x = tile.value(c, raw, s);
+            }
+        };
+        for unit in &self.units[units] {
+            match unit {
+                Unit::Passed(r) => {
+                    pass(dst, o, *r);
+                    o += 1;
+                }
+                Unit::Derived(d) => {
+                    for &r in &self.block_rows[d.blocks.clone()] {
+                        pass(dst, o, r);
+                        o += 1;
+                    }
+                    let row = o * scenarios;
+                    for s in 0..scenarios {
+                        let stage = d.stage_row.map(|r| tile.value(c, r, s));
+                        let terms = d
+                            .blocks
+                            .clone()
+                            .map(|i| (tile.value(c, self.block_rows[i], s), self.block_hours[i]));
+                        dst[row + s] = derive(rule, stage, terms, d.hours);
+                    }
+                    o += 1;
+                }
             }
         }
     }
@@ -88,32 +250,138 @@ impl GroupedPlan {
         self.block_members.len() + self.stage_rows.len()
     }
 
-    fn fill(&self, rule: BlockRule, src: &[f64], scenarios: usize, dst: &mut [f64]) {
-        for (b, members) in self.block_members.iter().enumerate() {
-            for s in 0..scenarios {
-                dst[b * scenarios + s] = sum(self.members[members.clone()]
-                    .iter()
-                    .map(|&r| src[r * scenarios + s]));
+    fn largest_stage_groups(&self) -> usize {
+        self.stages
+            .iter()
+            .map(GroupStage::groups)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Adds the members of `units` to the sums of `carry` for the tile columns of
+    /// `rules`, and fills `out` with the rows of the stages the tile finishes.
+    #[allow(clippy::too_many_lines)]
+    fn accumulate(
+        &self,
+        entity: &EntityPlan,
+        rules: &[BlockRule],
+        units: Range<usize>,
+        tile: &Tile,
+        carry: &mut GroupCarry,
+        out: &mut TableSeries,
+    ) {
+        let scenarios = tile.scenarios;
+        let blocks = entity.block_span(units.clone());
+        let first = carry.next;
+        let mut last = first;
+        while self
+            .stages
+            .get(last)
+            .is_some_and(|stage| stage.units.end <= units.end)
+        {
+            last += 1;
+        }
+        let open = self
+            .stages
+            .get(last)
+            .is_some_and(|stage| stage.units.start < units.end);
+        out.outputs.clear();
+        for stage in &self.stages[first..last] {
+            out.outputs.extend(stage.blocks.clone());
+            out.outputs.extend(
+                stage
+                    .stage_rows
+                    .clone()
+                    .map(|j| self.block_members.len() + j),
+            );
+        }
+        out.reset(rules.len(), scenarios);
+
+        let mut row = 0;
+        for k in first..last + usize::from(open) {
+            let stage = &self.stages[k];
+            let groups = stage.groups();
+            let width = groups * scenarios;
+            if !(carry.open && k == first) {
+                carry.sums.clear();
+                carry.sums.resize(rules.len() * width, CarriedSum::new());
+            }
+            for (c, &rule) in rules.iter().enumerate() {
+                let sums = &mut carry.sums[c * width..(c + 1) * width];
+                for g in stage.blocks.clone() {
+                    let members = &self.members[self.block_members[g].clone()];
+                    let from = members.partition_point(|&i| i < blocks.start);
+                    let to = members.partition_point(|&i| i < blocks.end);
+                    let at = (g - stage.blocks.start) * scenarios;
+                    for &i in &members[from..to] {
+                        let raw = entity.block_rows[i];
+                        for (s, sum) in sums[at..at + scenarios].iter_mut().enumerate() {
+                            sum.add(tile.value(c, raw, s));
+                        }
+                    }
+                }
+                if rule == BlockRule::Stage {
+                    for (n, j) in stage.stage_rows.clone().enumerate() {
+                        let members = &self.stage_members[self.stage_rows[j].members.clone()];
+                        let from = members.partition_point(|&u| u < units.start);
+                        let to = members.partition_point(|&u| u < units.end);
+                        let at = (stage.blocks.len() + n) * scenarios;
+                        for &u in &members[from..to] {
+                            let sums = &mut sums[at..at + scenarios];
+                            match entity.stage_row(u) {
+                                Some(r) => {
+                                    for (s, sum) in sums.iter_mut().enumerate() {
+                                        sum.add(tile.value(c, r, s));
+                                    }
+                                }
+                                None => sums.iter_mut().for_each(|sum| sum.add(f64::NAN)),
+                            }
+                        }
+                    }
+                }
+                if k < last {
+                    self.finish(stage, rule, sums, row, scenarios, out.column_mut(c));
+                }
+            }
+            if k < last {
+                row += groups;
             }
         }
-        let first = self.block_members.len();
-        for (j, row) in self.stage_rows.iter().enumerate() {
+        carry.next = last;
+        carry.open = open;
+    }
+
+    /// Writes the rows of a finished `stage` from its sums at series row `row`.
+    fn finish(
+        &self,
+        stage: &GroupStage,
+        rule: BlockRule,
+        sums: &[CarriedSum],
+        row: usize,
+        scenarios: usize,
+        dst: &mut [f64],
+    ) {
+        let blocks = stage.blocks.len();
+        for (g, sum) in sums[..blocks * scenarios].iter().enumerate() {
+            dst[row * scenarios + g] = sum.value();
+        }
+        for (n, j) in stage.stage_rows.clone().enumerate() {
+            let stage_row = &self.stage_rows[j];
             for s in 0..scenarios {
-                dst[(first + j) * scenarios + s] = match rule {
-                    BlockRule::Stage => sum(self.stage_members[row.members.clone()]
-                        .iter()
-                        .map(|r| r.map_or(f64::NAN, |r| src[r * scenarios + s]))),
+                let value = match rule {
+                    BlockRule::Stage => sums[(blocks + n) * scenarios + s].value(),
                     BlockRule::Sum | BlockRule::HoursWeightedMean => {
-                        let terms = row
-                            .blocks
-                            .clone()
-                            .map(|b| (dst[b * scenarios + s], self.block_hours[b]));
-                        derive(rule, None, terms, row.hours)
+                        let terms = stage_row.blocks.clone().map(|b| {
+                            let r = row + b - stage.blocks.start;
+                            (dst[r * scenarios + s], self.block_hours[b])
+                        });
+                        derive(rule, None, terms, stage_row.hours)
                     }
                     // No registered column combines "stage, else hwm" with an entity sum
                     // (families.rs registry test).
                     BlockRule::StageElseHoursWeightedMean | BlockRule::NotAggregated => f64::NAN,
                 };
+                dst[(row + blocks + n) * scenarios + s] = value;
             }
         }
     }
@@ -121,14 +389,11 @@ impl GroupedPlan {
 
 /// Neumaier sum, NaN when any term is NaN.
 fn sum(terms: impl Iterator<Item = f64>) -> f64 {
-    let mut total = NeumaierSum::new();
+    let mut total = CarriedSum::new();
     for x in terms {
-        if x.is_nan() {
-            return f64::NAN;
-        }
         total.add(x);
     }
-    total.total()
+    total.value()
 }
 
 /// Hours-weighted mean over (value, hours) terms, NaN when any value is NaN or the
@@ -201,7 +466,7 @@ struct BlockCell {
     bus: i32,
     block: i32,
     entity: usize,
-    row: usize,
+    index: usize,
     hours: f64,
 }
 
@@ -302,20 +567,15 @@ impl AggregationPlan {
             .filter_map(|f| family.rules.iter().find(|r| r.column == f.name()).copied())
             .collect();
         debug_assert_eq!(rules.len(), layout.measures.len());
-        let mut sums_before = vec![0];
-        for rule in &rules {
-            let last = sums_before.last().copied().unwrap_or_default();
-            sums_before.push(last + usize::from(rule.entity == EntityRule::Sum));
-        }
 
         if !family.keys.contains(&"block_id") {
             return Ok(Self {
                 rules,
-                sums_before,
                 entity: EntityPlan {
                     keys: layout.keys.clone(),
                     passed: (0..layout.rows).collect(),
-                    derived: Vec::new(),
+                    units: (0..layout.rows).map(Unit::Passed).collect(),
+                    derived: 0,
                     block_rows: Vec::new(),
                     block_hours: Vec::new(),
                 },
@@ -378,30 +638,36 @@ impl AggregationPlan {
         }
 
         let mut replaced = vec![false; layout.rows];
-        let mut derived = Vec::new();
-        let mut derived_rows = Vec::new();
         for entity in entities.iter().filter(|e| !e.blocks.is_empty()) {
             if let Some(row) = entity.stage_row {
                 replaced[row] = true;
+            }
+        }
+        let mut rows: Vec<usize> = (0..layout.rows).filter(|&r| !replaced[r]).collect();
+        let passed = rows.len();
+        let mut units = Vec::with_capacity(entities.len());
+        for entity in &entities {
+            if entity.blocks.is_empty() {
+                units.push(Unit::Passed(entity.representative));
+                continue;
             }
             let mut hours = NeumaierSum::new();
             for &h in &block_hours[entity.blocks.clone()] {
                 hours.add(h);
             }
-            derived.push(DerivedStageRow {
+            units.push(Unit::Derived(DerivedStageRow {
+                row: rows.len(),
                 stage_row: entity.stage_row,
                 blocks: entity.blocks.clone(),
                 hours: hours.total(),
-            });
-            derived_rows.push(entity.representative);
+            }));
+            rows.push(entity.representative);
         }
-        let mut rows: Vec<usize> = (0..layout.rows).filter(|&r| !replaced[r]).collect();
-        let passed = rows.len();
-        rows.extend(derived_rows);
         let entity_plan = EntityPlan {
             keys: entity_keys(layout, &keys, &rows, passed)?,
             passed: rows[..passed].to_vec(),
-            derived,
+            units,
+            derived: rows.len() - passed,
             block_rows,
             block_hours,
         };
@@ -434,7 +700,6 @@ impl AggregationPlan {
             .transpose()?;
         Ok(Self {
             rules,
-            sums_before,
             entity: entity_plan,
             by_bus,
             system,
@@ -445,9 +710,21 @@ impl AggregationPlan {
         &self.rules
     }
 
-    /// Positions in the by-bus and system tables of the entity-summed measures among `columns`.
-    pub(crate) fn summed_range(&self, columns: Range<usize>) -> Range<usize> {
-        self.sums_before[columns.start]..self.sums_before[columns.end]
+    /// Over the grouped tables, the sum of each one's largest stage group count: the
+    /// block groups and stage rows of one stage it carries across row tiles.
+    pub(crate) fn carried_groups(&self) -> usize {
+        [&self.by_bus, &self.system]
+            .into_iter()
+            .flatten()
+            .map(GroupedPlan::largest_stage_groups)
+            .sum()
+    }
+
+    /// The measure positions of the entity-summed measures, ascending.
+    pub(crate) fn summed_positions(&self) -> Vec<usize> {
+        (0..self.rules.len())
+            .filter(|&m| self.rules[m].entity == EntityRule::Sum)
+            .collect()
     }
 }
 
@@ -468,13 +745,12 @@ fn grouped_plan(
         let bus = bus_of(entity)?;
         stages.push((entity.stage, bus, index));
         for i in entity.blocks.clone() {
-            let row = entity_plan.block_rows[i];
             cells.push(BlockCell {
                 stage: entity.stage,
                 bus,
-                block: keys.block(row).unwrap_or_default(),
+                block: keys.block(entity_plan.block_rows[i]).unwrap_or_default(),
                 entity: index,
-                row,
+                index: i,
                 hours: entity_plan.block_hours[i],
             });
         }
@@ -488,7 +764,7 @@ fn grouped_plan(
     let mut block_keys = Vec::new();
     for run in cells.chunk_by(|a, b| (a.stage, a.bus, a.block) == (b.stage, b.bus, b.block)) {
         let start = members.len();
-        members.extend(run.iter().map(|c| c.row));
+        members.extend(run.iter().map(|c| c.index));
         block_members.push(start..members.len());
         block_hours.push(run[0].hours);
         block_keys.push((run[0].stage, run[0].bus, Some(run[0].block)));
@@ -506,13 +782,26 @@ fn grouped_plan(
             hours.add(h);
         }
         let start = stage_members.len();
-        stage_members.extend(run.iter().map(|&(_, _, e)| entities[e].stage_row));
+        stage_members.extend(run.iter().map(|&(_, _, e)| e));
         stage_rows.push(GroupedStageRow {
             blocks: first..last,
             hours: hours.total(),
             members: start..stage_members.len(),
         });
         stage_keys.push((stage, bus, None));
+    }
+    let mut group_stages = Vec::new();
+    for run in stages.chunk_by(|a, b| a.0 == b.0) {
+        let stage = run[0].0;
+        let units = run.iter().map(|&(_, _, e)| e);
+        let (first, last) = (units.clone().min(), units.max());
+        group_stages.push(GroupStage {
+            units: first.unwrap_or_default()..last.map_or(0, |e| e + 1),
+            blocks: block_keys.partition_point(|k| k.0 < stage)
+                ..block_keys.partition_point(|k| k.0 <= stage),
+            stage_rows: stage_keys.partition_point(|k| k.0 < stage)
+                ..stage_keys.partition_point(|k| k.0 <= stage),
+        });
     }
     block_keys.extend(stage_keys);
     Ok(GroupedPlan {
@@ -522,71 +811,88 @@ fn grouped_plan(
         block_hours,
         stage_rows,
         stage_members,
+        stages: group_stages,
     })
 }
 
-/// The values of one table over the target columns of a tile, laid out
-/// `values[(k * rows + r) * scenarios + s]` for target column `k`, output row `r`
-/// and scenario position `s`, with NaN for null. Target columns are the tile's
-/// measures for the entity table and its entity-summed measures for the others.
+/// The values of one table over the columns of a tile, laid out
+/// `values[(k * rows + i) * scenarios + s]` for tile column `k`, series row `i`,
+/// which is output row `outputs[i]` of the table, and scenario position `s`, with
+/// NaN for null.
 #[derive(Debug, Default)]
 pub(crate) struct TableSeries {
-    pub(crate) rows: usize,
+    pub(crate) outputs: Vec<usize>,
     pub(crate) scenarios: usize,
     pub(crate) values: Vec<f64>,
 }
 
 impl TableSeries {
-    fn reset(&mut self, columns: usize, rows: usize, scenarios: usize) {
-        self.rows = rows;
+    pub(crate) fn rows(&self) -> usize {
+        self.outputs.len()
+    }
+
+    fn reset(&mut self, columns: usize, scenarios: usize) {
         self.scenarios = scenarios;
-        self.values.resize(columns * rows * scenarios, f64::NAN);
+        self.values
+            .resize(columns * self.rows() * scenarios, f64::NAN);
     }
 
     fn column_mut(&mut self, k: usize) -> &mut [f64] {
-        let width = self.rows * self.scenarios;
+        let width = self.rows() * self.scenarios;
         &mut self.values[k * width..(k + 1) * width]
     }
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct TileSeries {
-    pub(crate) entity: TableSeries,
-    pub(crate) by_bus: TableSeries,
-    pub(crate) system: TableSeries,
+/// Fills `out` with the entity table's series of the output rows of `units`, for
+/// every column of `tile`, which holds their raw rows; allocates only while the
+/// buffers grow.
+pub(crate) fn aggregate_entity_tile(
+    plan: &AggregationPlan,
+    units: Range<usize>,
+    tile: &Tile,
+    out: &mut TableSeries,
+) {
+    out.outputs.clear();
+    plan.entity.outputs(units.clone(), &mut out.outputs);
+    out.reset(tile.columns.len(), tile.scenarios);
+    for (c, &m) in tile.columns.iter().enumerate() {
+        plan.entity.fill(
+            units.clone(),
+            plan.rules[m].block,
+            tile,
+            c,
+            out.column_mut(c),
+        );
+    }
 }
 
-/// Fills `out` with the per-scenario series of every table for the columns of
-/// `tile`, allocating only while a buffer grows.
-pub(crate) fn aggregate_tile(plan: &AggregationPlan, tile: &Tile, out: &mut TileSeries) {
-    let scenarios = tile.scenarios;
-    let summed = plan.summed_range(tile.columns.clone());
-    out.entity
-        .reset(tile.columns.len(), plan.entity.rows(), scenarios);
-    out.by_bus.reset(
-        summed.len(),
-        plan.by_bus.as_ref().map_or(0, GroupedPlan::rows),
-        scenarios,
-    );
-    out.system.reset(
-        summed.len(),
-        plan.system.as_ref().map_or(0, GroupedPlan::rows),
-        scenarios,
-    );
-    let width = tile.rows * scenarios;
-    for (c, m) in tile.columns.clone().enumerate() {
-        let rule = plan.rules[m];
-        let src = &tile.values[c * width..(c + 1) * width];
-        plan.entity
-            .fill(rule.block, src, scenarios, out.entity.column_mut(c));
-        if rule.entity == EntityRule::Sum {
-            let k = plan.sums_before[m] - summed.start;
-            if let Some(grouped) = &plan.by_bus {
-                grouped.fill(rule.block, src, scenarios, out.by_bus.column_mut(k));
-            }
-            if let Some(grouped) = &plan.system {
-                grouped.fill(rule.block, src, scenarios, out.system.column_mut(k));
-            }
+/// Adds the members of `units`, the row tile after the one `carry` last saw, to the
+/// sums of the grouped tables for the columns of `tile`, which are all
+/// entity-summed measures, and fills `by_bus` and `system` with the rows of the
+/// stages this tile finishes. `carry` is `[by-bus, system]`, fresh for each column tile.
+pub(crate) fn aggregate_grouped_tile(
+    plan: &AggregationPlan,
+    units: Range<usize>,
+    tile: &Tile,
+    carry: &mut [GroupCarry; 2],
+    by_bus: &mut TableSeries,
+    system: &mut TableSeries,
+) {
+    let rules: Vec<BlockRule> = tile
+        .columns
+        .iter()
+        .map(|&m| {
+            debug_assert_eq!(plan.rules[m].entity, EntityRule::Sum);
+            plan.rules[m].block
+        })
+        .collect();
+    let [by_bus_carry, system_carry] = carry;
+    for (grouped, carry, out) in [
+        (&plan.by_bus, by_bus_carry, by_bus),
+        (&plan.system, system_carry, system),
+    ] {
+        if let Some(grouped) = grouped {
+            grouped.accumulate(&plan.entity, &rules, units.clone(), tile, carry, out);
         }
     }
 }
@@ -602,7 +908,9 @@ mod tests {
     use arrow::record_batch::RecordBatch;
     use novomodelo_core::{Block, EntityId, Stage, SystemBuilder};
 
-    use super::{AggregationPlan, TableSeries, TileSeries, aggregate_tile};
+    use super::{
+        AggregationPlan, GroupCarry, TableSeries, aggregate_entity_tile, aggregate_grouped_tile,
+    };
     use crate::output::statistics::keys::FamilyLayout;
     use crate::output::statistics::tile::Tile;
     use crate::output::statistics::{
@@ -706,24 +1014,33 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct Series {
+        entity: TableSeries,
+        by_bus: TableSeries,
+        system: TableSeries,
+    }
+
     fn tile(
         columns: Range<usize>,
         rows: usize,
         scenarios: usize,
         value: impl Fn(usize, usize, usize) -> f64,
     ) -> Tile {
-        let values = columns
-            .clone()
-            .flat_map(|m| {
+        let values = (0..scenarios)
+            .flat_map(|s| {
                 let value = &value;
-                (0..rows).flat_map(move |r| (0..scenarios).map(move |s| value(m, r, s)))
+                columns
+                    .clone()
+                    .flat_map(move |m| (0..rows).map(move |r| value(m, r, s)))
             })
             .collect();
         Tile {
-            columns,
+            columns: columns.collect(),
             rows,
             scenarios,
             values,
+            slot: (0..).take(rows).collect(),
         }
     }
 
@@ -731,10 +1048,25 @@ mod tests {
         layout: &FamilyLayout,
         context: &StatisticsContext,
         tile: &Tile,
-    ) -> (AggregationPlan, TileSeries) {
+    ) -> (AggregationPlan, Series) {
         let plan = AggregationPlan::new(layout, context).expect("the plan builds");
-        let mut out = TileSeries::default();
-        aggregate_tile(&plan, tile, &mut out);
+        let mut out = Series::default();
+        let units = 0..plan.entity.units();
+        aggregate_entity_tile(&plan, units.clone(), tile, &mut out.entity);
+        if tile
+            .columns
+            .iter()
+            .all(|&m| plan.summed_positions().contains(&m))
+        {
+            aggregate_grouped_tile(
+                &plan,
+                units,
+                tile,
+                &mut <[GroupCarry; 2]>::default(),
+                &mut out.by_bus,
+                &mut out.system,
+            );
+        }
         (plan, out)
     }
 
@@ -757,7 +1089,12 @@ mod tests {
     }
 
     fn at(series: &TableSeries, k: usize, row: usize) -> &[f64] {
-        let start = (k * series.rows + row) * series.scenarios;
+        let i = series
+            .outputs
+            .iter()
+            .position(|&o| o == row)
+            .expect("the output row is in the series");
+        let start = (k * series.rows() + i) * series.scenarios;
         &series.values[start..start + series.scenarios]
     }
 

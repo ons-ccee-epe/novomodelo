@@ -1,5 +1,5 @@
+use novomodelo_sddp::scenario_result_channel;
 use std::fmt::Debug;
-use std::sync::mpsc;
 
 use novomodelo_io::Config;
 use novomodelo_io::config::{
@@ -362,7 +362,7 @@ fn record_run(
                 panic!("{label}: create_workspace_pool must succeed: {error:?}")
             });
         let capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(capacity);
+        let (result_tx, result_rx) = scenario_result_channel(capacity);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(

@@ -201,14 +201,6 @@ UnusedStoredBases::Rows = stored bases not used: 3 of 12 do not fit the current 
 UnusedStoredBases::BasicCount = stored bases not used: 3 of 12 do not fit the current LP (first: node 4, 26 basic entries for 25 rows); a stored basis is used only when its column count equals the LP's, its row count equals the LP's template rows plus its recorded cut rows, its basic count equals its row count, and every recorded cut-row slot holds a loaded cut; the policy was trained on a different LP
 UnusedStoredBases::UnmappedSlot = stored bases not used: 3 of 12 do not fit the current LP (first: node 4, a cut row at slot 9, which holds no loaded cut); a stored basis is used only when its column count equals the LP's, its row count equals the LP's template rows plus its recorded cut rows, its basic count equals its row count, and every recorded cut-row slot holds a loaded cut; the policy was trained on a different LP
 
-# case: statistics-warning
-ExcludedScenarios::OneScenario = statistics exclude scenario 3, which lacks an output file that other scenarios have
-ExcludedScenarios::Scenarios = statistics exclude scenarios 1, 3, which lack an output file that other scenarios have
-ExcludedScenarios::OneForwardPass = statistics of iteration 2 exclude forward pass 1, which lacks an output file that other forward passes have
-ExcludedScenarios::ForwardPasses = statistics of iteration 2 exclude forward passes 0, 1, which lack an output file that other forward passes have
-AbsentFamily::Simulation = no scenario has an output file in violations/generic, so its statistics table is not written
-AbsentFamily::ForwardPasses = no forward pass of iteration 2 has an output file in pumping_stations, so its statistics table is not written
-
 # case: inflow-residual-warning
 NonpositiveSeasonalMeans = modeling.inflow_residual.distribution = "lognormal_3p": the seasonal mean inflow is <= 0 at Hydro "Furnas" (id=0) (seasons 0-2, 5; stage 7), Hydro "Sobradinho" (id=1) (season 3), and 2 more; there the inflow takes the normal residual whenever its conditional mean is not positive
 NonpositiveSeasonalMeans::Single = modeling.inflow_residual.distribution = "lognormal_3p": the seasonal mean inflow is <= 0 at Hydro "Itaipu" (id=4) (stage 2); there the inflow takes the normal residual whenever its conditional mean is not positive

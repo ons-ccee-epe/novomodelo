@@ -8,7 +8,6 @@ use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::Diagnostic;
 use novomodelo_io::{
     ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason, StatisticsError,
-    StatisticsWarning,
 };
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
@@ -602,8 +601,8 @@ impl SummaryText for En {
         format!("({n_scenarios} scenarios)")
     }
 
-    fn simulation_completed_failed(&self, completed: u32, failed: u32) -> String {
-        format!("  Completed: {completed}  Failed: {failed}")
+    fn simulation_completed(&self, completed: u32) -> String {
+        format!("  Completed: {completed}")
     }
 
     fn simulation_expected_cost(&self, mean: f64, ci95: f64, std_dev: f64) -> String {
@@ -642,6 +641,7 @@ impl SummaryText for En {
     }
 
     const OUTPUT_WRITTEN_LABEL: &'static str = "Output written to";
+    const STATISTICS_WRITTEN_LABEL: &'static str = "Statistics written to";
 
     fn output_write_duration(&self, write_secs: f64) -> String {
         format!("({}s)", self.num_fixed(write_secs, 1))
@@ -808,26 +808,28 @@ impl ErrorText for En {
         format!("re-raising signal {signal} failed: {err}")
     }
 
-    fn post_write_reconcile_error(&self, err: impl Display) -> String {
-        format!("post-write reconcile error: {err}")
+    fn rank_agreement_error(&self, err: impl Display) -> String {
+        format!("rank agreement error: {err}")
+    }
+
+    fn output_dir_not_shared(&self, output_dir: impl Display) -> String {
+        format!(
+            "rank 0 wrote a file under {output_dir} that another rank cannot read: \
+             --output must name a directory every rank shares"
+        )
     }
 
     const SIMULATION_DRAIN_PANICKED: &'static str = "simulation drain thread panicked";
     const SIMULATION_PEER_FAILED: &'static str =
         "a peer rank failed simulation; failing on every rank in lockstep";
+    const SETUP_PEER_FAILED: &'static str =
+        "a peer rank failed to load the case or the policy; failing on every rank in lockstep";
+    const PEER_RANK_CONTEXT: &'static str = "another rank";
     const SIMULATION_PATH_CONTEXT: &'static str = "simulation path";
     const SIMULATION_SOLVER_STATS_CONTEXT: &'static str = "simulation solver stats";
 
     fn simulation_pool_init_failed(&self, solver: impl Display, err: impl Display) -> String {
         format!("{solver} initialisation failed for simulation pool: {err}")
-    }
-
-    fn simulation_write_error(&self, err: impl Display) -> String {
-        format!("simulation write error: {err}")
-    }
-
-    fn simulation_reconcile_error(&self, err: impl Display) -> String {
-        format!("simulation outcome reconcile error: {err}")
     }
 
     fn post_simulation_barrier_error(&self, err: impl Display) -> String {
@@ -899,10 +901,6 @@ impl ErrorText for En {
             "{what} differs across MPI ranks (fingerprints {min:#018x} to {max:#018x}); \
              every rank must build the same {what} from the same inputs"
         )
-    }
-
-    fn pre_training_export_reconcile_error(&self, err: impl Display) -> String {
-        format!("pre-training export reconcile error: {err}")
     }
 
     fn post_export_barrier_error(&self, err: impl Display) -> String {
@@ -1161,6 +1159,8 @@ impl CommandText for En {
         "Training disabled, simulation disabled \u{2014} nothing to do.";
     const WRITING_TRAINING_OUTPUTS: &'static str = "Writing training outputs...";
     const WRITING_SIMULATION_OUTPUTS: &'static str = "Writing simulation outputs...";
+    const WRITING_SIMULATION_STATISTICS: &'static str = "Writing simulation statistics...";
+    const WRITING_FORWARD_PASS_STATISTICS: &'static str = "Writing forward-pass statistics...";
 
     fn training_failed_partial_outputs(
         &self,
@@ -1204,6 +1204,14 @@ impl CommandText for En {
         format!("Loading case: {path}")
     }
 
+    fn no_statistics_source(&self, output_dir: impl Display) -> String {
+        format!("no completed simulation or training with a forward-pass export under {output_dir}")
+    }
+
+    fn statistics_source_skipped(&self, tree: impl Display) -> String {
+        format!("{tree} not found: skipped")
+    }
+
     fn boundary_inflow_lag_depth(&self, depth: u32) -> String {
         format!("Boundary policy: inflow-lag depth {depth}")
     }
@@ -1223,10 +1231,14 @@ impl HelpText for En {
     const RUN_ABOUT: &'static str = "Load a case directory, train a policy, and run simulation";
     const VALIDATE_ABOUT: &'static str =
         "Validate a case directory and print a structured diagnostic report";
+    const STATISTICS_ABOUT: &'static str =
+        "Rebuild the statistics trees of an existing run directory without solving";
     const SCHEMA_ABOUT: &'static str = "Manage JSON Schema files for case directory input types";
     const VERSION_ABOUT: &'static str = "Print version, solver backend, and build information";
     const RUN_CASE_DIR_HELP: &'static str =
         "Path to the case directory containing the input data files";
+    const STATISTICS_CASE_DIR_HELP: &'static str =
+        "Path to the case directory the run was made from";
     const RUN_OUTPUT_HELP: &'static str =
         "Output directory for results (defaults to `<CASE_DIR>/output/`)";
     const RUN_QUIET_HELP: &'static str =
@@ -1284,10 +1296,6 @@ impl PayloadText for En {
     }
 
     fn policy_load_warning(&self, warning: &PolicyLoadWarning) -> String {
-        warning.to_string()
-    }
-
-    fn statistics_warning(&self, warning: &StatisticsWarning) -> String {
         warning.to_string()
     }
 

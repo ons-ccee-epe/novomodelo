@@ -792,6 +792,7 @@ mod basis_reconstruct_churn {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::{SimulationSelection, TrainingSelection};
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -1337,7 +1338,7 @@ mod basis_reconstruct_churn {
             .expect("simulation workspace pool must build");
 
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
         // Drain results on a background thread to avoid channel backpressure.
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().count());
@@ -5173,8 +5174,8 @@ mod simulation_cut_set {
     //! has one set.
     use novomodelo_io::constraints::ScenarioLayer;
 
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
-    use std::sync::mpsc;
 
     use novomodelo_core::scenario::ScenarioSource;
     use novomodelo_io::Config;
@@ -5271,7 +5272,7 @@ mod simulation_cut_set {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("simulation workspace pool must build");
         let (result_tx, result_rx) =
-            mpsc::sync_channel(setup.simulation_config.io_channel_capacity.max(1));
+            scenario_result_channel(setup.simulation_config.io_channel_capacity.max(1));
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         let run = setup

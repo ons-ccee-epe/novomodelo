@@ -873,7 +873,7 @@ mod anticipated_simulation_ring_buffer {
 
     use crate::common::row_layout;
     use novomodelo_io::config::{SimulationSelection, TrainingSelection};
-    use std::sync::mpsc;
+    use novomodelo_sddp::scenario_result_channel;
 
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
@@ -1190,7 +1190,7 @@ mod anticipated_simulation_ring_buffer {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -1299,7 +1299,7 @@ mod anticipated_simulation_ring_buffer {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         let _sim_run = setup
@@ -2045,8 +2045,8 @@ mod d37_anticipated_commissioning_simulation {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
-    use std::sync::mpsc;
 
     use novomodelo_core::scenario::ScenarioSource;
     use novomodelo_io::config::SimulationConfig;
@@ -2149,7 +2149,7 @@ mod d37_anticipated_commissioning_simulation {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         setup

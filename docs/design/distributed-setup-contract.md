@@ -60,8 +60,9 @@ directory and sees the contents rank 0 loaded.
 Nothing checks this at run time: no step compares the files the ranks read.
 
 - A non-root rank that cannot read the directory, or lacks a file that
-  `validate_structure` requires, fails in `load_artifacts_for_hydro_models` and
-  the job aborts (see "Failures before the checks").
+  `validate_structure` requires, fails in `load_artifacts_for_hydro_models`,
+  and every rank leaves with that rank's exit code (see "Failures before the
+  checks").
 - A non-root rank that sees other `system/` hydro files builds other hydro models
   and stage LP templates. The hydro models are a checked artifact, so setup refuses
   the run when their fingerprints differ (see "How ranks prove agreement").
@@ -122,9 +123,12 @@ largest fingerprints in hexadecimal, and says that every rank must build the sam
 artifact from the same inputs. A failed exchange also returns a
 `CliError::Internal`, carrying the communication error; it names no artifact,
 since the one exchange carries them all.
-`execute` (`crates/novomodelo-cli/src/commands/run/mod.rs`) prints the rank and
-the error, then aborts the communicator with the error's exit code
-(`CliError::exit_code` in `crates/novomodelo-cli/src/error.rs`). The user-facing
+Every rank holds the same mismatch error, so `execute`
+(`crates/novomodelo-cli/src/commands/run/mod.rs`) prints the rank and the error
+on every rank and leaves through the normal error path, with no `MPI_Abort`. A
+failed exchange is one rank's error: `execute` prints it and aborts the
+communicator with its exit code (`CliError::exit_code` in
+`crates/novomodelo-cli/src/error.rs`). The user-facing
 error-code reference owns the exit code and the wording.
 
 The tests that pin this behavior:
@@ -168,15 +172,19 @@ The tests that pin this behavior:
 
 ### Failures before the checks
 
-When rank 0's load fails, rank 0 still enters every broadcast, with nothing to
-send. `broadcast_value` then sends a zero length, and each non-root rank reads it
-as rank 0's failure. Every rank leaves the broadcasts with an error, so no rank is
-left waiting on a peer. Rank 0 returns its own load error after the last
-broadcast.
+When rank 0's load fails, every rank agrees on rank 0's exit code before the
+broadcasts, and no rank enters them. Rank 0 returns its own load error and every
+other rank a peer failure with the same exit code, so every rank leaves through
+the normal error path, with no `MPI_Abort`.
 
-A rank that fails after the broadcasts, in its stochastic reconstruction or its
-hydro preprocessing, reports to no peer. `execute` aborts the communicator with
-that error's exit code, which ends the ranks waiting in the next collective.
+A rank that fails after the broadcasts, in its stochastic reconstruction, its
+hydro preprocessing or `build_study_setup`, issues no collective before it
+fails. Every rank agrees on one exit code right after that block and before the
+fingerprint check: the failing rank returns its own error and every other rank a
+peer failure with the same exit code, so every rank leaves through the normal
+error path, with no `MPI_Abort`. A failed broadcast, or a failure inside any
+other collective, is one rank's error: `execute` aborts the communicator with
+its exit code, which ends the ranks waiting in that collective.
 
 ## Loader asymmetry
 

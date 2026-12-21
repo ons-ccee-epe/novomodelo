@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
+use crate::simulation::scenario_result_channel;
 use novomodelo_io::config::InflowResidualDistribution;
 use std::collections::HashMap;
-use std::sync::mpsc;
 
 use novomodelo_comm::{CommData, CommError, Communicator, ReduceOp};
 use novomodelo_core::WorkerPhaseTimings;
@@ -623,7 +623,7 @@ fn simulation_load_patches_applied() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(4);
+    let (tx, _rx) = scenario_result_channel(4);
 
     let mut workspaces = single_workspace_with_load_buses(solver, n_load_buses);
 
@@ -783,7 +783,7 @@ fn simulation_no_load_buses_patches_only_inflow_rows() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(4);
+    let (tx, _rx) = scenario_result_channel(4);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -895,7 +895,7 @@ fn simulation_reports_the_declared_stage_ids_of_the_study() {
     let solver = MockSolver::always_ok(test_support::hydro_only_bus_solution(100.0, 30.0));
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
-    let (tx, rx) = mpsc::sync_channel(4);
+    let (tx, rx) = scenario_result_channel(4);
     let mut workspaces = single_workspace(solver);
 
     let hprod = hydro_productivities_1hydro(n_stages);
@@ -967,7 +967,8 @@ fn simulation_reports_the_declared_stage_ids_of_the_study() {
     )
     .unwrap();
 
-    let scenarios: Vec<_> = rx.try_iter().collect();
+    drop(tx);
+    let scenarios: Vec<_> = rx.into_iter().collect();
     assert_eq!(scenarios.len(), 1);
     let stage_ids: Vec<u32> = scenarios[0].stages.iter().map(|s| s.stage_id).collect();
     assert_eq!(stage_ids, [10, 20]);
@@ -999,7 +1000,7 @@ fn simulation_state_set_profile_reaches_current_profile_after_run() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(4);
+    let (tx, _rx) = scenario_result_channel(4);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -1121,7 +1122,7 @@ fn loaded_template(
     let initial_state = vec![50.0_f64];
     let solver = MockSolver::always_ok(test_support::hydro_only_bus_solution(100.0, 30.0));
     let entity_counts = entity_counts_1_hydro();
-    let (tx, _rx) = mpsc::sync_channel(4);
+    let (tx, _rx) = scenario_result_channel(4);
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
     let mut workspaces = single_workspace(solver);
@@ -1273,7 +1274,7 @@ fn simulation_inflow_extraction_unaffected() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(4);
+    let (tx, _rx) = scenario_result_channel(4);
 
     let mut workspaces = single_workspace_with_load_buses(solver, n_load_buses);
 
@@ -1511,7 +1512,7 @@ fn simulation_truncation_keeps_the_raw_rhs_and_fixes_the_slack_bounds() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(16);
+    let (tx, _rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -1638,7 +1639,7 @@ fn simulation_none_method_produces_raw_negative_noise() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(16);
+    let (tx, _rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -1739,9 +1740,9 @@ fn simulation_none_method_produces_raw_negative_noise() {
 // which distinguishes the converged theta and so catches a wrong (frozen)
 // template load.
 mod dcs_simulation {
+    use crate::simulation::scenario_result_channel;
     use novomodelo_io::config::InflowResidualDistribution;
     use std::collections::HashMap;
-    use std::sync::mpsc;
 
     use novomodelo_core::scenario::SamplingScheme;
     use novomodelo_solver::{ActiveSolver, StageTemplate};
@@ -2013,7 +2014,7 @@ mod dcs_simulation {
             dcs,
         };
 
-        let (tx, _rx) = mpsc::sync_channel(4);
+        let (tx, _rx) = scenario_result_channel(4);
         let diversion: HashMap<novomodelo_core::EntityId, Vec<usize>> = HashMap::new();
         let output = SimulationOutputSpec {
             result_tx: &tx,
@@ -2188,9 +2189,9 @@ mod dcs_simulation {
 /// so a residual shift reintroduced in either path diverges the captured
 /// trajectories or trips that assert.
 mod anticipated_ring_matches_forward_propagation {
+    use crate::simulation::scenario_result_channel;
     use novomodelo_io::config::InflowResidualDistribution;
     use std::collections::HashMap;
-    use std::sync::mpsc;
 
     use novomodelo_core::scenario::SamplingScheme;
     use novomodelo_solver::{
@@ -2445,7 +2446,7 @@ mod anticipated_ring_matches_forward_propagation {
         let hprod: Vec<Vec<f64>> = vec![Vec::new(); N_STAGES];
         let ec = EnergyConversionSet::new(Vec::new(), Vec::new(), &[], N_STAGES);
         let diversion: HashMap<novomodelo_core::EntityId, Vec<usize>> = HashMap::new();
-        let (tx, _rx) = mpsc::sync_channel(N_STAGES);
+        let (tx, _rx) = scenario_result_channel(N_STAGES);
         let output = SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
@@ -2753,8 +2754,8 @@ fn map_sim_solver_error_non_finite_constraint_reports_the_declared_ids() {
 }
 
 mod scenario_assembly {
+    use crate::simulation::scenario_result_channel;
     use std::collections::HashMap;
-    use std::sync::mpsc;
 
     use super::super::{SimulationOutputSpec, dispatch_scenario_result};
     use crate::setup::{ExtendedStageDates, NodeId};
@@ -2811,7 +2812,7 @@ mod scenario_assembly {
             diverted_inflow_m3s: None,
             diverted_outflow_m3s: None,
             incremental_inflow_m3s: Some(0.0),
-            inflow_m3s: Some(0.0),
+            total_inflow_m3s: Some(0.0),
             storage_initial_hm3: Some(0.0),
             storage_final_hm3: Some(0.0),
             generation_mw: Some(0.0),
@@ -2890,7 +2891,7 @@ mod scenario_assembly {
             upstream_hydro_id: 1,
             travel_time_hours: 1440.0,
         }];
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, rx) = scenario_result_channel(1);
         let output = SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
@@ -2936,7 +2937,8 @@ mod scenario_assembly {
             stages.clone(),
         );
         let compact = dispatch_scenario_result(&output, 7, 99.0, stages).unwrap();
-        let sent = rx.try_recv().unwrap();
+        drop(tx);
+        let sent = rx.recv().unwrap();
 
         assert_eq!(sent, assembled);
         assert_eq!(compact, (7, 99.0, sent.per_category_costs.clone()));

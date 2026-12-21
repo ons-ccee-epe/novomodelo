@@ -6,13 +6,12 @@
 //! loaded checkpoint round-trips: load -> edit -> write. `season_manifest` and
 //! `graph_manifest` round-trip.
 
-use std::borrow::Cow;
-use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyString};
 
 use novomodelo_io::{
     BasisEntry, CheckpointManifest, ENTITY_SLOT_DATE_SENTINEL, EntitySlot, FORMAT_VERSION,
@@ -87,8 +86,13 @@ pub(crate) struct PyCutRecord {
     /// Inflow-lag gradient terms keyed by hydro id (`hydro_id -> [coef_by_depth]`,
     /// index `0` = lag depth 1). Requires the top-level `inflow_lag_depth`; empty
     /// (the default) leaves the checkpoint byte-identical.
-    #[pyo3(default)]
-    inflow_lag_coefficients: HashMap<i32, Vec<f64>>,
+    #[pyo3(default, from_py_with = lag_coefficients_dict)]
+    inflow_lag_coefficients: Option<Py<PyDict>>,
+}
+
+/// Refuses `None`, which a plain `Option<Py<PyDict>>` field would read as absent.
+fn lag_coefficients_dict(value: &Bound<'_, PyAny>) -> PyResult<Option<Py<PyDict>>> {
+    Ok(Some(value.cast::<PyDict>()?.clone().unbind()))
 }
 
 #[derive(Debug, FromPyObject)]
@@ -460,9 +464,66 @@ fn reject_retired_checkpoint_keys(
     Ok(())
 }
 
+/// Extract one lag entry as the `HashMap<i32, Vec<f64>>` field it replaces did:
+/// the value is any non-`str` object that passes `PySequence_Check`, which
+/// admits numpy arrays where a `PySequence` downcast does not.
+fn extract_lag_entry(
+    hydro_id: &Bound<'_, PyAny>,
+    lag: &Bound<'_, PyAny>,
+    values: &mut Vec<f64>,
+) -> PyResult<i32> {
+    let hydro_id = hydro_id.extract()?;
+    // SAFETY: `lag` is a live object and the GIL is held.
+    let is_sequence = unsafe { pyo3::ffi::PySequence_Check(lag.as_ptr()) } != 0;
+    if lag.is_instance_of::<PyString>() || !is_sequence {
+        return Err(PyTypeError::new_err(format!(
+            "cannot extract '{}' as a sequence of floats",
+            lag.get_type().name()?
+        )));
+    }
+    values.clear();
+    for item in lag.try_iter()? {
+        values.push(item?.extract()?);
+    }
+    Ok(hydro_id)
+}
+
+/// Call `visit` with each `(hydro id, values)` entry of one cut's lag dict,
+/// `values` being the reused buffer. A failed extraction is a `TypeError`.
+fn visit_lag_coefficients(
+    lag_coefficients: &Bound<'_, PyDict>,
+    values: &mut Vec<f64>,
+    mut visit: impl FnMut(i32, &[f64]) -> PyResult<()>,
+) -> PyResult<()> {
+    for (hydro_id, lag) in lag_coefficients.iter() {
+        let hydro_id = extract_lag_entry(&hydro_id, &lag, values).map_err(|source| {
+            PyTypeError::new_err(format!(
+                "failed to extract inflow_lag_coefficients: {source}"
+            ))
+        })?;
+        visit(hydro_id, values)?;
+    }
+    Ok(())
+}
+
+/// Extract every lag dict ahead of the other checks, so a malformed one raises
+/// its `TypeError` first, as it did when the dict was extracted with its cut.
+fn validate_lag_coefficients(py: Python<'_>, stage_cuts: &[PyStageCutsPayload]) -> PyResult<()> {
+    let mut values = Vec::new();
+    for lag_coefficients in stage_cuts
+        .iter()
+        .flat_map(|sc| &sc.cuts)
+        .filter_map(|cut| cut.inflow_lag_coefficients.as_ref())
+    {
+        visit_lag_coefficients(lag_coefficients.bind(py), &mut values, |_, _| Ok(()))?;
+    }
+    Ok(())
+}
+
 /// Reject `inflow_lag_coefficients` supplied without a positive
 /// `inflow_lag_depth` — they would be silently dropped.
 fn reject_unreserved_lag_coefficients(
+    py: Python<'_>,
     stage_cuts: &[PyStageCutsPayload],
     reserve_depth: Option<u32>,
 ) -> PyResult<()> {
@@ -471,7 +532,11 @@ fn reject_unreserved_lag_coefficients(
     }
     for sc in stage_cuts {
         for cut in &sc.cuts {
-            if !cut.inflow_lag_coefficients.is_empty() {
+            if cut
+                .inflow_lag_coefficients
+                .as_ref()
+                .is_some_and(|lag_coefficients| !lag_coefficients.bind(py).is_empty())
+            {
                 return Err(PyValueError::new_err(format!(
                     "stage {} cut at slot {}: inflow_lag_coefficients supplied without \
                      inflow_lag_depth; pass inflow_lag_depth=N to reserve the lag slots",
@@ -483,53 +548,59 @@ fn reject_unreserved_lag_coefficients(
     Ok(())
 }
 
-/// Owns the manifest and coefficients so borrowed [`StageCutsPayload`]/[`PolicyCutRecord`]
-/// views can reference them (reservation widens coefficients, requiring owned storage;
-/// no-reservation borrows `sc.cuts[*].coefficients` directly).
-struct StageCutsData<'a> {
+/// Owns a stage's manifest so the borrowed [`StageCutsPayload`] views can
+/// reference it. Under a reservation, the stage's cut coefficients are widened in place.
+struct StageCutsData {
     manifest: Vec<EntitySlot>,
-    coefficients: Vec<Cow<'a, [f64]>>,
     state_dimension: u32,
 }
 
-/// Convert one stage's manifest and coefficients to owned form, reserving the
-/// canonical `HydroInflowLag` slots when `reserve_depth` is set.
-fn build_stage_cuts_data(
-    sc: &PyStageCutsPayload,
-    reserve_depth: Option<u32>,
-) -> PyResult<StageCutsData<'_>> {
-    let manifest: Vec<EntitySlot> = sc.entity_manifest.iter().map(EntitySlot::from).collect();
-    match reserve_depth {
-        Some(depth) => {
-            let coefficients: Vec<Vec<f64>> =
-                sc.cuts.iter().map(|c| c.coefficients.clone()).collect();
-            let cut_lag: Vec<HashMap<i32, Vec<f64>>> = sc
-                .cuts
-                .iter()
-                .map(|c| c.inflow_lag_coefficients.clone())
-                .collect();
-            let reserved =
-                reserve_boundary_inflow_lag_slots(&manifest, &coefficients, &cut_lag, depth)
-                    .map_err(|e| match e {
-                        SddpError::Validation(reason) => PyValueError::new_err(reason.to_string()),
-                        other => PyValueError::new_err(other.to_string()),
-                    })?;
-            Ok(StageCutsData {
-                manifest: reserved.manifest,
-                coefficients: reserved.coefficients.into_iter().map(Cow::Owned).collect(),
-                state_dimension: reserved.state_dimension,
-            })
-        }
-        None => Ok(StageCutsData {
-            manifest,
-            coefficients: sc
-                .cuts
-                .iter()
-                .map(|c| Cow::Borrowed(c.coefficients.as_slice()))
-                .collect(),
-            state_dimension: sc.state_dimension,
-        }),
+fn reservation_error(error: SddpError) -> PyErr {
+    match error {
+        SddpError::Validation(reason) => PyValueError::new_err(reason.to_string()),
+        other => PyValueError::new_err(other.to_string()),
     }
+}
+
+/// Convert one stage's manifest to owned form. When `reserve_depth` is set, widen
+/// each cut's coefficients in place with the canonical `HydroInflowLag` slots and
+/// place its `inflow_lag_coefficients` there, dropping each dict once placed.
+fn build_stage_cuts_data(
+    py: Python<'_>,
+    sc: &mut PyStageCutsPayload,
+    reserve_depth: Option<u32>,
+) -> PyResult<StageCutsData> {
+    let manifest: Vec<EntitySlot> = sc.entity_manifest.iter().map(EntitySlot::from).collect();
+    let Some(depth) = reserve_depth else {
+        return Ok(StageCutsData {
+            manifest,
+            state_dimension: sc.state_dimension,
+        });
+    };
+    let reservation =
+        reserve_boundary_inflow_lag_slots(&manifest, depth).map_err(reservation_error)?;
+    let mut lag_values = Vec::new();
+    for (index, cut) in sc.cuts.iter_mut().enumerate() {
+        reservation
+            .widen(&mut cut.coefficients)
+            .map_err(reservation_error)?;
+        let Some(lag_coefficients) = cut.inflow_lag_coefficients.take() else {
+            continue;
+        };
+        visit_lag_coefficients(
+            lag_coefficients.bind(py),
+            &mut lag_values,
+            |hydro_id, values| {
+                reservation
+                    .place_lag(index, &mut cut.coefficients, hydro_id, values)
+                    .map_err(reservation_error)
+            },
+        )?;
+    }
+    Ok(StageCutsData {
+        manifest: reservation.manifest().to_vec(),
+        state_dimension: reservation.state_dimension(),
+    })
 }
 
 /// Write a policy checkpoint from plain Python dicts/sequences to `path`.
@@ -590,7 +661,8 @@ pub fn write_policy_checkpoint(
     inflow_lag_depth: Option<u32>,
 ) -> PyResult<()> {
     reject_retired_checkpoint_keys(stage_cuts, stage_bases)?;
-    let stage_cuts: Vec<PyStageCutsPayload> = stage_cuts.extract()?;
+    let mut stage_cuts: Vec<PyStageCutsPayload> = stage_cuts.extract()?;
+    validate_lag_coefficients(py, &stage_cuts)?;
     let stage_bases: Vec<PyBasisRecord> = stage_bases
         .map(PyAnyMethods::extract)
         .transpose()?
@@ -602,10 +674,10 @@ pub fn write_policy_checkpoint(
     reject_unreceived_basis_store(&metadata.producer, &stage_bases)?;
 
     let reserve_depth = inflow_lag_depth.filter(|&n| n > 0);
-    reject_unreserved_lag_coefficients(&stage_cuts, reserve_depth)?;
-    let stage_data: Vec<StageCutsData<'_>> = stage_cuts
-        .iter()
-        .map(|sc| build_stage_cuts_data(sc, reserve_depth))
+    reject_unreserved_lag_coefficients(py, &stage_cuts, reserve_depth)?;
+    let stage_data: Vec<StageCutsData> = stage_cuts
+        .iter_mut()
+        .map(|sc| build_stage_cuts_data(py, sc, reserve_depth))
         .collect::<PyResult<_>>()?;
 
     let metadata = metadata.into_manifest()?;
@@ -613,17 +685,15 @@ pub fn write_policy_checkpoint(
     let written = py.detach(|| -> PyResult<Result<(), OutputError>> {
         let cut_records: Vec<Vec<PolicyCutRecord<'_>>> = stage_cuts
             .iter()
-            .zip(&stage_data)
-            .map(|(sc, data)| {
+            .map(|sc| {
                 sc.cuts
                     .iter()
-                    .zip(&data.coefficients)
-                    .map(|(c, coefficients)| PolicyCutRecord {
+                    .map(|c| PolicyCutRecord {
                         slot_index: c.slot_index,
                         iteration: c.iteration,
                         forward_pass_index: c.forward_pass_index,
                         intercept: c.intercept,
-                        coefficients,
+                        coefficients: &c.coefficients,
                         is_active: c.is_active,
                         scored: c.scored,
                         active_count: c.active_count,

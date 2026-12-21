@@ -21,6 +21,20 @@ fn novomodelo() -> Command {
 }
 
 #[test]
+fn golden_help_statistics() {
+    let output = novomodelo()
+        .args(["--color", "never", "statistics", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_golden(
+        "e2e/help-statistics.stdout",
+        &String::from_utf8(output.stdout).unwrap(),
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
 fn help_exits_0_and_lists_subcommands() {
     novomodelo()
         .arg("--help")

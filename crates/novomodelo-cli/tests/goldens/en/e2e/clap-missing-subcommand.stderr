@@ -1,5 +1,5 @@
 error: 'novomodelo' requires a subcommand but one was not provided
-  [subcommands: init, run, validate, schema, version, help]
+  [subcommands: init, run, statistics, validate, schema, version, help]
 
 Usage: novomodelo [OPTIONS] <COMMAND>
 

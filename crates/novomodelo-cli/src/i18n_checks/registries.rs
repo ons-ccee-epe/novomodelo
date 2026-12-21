@@ -7,8 +7,8 @@ use novomodelo_core::{EntityId, EntityLabel, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::validation::{DataReadKind, EntityLocator};
 use novomodelo_io::{
-    ConstraintReason, JsonSyntaxError, LoadError, OutputError, ParseDetail, SchemaReason,
-    StateFamily, StatisticsError, StatisticsWarning,
+    ConstraintReason, JsonSyntaxError, LoadError, NonFiniteColumn, OutputError, ParseDetail,
+    SchemaReason, StateFamily, StatisticsError,
 };
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
@@ -112,10 +112,6 @@ pub(super) fn dropped_detail_in_every_family() -> DroppedSourceDetail {
 
 pub(super) fn policy_load_warning_sample(name: &str) -> PolicyLoadWarning {
     named_sample(PolicyLoadWarning::samples(), name)
-}
-
-pub(super) fn statistics_warning_sample(name: &str) -> StatisticsWarning {
-    named_sample(StatisticsWarning::samples(), name)
 }
 
 pub(super) fn inflow_residual_warning_sample(name: &str) -> InflowResidualWarning {
@@ -286,7 +282,24 @@ pub(super) fn load_error_samples() -> Vec<(&'static str, LoadError)> {
     ]
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn statistics_error_samples() -> Vec<(&'static str, StatisticsError)> {
+    let non_finite_columns = || {
+        vec![
+            NonFiniteColumn {
+                family: "buses".to_string(),
+                column: "load_mw".to_string(),
+                scenario_ids: vec![2],
+                count: 1,
+            },
+            NonFiniteColumn {
+                family: "hydros".to_string(),
+                column: "turbined_m3s".to_string(),
+                scenario_ids: vec![1, 4, 7],
+                count: 3,
+            },
+        ]
+    };
     let path = || std::path::PathBuf::from("out/simulation/costs");
     vec![
         (
@@ -311,11 +324,19 @@ pub(super) fn statistics_error_samples() -> Vec<(&'static str, StatisticsError)>
             )),
         ),
         (
-            "StatisticsError::NonFiniteValue",
-            StatisticsError::NonFiniteValue {
-                path: path(),
-                column: "total_cost".to_string(),
-                scenario_id: 3,
+            "StatisticsError::NonFiniteValues::Simulation",
+            StatisticsError::NonFiniteValues {
+                tree: std::path::PathBuf::from("out/simulation"),
+                iteration: None,
+                columns: non_finite_columns(),
+            },
+        ),
+        (
+            "StatisticsError::NonFiniteValues::ForwardIteration",
+            StatisticsError::NonFiniteValues {
+                tree: std::path::PathBuf::from("out/training/forward_passes"),
+                iteration: Some(2),
+                columns: non_finite_columns(),
             },
         ),
         (
@@ -330,10 +351,35 @@ pub(super) fn statistics_error_samples() -> Vec<(&'static str, StatisticsError)>
             },
         ),
         (
-            "StatisticsError::MissingCensusScenario",
-            StatisticsError::MissingCensusScenario {
+            "StatisticsError::MissingScenarioFile::OneScenario",
+            StatisticsError::MissingScenarioFile {
+                iteration: None,
                 family: "costs".to_string(),
-                scenario_id: 3,
+                scenario_ids: vec![3],
+            },
+        ),
+        (
+            "StatisticsError::MissingScenarioFile::Scenarios",
+            StatisticsError::MissingScenarioFile {
+                iteration: None,
+                family: "costs".to_string(),
+                scenario_ids: vec![1, 3],
+            },
+        ),
+        (
+            "StatisticsError::MissingScenarioFile::OneForwardPass",
+            StatisticsError::MissingScenarioFile {
+                iteration: Some(2),
+                family: "costs".to_string(),
+                scenario_ids: vec![1],
+            },
+        ),
+        (
+            "StatisticsError::MissingScenarioFile::ForwardPasses",
+            StatisticsError::MissingScenarioFile {
+                iteration: Some(2),
+                family: "costs".to_string(),
+                scenario_ids: vec![1, 3],
             },
         ),
         (
@@ -677,6 +723,12 @@ pub(super) fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
                 stage_id: 7,
                 dimension: "row index",
                 value: 2_147_483_648,
+            },
+        ),
+        (
+            "SddpError::PeerFailed",
+            SddpError::PeerFailed {
+                operation: "reconcile_error_flag",
             },
         ),
         (

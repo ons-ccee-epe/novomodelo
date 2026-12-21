@@ -37,6 +37,7 @@
 
 use novomodelo_io::config::SimulationSelection;
 use novomodelo_io::constraints::ScenarioLayer;
+use novomodelo_sddp::scenario_result_channel;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -380,7 +381,7 @@ where
         .expect("simulation workspace pool must build");
 
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
     let local_costs = setup

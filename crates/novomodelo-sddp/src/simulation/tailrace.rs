@@ -249,7 +249,7 @@ mod tests {
             diverted_inflow_m3s: None,
             diverted_outflow_m3s: None,
             incremental_inflow_m3s: None,
-            inflow_m3s: None,
+            total_inflow_m3s: None,
             storage_initial_hm3: None,
             storage_final_hm3: None,
             generation_mw: None,

@@ -1,70 +1,161 @@
 //! The statistics of a raw tree: per family a key pass, a tile plan, then per tile
-//! a serial decode and the estimators on scoped workers.
+//! a decode and the estimators on scoped workers.
 
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 
-use arrow::array::StructArray;
+use arrow::array::{StructArray, UInt32Array};
+use arrow::compute::{SortColumn, SortOptions, lexsort_to_indices};
 use arrow::record_batch::RecordBatch;
 
-use super::aggregate::{AggregationPlan, GroupedPlan, TableSeries, TileSeries, aggregate_tile};
+use super::aggregate::{
+    AggregationPlan, CarriedSum, EntityPlan, GroupCarry, GroupedPlan, TableSeries,
+    aggregate_entity_tile, aggregate_grouped_tile,
+};
+use super::error::NonFiniteTally;
 use super::estimators::{COUNT, EstimatorScratch, compute_series};
 use super::keys::{FamilyLayout, verify_family};
 use super::scenarios::{RawTree, ScenarioSet};
-use super::tile::{Tile, TileWidth, WORKING_SET_BOUND_BYTES, plan_tiles, read_tile, tile_width};
-use super::{
-    EntityRule, FamilyStatistics, RawLayout, STATISTICS_FAMILIES, StatisticsContext,
-    StatisticsError, TableKind,
+use super::spill::{ResultSpill, SLOT_BYTES};
+use super::tile::{
+    Tile, TileShape, WORKING_SET_BOUND_BYTES, WorkingSet, plan_tiles, read_tile, tile_shape,
 };
+use super::{
+    EntityRule, FamilyStatistics, NonFiniteColumn, RawLayout, STATISTICS_FAMILIES,
+    StatisticsContext, StatisticsError, StatisticsOutcome, TableKind,
+};
+use crate::output::OutputError;
 use crate::output::schemas::SCENARIO_SUMMARY_RULES;
 
-/// The statistics of one output table: `values[measure * rows + row]` in `measures`
-/// order, with one `keys` row and one `sample_count` per output row.
+/// The statistics of one output table, in `spill` by measure in `measures` order and
+/// rank, `order[rank]` being the row of that rank; one `keys` row and one
+/// `sample_count` per output row.
 pub(crate) struct TableResult {
     pub(crate) family: &'static FamilyStatistics,
     pub(crate) kind: TableKind,
     pub(crate) keys: RecordBatch,
     pub(crate) measures: Vec<&'static str>,
-    pub(crate) values: Vec<[Option<f64>; 24]>,
+    pub(crate) order: UInt32Array,
+    pub(crate) spill: ResultSpill,
     pub(crate) sample_count: Vec<i32>,
 }
 
-/// The two inputs of [`tile_width`] for one family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WorkingSet {
-    pub(crate) fixed_bytes: usize,
-    pub(crate) per_column_bytes: usize,
+/// The rows of `keys` sorted by the key columns of `kind`, stage rows first, and
+/// the rank of each row in that order.
+#[allow(clippy::cast_possible_truncation)]
+pub(super) fn sorted_rows(
+    family: &FamilyStatistics,
+    kind: TableKind,
+    keys: &RecordBatch,
+) -> Result<(UInt32Array, Vec<u32>), OutputError> {
+    let rows = keys.num_rows();
+    let mismatch = |message: String| OutputError::serialization(family.subpath, message);
+    let columns = kind
+        .key_columns(family)
+        .iter()
+        .map(|&name| {
+            let values = keys
+                .column_by_name(name)
+                .ok_or_else(|| mismatch(format!("no key column {name}")))?;
+            Ok(SortColumn {
+                values: Arc::clone(values),
+                options: Some(SortOptions {
+                    descending: false,
+                    nulls_first: true,
+                }),
+            })
+        })
+        .collect::<Result<Vec<_>, OutputError>>()?;
+    let order = if columns.is_empty() {
+        UInt32Array::from_iter_values(0..rows as u32)
+    } else {
+        lexsort_to_indices(&columns, None).map_err(|e| mismatch(e.to_string()))?
+    };
+    let mut ranks = vec![0; rows];
+    for (rank, &row) in (0..).zip(order.values()) {
+        ranks[row as usize] = rank;
+    }
+    Ok((order, ranks))
+}
+
+fn spill_path(
+    table_path: &impl Fn(&'static FamilyStatistics, TableKind) -> PathBuf,
+    family: &'static FamilyStatistics,
+    kind: TableKind,
+) -> PathBuf {
+    let mut path = table_path(family, kind).into_os_string();
+    path.push(".spill");
+    path.into()
 }
 
 struct TableValues {
     rows: usize,
-    values: Vec<[Option<f64>; 24]>,
+    order: UInt32Array,
+    ranks: Vec<u32>,
+    spill: ResultSpill,
+    sample_count: Vec<i32>,
+    slots: Vec<[Option<f64>; 24]>,
 }
 
 impl TableValues {
-    fn new(measures: usize, rows: usize) -> Self {
-        Self {
+    fn new(
+        family: &'static FamilyStatistics,
+        kind: TableKind,
+        keys: &RecordBatch,
+        measures: usize,
+        spill: PathBuf,
+    ) -> Result<Self, StatisticsError> {
+        let rows = keys.num_rows();
+        let (order, ranks) = sorted_rows(family, kind, keys)?;
+        Ok(Self {
             rows,
-            values: vec![[None; 24]; measures * rows],
-        }
+            order,
+            ranks,
+            spill: ResultSpill::create(spill, measures, rows)?,
+            sample_count: vec![0; rows],
+            slots: Vec::new(),
+        })
     }
 
-    /// Fills the slots of `measures` from `series`, whose first column is `measures.start`.
+    /// Computes the slots of `measures` from `series`, whose first column is
+    /// `measures.start`, and writes them to the spill at the ranks of its output rows,
+    /// gathered in `ranks`.
+    #[allow(clippy::cast_possible_truncation)]
     fn compute(
         &mut self,
         measures: Range<usize>,
         series: &TableSeries,
         weights: Option<&[f64]>,
         scratches: &mut [EstimatorScratch],
-    ) {
-        debug_assert_eq!(series.rows, self.rows);
-        let slots = &mut self.values[measures.start * self.rows..measures.end * self.rows];
-        compute_on_workers(&series.values, series.scenarios, slots, weights, scratches);
+        encode: &mut Vec<u8>,
+        ranks: &mut Vec<u32>,
+    ) -> Result<(), StatisticsError> {
+        let rows = series.rows();
+        ranks.clear();
+        ranks.extend(series.outputs.iter().map(|&o| self.ranks[o]));
+        self.slots.clear();
+        self.slots.resize(measures.len() * rows, [None; 24]);
+        compute_on_workers(
+            &series.values,
+            series.scenarios,
+            &mut self.slots,
+            weights,
+            scratches,
+        );
+        for (k, measure) in measures.enumerate() {
+            let slots = &self.slots[k * rows..(k + 1) * rows];
+            for (&o, slot) in series.outputs.iter().zip(slots) {
+                let count = &mut self.sample_count[o];
+                *count = (*count).max(slot[COUNT].unwrap_or(0.0) as i32);
+            }
+            self.spill.write_measure(measure, ranks, slots, encode)?;
+        }
+        Ok(())
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn finish(
         self,
         family: &'static FamilyStatistics,
@@ -73,18 +164,14 @@ impl TableValues {
         measures: Vec<&'static str>,
     ) -> TableResult {
         debug_assert_eq!(keys.num_rows(), self.rows);
-        let mut largest = vec![0.0_f64; self.rows];
-        for (i, slot) in self.values.iter().enumerate() {
-            let row = i % self.rows;
-            largest[row] = largest[row].max(slot[COUNT].unwrap_or(0.0));
-        }
         TableResult {
             family,
             kind,
             keys,
             measures,
-            values: self.values,
-            sample_count: largest.into_iter().map(|count| count as i32).collect(),
+            order: self.order,
+            spill: self.spill,
+            sample_count: self.sample_count,
         }
     }
 }
@@ -119,7 +206,7 @@ fn compute_on_workers(
 /// (measures, rows) of the entity, by-bus and system tables, 0 rows for an absent table.
 fn table_shapes(plan: &AggregationPlan) -> [(usize, usize); 3] {
     let measures = plan.rules().len();
-    let summed = plan.summed_range(0..measures).len();
+    let summed = plan.summed_positions().len();
     let rows = |grouped: &Option<GroupedPlan>| grouped.as_ref().map_or(0, GroupedPlan::rows);
     [
         (measures, plan.entity.rows()),
@@ -128,94 +215,248 @@ fn table_shapes(plan: &AggregationPlan) -> [(usize, usize); 3] {
     ]
 }
 
-/// The result vectors count as fixed bytes because they live from the first tile
-/// to the last, whatever the tile width.
+/// The working sets of the entity pass and of the grouped pass. Fixed bytes: the
+/// keys, scenario ids, scratch, footers, sample counts, the spill encode buffer, the
+/// writer's measure column, the raw-row-to-tile-row map and the tile's raw rows, the
+/// gathered ranks and the series output rows, and in the grouped pass the sums
+/// carried across row tiles for every summed column. Per column: each series row's
+/// values and result slots, and the decoded column over the raw rows that each of the
+/// `min(threads, scenarios)` tile-read workers holds.
 pub(crate) fn family_working_set(
     layout: &FamilyLayout,
     plan: &AggregationPlan,
     scenarios: usize,
     threads: NonZeroUsize,
-) -> WorkingSet {
+) -> (WorkingSet, WorkingSet) {
     let shapes = table_shapes(plan);
-    let results = shapes.iter().map(|&(measures, rows)| {
-        measures
-            .saturating_mul(rows)
-            .saturating_mul(size_of::<[Option<f64>; 24]>())
-            .saturating_add(rows.saturating_mul(size_of::<i32>()))
-    });
+    let sample_counts = shapes
+        .iter()
+        .map(|&(_, rows)| rows.saturating_mul(size_of::<i32>()));
+    let max_table_rows = shapes.iter().map(|&(_, rows)| rows).max().unwrap_or(0);
     let footers = layout
         .footers
         .iter()
         .map(|footer| footer.metadata().memory_size());
+    let f64_column = |rows: usize| {
+        rows.saturating_mul(size_of::<f64>())
+            .saturating_add(rows.div_ceil(8))
+    };
+    let writer_column = f64_column(max_table_rows);
+    let decode_buffers = threads
+        .get()
+        .min(scenarios)
+        .saturating_mul(f64_column(layout.rows));
     let fixed_bytes = [
         layout.keys.get_array_memory_size(),
         layout.scenario_ids.len().saturating_mul(size_of::<i32>()),
         threads
             .get()
             .saturating_mul(EstimatorScratch::bytes(scenarios)),
+        max_table_rows.saturating_mul(SLOT_BYTES),
+        writer_column,
+        layout
+            .rows
+            .saturating_mul(size_of::<u32>() + size_of::<usize>()),
+        max_table_rows.saturating_mul(size_of::<u32>()),
     ]
     .into_iter()
     .chain(footers)
-    .chain(results)
+    .chain(sample_counts)
     .fold(0, usize::saturating_add);
-    let series_rows = shapes
-        .iter()
-        .filter(|&&(measures, _)| measures > 0)
-        .map(|&(_, rows)| rows)
-        .fold(layout.rows, usize::saturating_add);
-    WorkingSet {
-        fixed_bytes,
-        per_column_bytes: series_rows
-            .saturating_mul(scenarios)
-            .saturating_mul(size_of::<f64>()),
-    }
+    let carried = plan
+        .carried_groups()
+        .saturating_mul(scenarios)
+        .saturating_mul(plan.summed_positions().len())
+        .saturating_mul(size_of::<CarriedSum>());
+    let pass = |tables: &[(usize, usize)], carried: usize| {
+        let table_rows = tables
+            .iter()
+            .filter(|&&(measures, _)| measures > 0)
+            .map(|&(_, rows)| rows)
+            .fold(0, usize::saturating_add);
+        let series_rows = layout.rows.saturating_add(table_rows);
+        WorkingSet {
+            fixed_bytes: fixed_bytes
+                .saturating_add(table_rows.saturating_mul(size_of::<usize>()))
+                .saturating_add(carried),
+            per_column_bytes: series_rows
+                .saturating_mul(scenarios)
+                .saturating_mul(size_of::<f64>())
+                .saturating_add(series_rows.saturating_mul(size_of::<[Option<f64>; 24]>()))
+                .saturating_add(decode_buffers),
+            raw_rows: layout.rows,
+        }
+    };
+    (pass(&shapes[..1], 0), pass(&shapes[1..], carried))
 }
 
+/// Runs of consecutive units of `plan`, each taking whole units while its raw rows
+/// stay within `budget`; a unit larger than `budget` is a run of its own.
+fn row_tiles(plan: &EntityPlan, budget: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        (start < plan.units()).then(|| {
+            let mut end = start;
+            let mut rows = 0;
+            while end < plan.units() {
+                let unit = plan.unit_rows(end);
+                if end > start && rows + unit > budget {
+                    break;
+                }
+                rows += unit;
+                end += 1;
+            }
+            let tile = start..end;
+            start = end;
+            tile
+        })
+    })
+}
+
+/// The columns of `tally`, whose keys are (position in `names`, position in `ids`),
+/// in key order.
+fn non_finite_columns(
+    tally: &NonFiniteTally,
+    family: &str,
+    names: &[&str],
+    ids: &[i32],
+) -> Vec<NonFiniteColumn> {
+    let entries: Vec<_> = tally.iter().collect();
+    entries
+        .chunk_by(|a, b| a.0.0 == b.0.0)
+        .map(|group| NonFiniteColumn {
+            family: family.to_owned(),
+            column: names[group[0].0.0].to_owned(),
+            scenario_ids: group.iter().map(|&(key, _)| ids[key.1]).collect(),
+            count: group.iter().map(|&(_, &count)| count).sum(),
+        })
+        .collect()
+}
+
+type FamilyResult = (Vec<TableResult>, Vec<NonFiniteColumn>);
+
+/// The tables of the family, and its non-finite columns, which are not empty when the
+/// tables must not be written.
 fn family_tables(
     layout: &FamilyLayout,
     context: &StatisticsContext,
     set: &ScenarioSet,
     threads: NonZeroUsize,
-    width: TileWidth,
+    shape: TileShape,
+    stop: &impl Fn() -> bool,
+    table_path: &impl Fn(&'static FamilyStatistics, TableKind) -> PathBuf,
     scratches: &mut [EstimatorScratch],
-) -> Result<Vec<TableResult>, StatisticsError> {
+) -> Result<Option<FamilyResult>, StatisticsError> {
     let plan = AggregationPlan::new(layout, context)?;
     let weights = set.weights.as_deref();
     let [(measures, entity_rows), (summed, _), _] = table_shapes(&plan);
-    let width = match width {
-        TileWidth::FromBound => {
-            let working_set = family_working_set(layout, &plan, layout.scenario_ids.len(), threads);
-            tile_width(
-                WORKING_SET_BOUND_BYTES,
-                working_set.fixed_bytes,
-                working_set.per_column_bytes,
-            )
+    let [
+        (entity_rows_budget, entity_width),
+        (grouped_rows_budget, grouped_width),
+    ] = match shape {
+        TileShape::FromBound => {
+            let (entity, grouped) =
+                family_working_set(layout, &plan, layout.scenario_ids.len(), threads);
+            [entity, grouped].map(|set| tile_shape(WORKING_SET_BOUND_BYTES, set))
         }
         #[cfg(test)]
-        TileWidth::Fixed(width) => width,
+        TileShape::Fixed { rows, columns } => [(rows, columns); 2],
     };
 
-    let mut entity = TableValues::new(measures, entity_rows);
+    let family = layout.family;
+    let values = |kind, keys: &RecordBatch, measures| {
+        TableValues::new(
+            family,
+            kind,
+            keys,
+            measures,
+            spill_path(table_path, family, kind),
+        )
+    };
+    debug_assert_eq!(plan.entity.keys.num_rows(), entity_rows);
+    let mut entity = values(TableKind::Entity, &plan.entity.keys, measures)?;
     let mut by_bus = plan
         .by_bus
         .as_ref()
-        .map(|g| TableValues::new(summed, g.rows()));
+        .map(|g| values(TableKind::ByBus, &g.keys, summed))
+        .transpose()?;
     let mut system = plan
         .system
         .as_ref()
-        .map(|g| TableValues::new(summed, g.rows()));
-    let mut tile = Tile::default();
-    let mut series = TileSeries::default();
-    for columns in plan_tiles(measures, width) {
-        read_tile(layout, columns.clone(), &mut tile)?;
-        aggregate_tile(&plan, &tile, &mut series);
-        let tile_summed = plan.summed_range(columns.clone());
-        entity.compute(columns, &series.entity, weights, scratches);
-        if let Some(values) = &mut by_bus {
-            values.compute(tile_summed.clone(), &series.by_bus, weights, scratches);
+        .map(|g| values(TableKind::System, &g.keys, summed))
+        .transpose()?;
+    let mut encode = Vec::new();
+    let mut ranks = Vec::new();
+    let mut raw_rows = Vec::new();
+    let mut done = 0;
+    let mut tally = NonFiniteTally::new();
+    {
+        let mut tile = Tile::default();
+        let mut series = TableSeries::default();
+        let positions: Vec<usize> = (0..measures).collect();
+        for columns in plan_tiles(&positions, entity_width) {
+            let slots = done..done + columns.len();
+            done = slots.end;
+            for units in row_tiles(&plan.entity, entity_rows_budget) {
+                if stop() {
+                    return Ok(None);
+                }
+                plan.entity.raw_rows(units.clone(), &mut raw_rows);
+                let counts = Some(&mut tally);
+                read_tile(layout, &raw_rows, &columns, threads, &mut tile, counts)?;
+                aggregate_entity_tile(&plan, units, &tile, &mut series);
+                entity.compute(
+                    slots.clone(),
+                    &series,
+                    weights,
+                    scratches,
+                    &mut encode,
+                    &mut ranks,
+                )?;
+            }
         }
-        if let Some(values) = &mut system {
-            values.compute(tile_summed, &series.system, weights, scratches);
+    }
+    // The grouped width assumes the entity pass's result slots are gone.
+    entity.slots = Vec::new();
+
+    if by_bus.is_some() || system.is_some() {
+        let mut tile = Tile::default();
+        let mut by_bus_series = TableSeries::default();
+        let mut system_series = TableSeries::default();
+        let mut done = 0;
+        for columns in plan_tiles(&plan.summed_positions(), grouped_width) {
+            let slots = done..done + columns.len();
+            done = slots.end;
+            let mut carry = <[GroupCarry; 2]>::default();
+            for units in row_tiles(&plan.entity, grouped_rows_budget) {
+                if stop() {
+                    return Ok(None);
+                }
+                plan.entity.raw_rows(units.clone(), &mut raw_rows);
+                read_tile(layout, &raw_rows, &columns, threads, &mut tile, None)?;
+                aggregate_grouped_tile(
+                    &plan,
+                    units,
+                    &tile,
+                    &mut carry,
+                    &mut by_bus_series,
+                    &mut system_series,
+                );
+                for (values, series) in
+                    [(&mut by_bus, &by_bus_series), (&mut system, &system_series)]
+                {
+                    if let Some(values) = values {
+                        values.compute(
+                            slots.clone(),
+                            series,
+                            weights,
+                            scratches,
+                            &mut encode,
+                            &mut ranks,
+                        )?;
+                    }
+                }
+            }
         }
     }
 
@@ -227,7 +468,8 @@ fn family_tables(
             .collect()
     };
     let (entity_names, summed_names) = (names(false), names(true));
-    let family = layout.family;
+    let non_finite =
+        non_finite_columns(&tally, family.subpath, &entity_names, &layout.scenario_ids);
     let AggregationPlan {
         entity: entity_plan,
         by_bus: by_bus_plan,
@@ -253,80 +495,146 @@ fn family_tables(
             tables.push(values.finish(family, kind, keys, names));
         }
     }
-    Ok(tables)
+    Ok(Some((tables, non_finite)))
 }
 
 fn summary_table(
     family: &'static FamilyStatistics,
     set: &ScenarioSet,
+    table_path: &impl Fn(&'static FamilyStatistics, TableKind) -> PathBuf,
     scratches: &mut [EstimatorScratch],
-) -> TableResult {
+) -> Result<TableResult, StatisticsError> {
     let measures = set.summary_columns.len();
     let series = TableSeries {
-        rows: 1,
+        outputs: vec![0],
         scenarios: set.ids.len(),
         values: set.summary_columns.concat(),
     };
-    let mut values = TableValues::new(measures, 1);
-    values.compute(0..measures, &series, set.weights.as_deref(), scratches);
+    let no_keys = RecordBatch::from(StructArray::new_empty_fields(1, None));
+    let spill = spill_path(table_path, family, TableKind::Summary);
+    let mut values = TableValues::new(family, TableKind::Summary, &no_keys, measures, spill)?;
+    values.compute(
+        0..measures,
+        &series,
+        set.weights.as_deref(),
+        scratches,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )?;
     let names = SCENARIO_SUMMARY_RULES
         .iter()
         .map(|rule| rule.column)
         .collect();
-    let no_keys = RecordBatch::from(StructArray::new_empty_fields(1, None));
-    values.finish(family, TableKind::Summary, no_keys, names)
+    Ok(values.finish(family, TableKind::Summary, no_keys, names))
 }
 
 /// Computes the statistics tables of `tree` and passes each to `sink`, walking
 /// `STATISTICS_FAMILIES` in order and each family's tables in
 /// [`FamilyStatistics::table_kinds`] order. A family's tables are passed right
-/// after its last tile and before the next family is read, so no family's results
-/// stay in memory while a later one is tiled.
+/// after its last tile and before the next family is read. Each table's results go
+/// to the file `table_path` names with `.spill` appended, removed by
+/// [`ResultSpill::remove`] or when the table is dropped. `stop` is called on the calling
+/// thread before each family and each tile; once it returns true the walk ends with
+/// [`StatisticsOutcome::Stopped`] and passes no table of the family it was computing.
+///
+/// A family holding a NaN or infinite raw value passes no table and the walk goes on.
 ///
 /// # Errors
 ///
-/// The first error of a key pass, a plan, a tile read or `sink`. Tables already
-/// passed stay with the sink.
+/// The first error of a key pass, a plan, a tile read, a spill or `sink`. Tables already
+/// passed stay with the sink. After the last family, `NonFiniteValues` names every
+/// column of the tree holding a NaN or infinite raw value.
 pub(crate) fn compute_tree<F>(
     output_dir: &Path,
     tree: RawTree,
     context: &StatisticsContext,
     set: &ScenarioSet,
     threads: NonZeroUsize,
-    width: TileWidth,
+    shape: TileShape,
+    stop: &impl Fn() -> bool,
+    table_path: &impl Fn(&'static FamilyStatistics, TableKind) -> PathBuf,
     sink: &mut F,
-) -> Result<(), StatisticsError>
+) -> Result<StatisticsOutcome, StatisticsError>
 where
     F: FnMut(TableResult) -> Result<(), StatisticsError>,
 {
     let mut scratches: Vec<EstimatorScratch> = (0..threads.get())
         .map(|_| EstimatorScratch::with_capacity(set.ids.len()))
         .collect();
+    let mut non_finite = Vec::new();
     for family in STATISTICS_FAMILIES {
         match family.layout {
-            RawLayout::ScenarioRows => sink(summary_table(family, set, &mut scratches))?,
+            RawLayout::ScenarioRows => {
+                if stop() {
+                    return Ok(StatisticsOutcome::Stopped);
+                }
+                if set.non_finite.is_empty() {
+                    sink(summary_table(family, set, table_path, &mut scratches)?)?;
+                } else {
+                    let names: Vec<&str> = SCENARIO_SUMMARY_RULES
+                        .iter()
+                        .map(|rule| rule.column)
+                        .collect();
+                    non_finite.extend(non_finite_columns(
+                        &set.non_finite,
+                        family.subpath,
+                        &names,
+                        &set.ids,
+                    ));
+                }
+            }
             RawLayout::ScenarioPartitions => {
                 if set
                     .families
                     .iter()
                     .any(|read| read.subpath == family.subpath)
                 {
+                    if stop() {
+                        return Ok(StatisticsOutcome::Stopped);
+                    }
                     let layout = verify_family(output_dir, tree, set, family)?;
-                    for table in
-                        family_tables(&layout, context, set, threads, width, &mut scratches)?
-                    {
-                        sink(table)?;
+                    let Some((tables, columns)) = family_tables(
+                        &layout,
+                        context,
+                        set,
+                        threads,
+                        shape,
+                        stop,
+                        table_path,
+                        &mut scratches,
+                    )?
+                    else {
+                        return Ok(StatisticsOutcome::Stopped);
+                    };
+                    if columns.is_empty() {
+                        for table in tables {
+                            sink(table)?;
+                        }
+                    } else {
+                        for table in tables {
+                            table.spill.remove()?;
+                        }
+                        non_finite.extend(columns);
                     }
                 }
             }
         }
     }
-    Ok(())
+    if non_finite.is_empty() {
+        Ok(StatisticsOutcome::Complete)
+    } else {
+        Err(StatisticsError::NonFiniteValues {
+            tree: tree.dir(output_dir),
+            iteration: tree.iteration(),
+            columns: non_finite,
+        })
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
+    use std::cell::Cell;
     use std::io;
     use std::num::NonZeroUsize;
     use std::path::PathBuf;
@@ -339,18 +647,20 @@ mod tests {
     use novomodelo_core::{Block, EntityId, Stage, SystemBuilder};
     use tempfile::TempDir;
 
-    use super::{TableKind, TableResult, compute_tree, family_working_set};
-    use crate::output::statistics::aggregate::AggregationPlan;
+    use super::{TableKind, TableResult, compute_tree, family_working_set, row_tiles};
+    use crate::output::statistics::aggregate::{AggregationPlan, GroupedPlan};
     use crate::output::statistics::estimators::{
         COUNT, EstimatorScratch, STATISTICS, compute_series,
     };
     use crate::output::statistics::families::{BusSource, EntityKind};
     use crate::output::statistics::keys::FamilyLayout;
     use crate::output::statistics::scenarios::{RawTree, ScenarioSet, resolve_scenario_set};
-    use crate::output::statistics::tile::TileWidth;
+    use crate::output::statistics::spill::SLOT_BYTES;
+    use crate::output::statistics::tile::{TileShape, plan_tiles};
     use crate::output::statistics::{
-        BlockRule, ColumnRule, EntityRule, FamilyStatistics, RawLayout, STATISTICS_FAMILIES,
-        StatisticsContext, StatisticsError,
+        BlockRule, ColumnRule, EntityRule, FamilyStatistics, NonFiniteColumn, RawLayout,
+        STATISTICS_FAMILIES, StatisticsContext, StatisticsError, StatisticsOutcome, StatisticsTree,
+        statistics_table_file,
     };
     use crate::test_support::output::simulation::{make_hydro, make_stage};
     use crate::test_support::raw_tree::{RawTreeBuilder, SyntheticTree};
@@ -365,6 +675,48 @@ mod tests {
         Vec<[Option<u64>; 24]>,
         Vec<i32>,
     );
+
+    /// A table read back from its spill, `slots[measure * rows + row]`.
+    struct Computed {
+        family: &'static FamilyStatistics,
+        kind: TableKind,
+        keys: RecordBatch,
+        measures: Vec<&'static str>,
+        slots: Vec<[Option<f64>; 24]>,
+        sample_count: Vec<i32>,
+    }
+
+    fn read_back(mut table: TableResult) -> Computed {
+        let rows = table.keys.num_rows();
+        let mut slots = vec![[None; 24]; table.measures.len() * rows];
+        for m in 0..table.measures.len() {
+            let ranked = table.spill.read_measure(m).expect("the spill reads");
+            for (slot, &row) in ranked.into_iter().zip(table.order.values()) {
+                slots[m * rows + row as usize] = slot;
+            }
+        }
+        table.spill.remove().expect("the spill is removed");
+        Computed {
+            family: table.family,
+            kind: table.kind,
+            keys: table.keys,
+            measures: table.measures,
+            slots,
+            sample_count: table.sample_count,
+        }
+    }
+
+    fn table_path(dir: &TempDir) -> impl Fn(&'static FamilyStatistics, TableKind) -> PathBuf + '_ {
+        |family, kind| {
+            statistics_table_file(
+                dir.path(),
+                StatisticsTree::Simulation,
+                kind,
+                family.subpath,
+                None,
+            )
+        }
+    }
 
     /// A raw value of family `subpath`, or a null.
     type RawValue<'a> = &'a dyn Fn(&str, &str, usize, u64) -> Option<f64>;
@@ -541,9 +893,7 @@ mod tests {
                 builder.write_family(subpath, scenario.id, &batch);
             }
         }
-        let (set, _) =
-            resolve_scenario_set(dir.path(), RawTree::Simulation).expect("the summary resolves");
-        set
+        resolve_scenario_set(dir.path(), RawTree::Simulation).expect("the summary resolves")
     }
 
     fn run(
@@ -551,25 +901,28 @@ mod tests {
         set: &ScenarioSet,
         context: &StatisticsContext,
         workers: usize,
-        width: TileWidth,
-    ) -> Result<Vec<TableResult>, StatisticsError> {
+        shape: TileShape,
+    ) -> Result<Vec<Computed>, StatisticsError> {
         let mut tables = Vec::new();
-        compute_tree(
+        let outcome = compute_tree(
             dir.path(),
             RawTree::Simulation,
             context,
             set,
             threads(workers),
-            width,
+            shape,
+            &|| false,
+            &table_path(dir),
             &mut |table| {
-                tables.push(table);
+                tables.push(read_back(table));
                 Ok(())
             },
         )?;
+        assert_eq!(outcome, StatisticsOutcome::Complete);
         Ok(tables)
     }
 
-    fn fingerprint(tables: &[TableResult]) -> Vec<Fingerprint> {
+    fn fingerprint(tables: &[Computed]) -> Vec<Fingerprint> {
         tables
             .iter()
             .map(|t| {
@@ -578,7 +931,7 @@ mod tests {
                     t.kind,
                     t.keys.clone(),
                     t.measures.clone(),
-                    t.values
+                    t.slots
                         .iter()
                         .map(|slot| slot.map(|v| v.map(f64::to_bits)))
                         .collect(),
@@ -588,7 +941,7 @@ mod tests {
             .collect()
     }
 
-    fn table<'a>(tables: &'a [TableResult], subpath: &str, kind: TableKind) -> &'a TableResult {
+    fn table<'a>(tables: &'a [Computed], subpath: &str, kind: TableKind) -> &'a Computed {
         tables
             .iter()
             .find(|t| t.family.subpath == subpath && t.kind == kind)
@@ -636,7 +989,7 @@ mod tests {
         let runs: Vec<Vec<Fingerprint>> = [1, 4, 16]
             .into_iter()
             .map(|workers| {
-                let tables = run(&dir, &set, &context, workers, TileWidth::FromBound)
+                let tables = run(&dir, &set, &context, workers, TileShape::FromBound)
                     .expect("the tree computes");
                 fingerprint(&tables)
             })
@@ -653,23 +1006,31 @@ mod tests {
     }
 
     #[test]
-    fn results_are_bit_identical_across_tile_widths() {
+    fn results_are_bit_identical_across_tile_shapes() {
         let dir = TempDir::new().expect("temp dir");
         let set = write_tree(&dir, &uniform(&[0, 1, 2, 3, 4]), &FAMILIES, &varied);
         let context = study_context();
         assert!(FAMILIES.iter().all(|f| family(f.0).rules.len() > 2));
+        let compute =
+            |shape| fingerprint(&run(&dir, &set, &context, 3, shape).expect("the tree computes"));
+        let one_tile = compute(TileShape::Fixed {
+            rows: usize::MAX,
+            columns: usize::MAX,
+        });
+        let thermals = one_tile
+            .iter()
+            .find(|t| (t.0, t.1) == ("thermals", TableKind::System))
+            .expect("a thermals system table");
+        assert!(thermals.5.iter().any(|&count| count < 5), "a NaN member");
 
-        let runs: Vec<Vec<Fingerprint>> = [
-            TileWidth::Fixed(1),
-            TileWidth::Fixed(2),
-            TileWidth::FromBound,
-        ]
-        .into_iter()
-        .map(|width| fingerprint(&run(&dir, &set, &context, 3, width).expect("the tree computes")))
-        .collect();
-
-        assert_eq!(runs[0], runs[1]);
-        assert_eq!(runs[0], runs[2]);
+        // Units hold 4 raw rows, so 9 rows take two units and split a stage of three.
+        for rows in [1, 2, 3, 5, 9, usize::MAX] {
+            for columns in [1, 2, usize::MAX] {
+                let shape = TileShape::Fixed { rows, columns };
+                assert!(compute(shape) == one_tile, "{shape:?}");
+            }
+        }
+        assert!(compute(TileShape::FromBound) == one_tile);
     }
 
     #[test]
@@ -693,7 +1054,7 @@ mod tests {
                 .collect();
             let dir = TempDir::new().expect("temp dir");
             let set = write_tree(&dir, &scenarios, &FAMILIES[1..2], &varied);
-            fingerprint(&run(&dir, &set, &context, 2, TileWidth::FromBound).expect("computes"))
+            fingerprint(&run(&dir, &set, &context, 2, TileShape::FromBound).expect("computes"))
         };
         let (ordered, permuted) = ([0, 1, 2, 3, 4], [3, 0, 4, 1, 2]);
 
@@ -731,15 +1092,15 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         let set = write_tree(&dir, &uniform(&[0, 1, 2, 3, 4]), &FAMILIES[1..2], &value);
 
-        let tables = run(&dir, &set, &study_context(), 4, TileWidth::FromBound).expect("computes");
+        let tables = run(&dir, &set, &study_context(), 4, TileShape::FromBound).expect("computes");
 
-        let column = |t: &TableResult| {
+        let column = |t: &Computed| {
             t.measures
                 .iter()
                 .position(|&m| m == "generation_mwh")
                 .expect("a measure")
         };
-        let at = |t: &TableResult, row: usize| t.values[column(t) * t.keys.num_rows() + row];
+        let at = |t: &Computed, row: usize| t.slots[column(t) * t.keys.num_rows() + row];
         let p95 = statistic("p95");
         let system = table(&tables, "thermals", TableKind::System);
         let block0 = row_of(
@@ -789,7 +1150,7 @@ mod tests {
             .collect();
         let set = write_tree(&dir, &scenarios, &FAMILIES[..1], &varied);
 
-        let tables = run(&dir, &set, &study_context(), 2, TileWidth::FromBound).expect("computes");
+        let tables = run(&dir, &set, &study_context(), 2, TileShape::FromBound).expect("computes");
 
         let summary = tables.last().expect("a table");
         assert_eq!(summary.kind, TableKind::Summary);
@@ -798,9 +1159,9 @@ mod tests {
         assert_eq!(summary.measures, ["discounted_immediate_cost"]);
         let expected = direct(&[10.0, 12.0, 17.0], None);
         let bits = |slot: &[Option<f64>; 24]| slot.map(|v| v.map(f64::to_bits));
-        assert_eq!(bits(&summary.values[0]), bits(&expected));
-        assert_eq!(summary.values[0][statistic("mean")], Some(13.0));
-        assert_eq!(summary.values[0][COUNT], Some(3.0));
+        assert_eq!(bits(&summary.slots[0]), bits(&expected));
+        assert_eq!(summary.slots[0][statistic("mean")], Some(13.0));
+        assert_eq!(summary.slots[0][COUNT], Some(3.0));
         assert_eq!(summary.sample_count, [3]);
     }
 
@@ -825,7 +1186,9 @@ mod tests {
             &study_context(),
             &set,
             threads(2),
-            TileWidth::FromBound,
+            TileShape::FromBound,
+            &|| false,
+            &table_path(&dir),
             &mut |table: TableResult| {
                 received.push((table.family.subpath, table.kind));
                 Ok(())
@@ -849,7 +1212,7 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         let set = write_tree(&dir, &uniform(&[0, 1, 2]), &FAMILIES, &varied);
 
-        let tables = run(&dir, &set, &study_context(), 2, TileWidth::FromBound).expect("computes");
+        let tables = run(&dir, &set, &study_context(), 2, TileShape::FromBound).expect("computes");
 
         let received: Vec<_> = tables.iter().map(|t| (t.family.subpath, t.kind)).collect();
         assert_eq!(
@@ -885,6 +1248,80 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_before_the_walk_passes_no_table() {
+        let dir = TempDir::new().expect("temp dir");
+        let set = write_tree(&dir, &uniform(&[0, 1, 2]), &FAMILIES, &varied);
+
+        let mut received = Vec::new();
+        let result = compute_tree(
+            dir.path(),
+            RawTree::Simulation,
+            &study_context(),
+            &set,
+            threads(2),
+            TileShape::FromBound,
+            &|| true,
+            &table_path(&dir),
+            &mut |table: TableResult| {
+                received.push((table.family.subpath, table.kind));
+                Ok(())
+            },
+        );
+
+        assert!(
+            matches!(result, Ok(StatisticsOutcome::Stopped)),
+            "{:?}",
+            result.err()
+        );
+        assert!(received.is_empty(), "{received:?}");
+    }
+
+    #[test]
+    fn a_stop_between_two_tiles_passes_no_table_of_that_family() {
+        let dir = TempDir::new().expect("temp dir");
+        let set = write_tree(&dir, &uniform(&[0, 1, 2]), &FAMILIES, &varied);
+        let calls_after_hydros: Cell<Option<usize>> = Cell::new(None);
+
+        let mut received = Vec::new();
+        let result = compute_tree(
+            dir.path(),
+            RawTree::Simulation,
+            &study_context(),
+            &set,
+            threads(2),
+            TileShape::Fixed {
+                rows: usize::MAX,
+                columns: 1,
+            },
+            &|| {
+                calls_after_hydros.get().is_some_and(|calls| {
+                    calls_after_hydros.set(Some(calls + 1));
+                    calls + 1 == 3
+                })
+            },
+            &table_path(&dir),
+            &mut |table: TableResult| {
+                if (table.family.subpath, table.kind) == ("hydros", TableKind::System) {
+                    calls_after_hydros.set(Some(0));
+                }
+                received.push((table.family.subpath, table.kind));
+                Ok(())
+            },
+        );
+
+        assert!(
+            matches!(result, Ok(StatisticsOutcome::Stopped)),
+            "{:?}",
+            result.err()
+        );
+        assert_eq!(calls_after_hydros.get(), Some(3));
+        assert_eq!(
+            received,
+            [("hydros", TableKind::Entity), ("hydros", TableKind::System)]
+        );
+    }
+
+    #[test]
     fn a_sink_error_stops_the_walk() {
         let dir = TempDir::new().expect("temp dir");
         let value = |subpath: &str, column: &str, row: usize, data: u64| {
@@ -896,9 +1333,16 @@ mod tests {
         };
         let set = write_tree(&dir, &uniform(&[0, 1, 2]), &FAMILIES, &value);
         let context = study_context();
-        let unread = run(&dir, &set, &context, 2, TileWidth::FromBound).err();
+        let unread = run(&dir, &set, &context, 2, TileShape::FromBound).err();
         assert!(
-            matches!(unread, Some(StatisticsError::NonFiniteValue { .. })),
+            matches!(&unread, Some(StatisticsError::NonFiniteValues { tree, iteration: None, columns })
+            if *tree == dir.path().join("simulation")
+                && *columns == [NonFiniteColumn {
+                    family: "buses".into(),
+                    column: "load_mw".into(),
+                    scenario_ids: vec![1],
+                    count: 1,
+                }]),
             "{unread:?}"
         );
 
@@ -910,7 +1354,9 @@ mod tests {
             &context,
             &set,
             threads(2),
-            TileWidth::FromBound,
+            TileShape::FromBound,
+            &|| false,
+            &table_path(&dir),
             &mut |_: TableResult| {
                 calls += 1;
                 Err(StatisticsError::Io {
@@ -926,6 +1372,70 @@ mod tests {
             result.err()
         );
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_family_with_a_non_finite_value_writes_no_table_and_the_walk_goes_on() {
+        let dir = TempDir::new().expect("temp dir");
+        let value = |subpath: &str, column: &str, row: usize, data: u64| match (subpath, column) {
+            ("hydros", "turbined_m3s") if matches!((row, data), (1 | 2, 0) | (0, 2)) => {
+                Some(if row == 0 { f64::NAN } else { f64::INFINITY })
+            }
+            ("buses", "load_mw") if (row, data) == (3, 1) => Some(f64::NEG_INFINITY),
+            _ => varied(subpath, column, row, data),
+        };
+        let set = write_tree(&dir, &uniform(&[0, 1, 2]), &FAMILIES, &value);
+
+        let mut received = Vec::new();
+        let result = compute_tree(
+            dir.path(),
+            RawTree::Simulation,
+            &study_context(),
+            &set,
+            threads(2),
+            TileShape::FromBound,
+            &|| false,
+            &table_path(&dir),
+            &mut |table: TableResult| {
+                received.push((table.family.subpath, table.kind));
+                Ok(())
+            },
+        );
+
+        let column = |family: &str, column: &str, scenario_ids: Vec<i32>, count| NonFiniteColumn {
+            family: family.into(),
+            column: column.into(),
+            scenario_ids,
+            count,
+        };
+        assert!(
+            matches!(&result, Err(StatisticsError::NonFiniteValues { columns, .. })
+            if *columns == [
+                column("hydros", "turbined_m3s", vec![0, 2], 3),
+                column("buses", "load_mw", vec![1], 1),
+            ]),
+            "{:?}",
+            result.err()
+        );
+        assert_eq!(
+            received,
+            [
+                ("thermals", TableKind::Entity),
+                ("thermals", TableKind::ByBus),
+                ("thermals", TableKind::System),
+                ("scenario_summary", TableKind::Summary),
+            ]
+        );
+        let mut left = vec![dir.path().to_owned()];
+        while let Some(path) = left.pop() {
+            for entry in std::fs::read_dir(path).expect("a readable directory") {
+                let path = entry.expect("an entry").path();
+                assert!(path.extension().is_none_or(|e| e != "spill"), "{path:?}");
+                if path.is_dir() {
+                    left.push(path);
+                }
+            }
+        }
     }
 
     fn summed_schema() -> Schema {
@@ -958,10 +1468,37 @@ mod tests {
         system: true,
     };
 
-    #[test]
-    fn the_fixed_bytes_cover_the_family_result_vectors() {
+    static MIXED: FamilyStatistics = FamilyStatistics {
+        subpath: "mixed",
+        rules: &[
+            summed("a"),
+            ColumnRule {
+                column: "b",
+                block: BlockRule::Sum,
+                entity: EntityRule::NotAggregated,
+            },
+            summed("c"),
+        ],
+        ..SUMMED
+    };
+
+    fn summed_fixture(family: &'static FamilyStatistics) -> (FamilyLayout, AggregationPlan) {
         let mut raw: Vec<Row> = vec![(0, Some(0), 1), (0, Some(0), 2)];
         raw.extend((1..=4).flat_map(|stage| [(stage, None, 1), (stage, None, 2)]));
+        let (layout, plan) = fixture(family, &raw);
+        let grouped_rows = |g: Option<&GroupedPlan>| g.expect("a grouped table").rows();
+        assert_eq!(
+            (
+                plan.entity.rows(),
+                grouped_rows(plan.by_bus.as_ref()),
+                grouped_rows(plan.system.as_ref())
+            ),
+            (12, 2, 2)
+        );
+        (layout, plan)
+    }
+
+    fn fixture(family: &'static FamilyStatistics, raw: &[Row]) -> (FamilyLayout, AggregationPlan) {
         let schema = Arc::new(Schema::new(summed_schema().fields()[..3].to_vec()));
         let keys = RecordBatch::try_new(
             schema,
@@ -973,7 +1510,7 @@ mod tests {
         )
         .expect("the key columns match");
         let layout = FamilyLayout {
-            family: &SUMMED,
+            family,
             rows: raw.len(),
             keys,
             measures: vec![3, 4, 5],
@@ -982,28 +1519,128 @@ mod tests {
             footers: Vec::new(),
         };
         let plan = AggregationPlan::new(&layout, &context(&[(1, 10), (2, 10)])).expect("a plan");
-        let grouped_rows = |g: Option<&crate::output::statistics::aggregate::GroupedPlan>| {
-            g.expect("a grouped table").rows()
-        };
-        assert_eq!(
-            (
-                plan.entity.rows(),
-                grouped_rows(plan.by_bus.as_ref()),
-                grouped_rows(plan.system.as_ref())
-            ),
-            (12, 2, 2)
-        );
+        (layout, plan)
+    }
+
+    #[test]
+    fn the_working_set_counts_the_tile_result_slots_and_not_the_table_results() {
+        let (layout, plan) = summed_fixture(&SUMMED);
 
         let key_bytes = layout.keys.get_array_memory_size() + 4 * size_of::<i32>();
+        // Sample counts of 16 rows, the encode buffer and the writer column of the
+        // 12-row entity table, the map and raw rows of 10 raw rows, the gathered ranks,
+        // and the 12 entity output rows of the series.
+        let expected = 16 * 4 + 12 * SLOT_BYTES + (12 * 8 + 2) + 10 * (4 + 8) + 12 * 4 + 12 * 8;
         for workers in [1, 3] {
-            let set = family_working_set(&layout, &plan, 4, threads(workers));
             let scratch = workers * EstimatorScratch::bytes(4);
+            let (entity, _) = family_working_set(&layout, &plan, 4, threads(workers));
             assert_eq!(
-                set.fixed_bytes - key_bytes - scratch,
-                16 * 3 * 384 + 16 * 4,
+                entity.fixed_bytes - key_bytes - scratch,
+                expected,
                 "{workers} workers"
             );
-            assert_eq!(set.per_column_bytes, (10 + 16) * 4 * 8);
+        }
+    }
+
+    #[test]
+    fn each_pass_takes_its_width_from_its_own_working_set() {
+        let (layout, plan) = summed_fixture(&SUMMED);
+
+        let (entity, grouped) = family_working_set(&layout, &plan, 4, threads(1));
+
+        let decode_buffer = 10 * 8 + 2;
+        let per_column = |series_rows: usize| series_rows * (4 * 8 + 384) + decode_buffer;
+        assert_eq!(entity.per_column_bytes, per_column(10 + 12));
+        assert_eq!(grouped.per_column_bytes, per_column(10 + 2 + 2));
+        assert_eq!((entity.raw_rows, grouped.raw_rows), (10, 10));
+    }
+
+    #[test]
+    fn the_working_set_counts_each_workers_decode_buffer() {
+        let (layout, plan) = summed_fixture(&SUMMED);
+        let scenarios = layout.scenario_ids.len();
+        let buffer = layout.rows * size_of::<f64>() + layout.rows.div_ceil(8);
+        let widths = |workers| {
+            let (entity, grouped) = family_working_set(&layout, &plan, scenarios, threads(workers));
+            [entity.per_column_bytes, grouped.per_column_bytes]
+        };
+
+        for workers in 2..=scenarios + 2 {
+            let step = if workers <= scenarios { buffer } else { 0 };
+            assert_eq!(
+                widths(workers),
+                widths(workers - 1).map(|bytes| bytes + step),
+                "{workers} workers"
+            );
+        }
+    }
+
+    #[test]
+    fn the_working_set_counts_the_carried_group_sums() {
+        // Stage 0 has two blocks under bus 10, so 3 groups in each grouped table;
+        // stage 1 has one block, so 2 in each.
+        let raw: Vec<Row> = vec![
+            (0, Some(0), 1),
+            (0, Some(1), 1),
+            (0, Some(0), 2),
+            (0, Some(1), 2),
+            (1, Some(0), 1),
+        ];
+        let (layout, plan) = fixture(&MIXED, &raw);
+        assert_eq!(plan.summed_positions().len(), 2);
+        let rows = |g: Option<&GroupedPlan>| g.expect("a grouped table").rows();
+        let grouped_rows = rows(plan.by_bus.as_ref()) + rows(plan.system.as_ref());
+
+        for scenarios in [4, 7] {
+            let (entity, grouped) = family_working_set(&layout, &plan, scenarios, threads(1));
+            let outputs = |rows: usize| rows * size_of::<usize>();
+            assert_eq!(
+                grouped.fixed_bytes - outputs(grouped_rows),
+                entity.fixed_bytes - outputs(plan.entity.rows()) + (3 + 3) * scenarios * 2 * 24,
+                "{scenarios} scenarios"
+            );
+        }
+    }
+
+    #[test]
+    fn an_entity_stage_larger_than_the_row_budget_is_a_tile_of_its_own() {
+        // Plan order: (0, 1) with its stage row and two blocks, then (0, 2), (1, 1), (1, 2).
+        let raw: Vec<Row> = vec![
+            (0, Some(0), 2),
+            (0, None, 1),
+            (0, Some(0), 1),
+            (0, Some(1), 1),
+            (1, None, 1),
+            (1, None, 2),
+        ];
+        let (_, plan) = fixture(&SUMMED, &raw);
+
+        let tiles: Vec<_> = row_tiles(&plan.entity, 1).collect();
+        assert_eq!(tiles, [0..1, 1..2, 2..3, 3..4]);
+        let mut rows = Vec::new();
+        plan.entity.raw_rows(tiles[0].clone(), &mut rows);
+        assert_eq!(rows, [1, 2, 3]);
+        assert_eq!(
+            row_tiles(&plan.entity, 2).collect::<Vec<_>>(),
+            [0..1, 1..3, 3..4]
+        );
+        assert_eq!(
+            row_tiles(&plan.entity, usize::MAX).collect::<Vec<_>>(),
+            vec![0..4]
+        );
+    }
+
+    #[test]
+    fn the_grouped_pass_reads_each_summed_column_once() {
+        let (_, plan) = summed_fixture(&MIXED);
+
+        let summed = plan.summed_positions();
+
+        assert_eq!(summed, [0, 2]);
+        for width in [1, 2, summed.len()] {
+            let tiles = plan_tiles(&summed, width);
+            assert!(tiles.iter().all(|tile| tile.len() <= width));
+            assert_eq!(tiles.concat(), summed, "width {width}");
         }
     }
 }

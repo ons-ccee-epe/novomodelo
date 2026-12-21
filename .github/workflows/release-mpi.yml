@@ -180,8 +180,8 @@ jobs:
           write, which includes a checkpoint write; use that time for the periodic
           write as well. Each checkpoint write syncs every policy file to storage,
           so its time grows with the size of the policy and with the file
-          system's sync latency. The lead does not need to cover the simulation,
-          because a signal stop skips it.
+          system's sync latency. The lead does not need to cover the simulation or
+          the statistics step, because a signal stop during training skips both.
 
           SLURM may send the signal up to 60 seconds earlier than requested. At
           the time limit SLURM sends SIGTERM again, which only repeats the stop
@@ -195,11 +195,17 @@ jobs:
           A training time_limit stopping rule below the walltime can be the main
           stop, with the signal as the backup. A time_limit stop exits 0 and runs
           the configured simulation, and a SIGTERM that arrives while the
-          simulation runs terminates the job without a graceful stop. Choose the
-          time_limit so that setup, training up to the time_limit plus one more
-          iteration, the final writes and the whole simulation finish before SLURM
-          sends the signal. The time_limit counts the training time of each run,
-          so it applies again after a resume.
+          simulation runs terminates the job without a graceful stop. A SIGTERM
+          that arrives during the statistics step, which runs after the simulation
+          and after a training with exports.forward_passes, stops the step at its
+          next tile on every rank and exits with code 5. The tree being written
+          then has no _SUCCESS, and "novomodelo-mpi statistics <case-dir>" rebuilds
+          it. Choose the time_limit so that setup, training up to the time_limit
+          plus one more iteration, the final writes, the whole simulation and the
+          statistics step finish before SLURM sends the signal. Without --quiet,
+          each "Statistics written to" line ends with the time of its tree. Measure
+          it on an earlier run of the same case. The time_limit counts the training
+          time of each run, so it applies again after a resume.
 
           Use one writer per policy directory: never point a run at a policy
           directory that another job is writing (for example, a simulation-only

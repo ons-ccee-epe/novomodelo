@@ -27,7 +27,6 @@ use novomodelo_io::stage_resolve::StageResolveError;
 use novomodelo_io::{
     AvailabilityError, ConstraintReason, JsonErrorCategory, JsonSyntaxError, ParseDetail,
     ResidualDerivationReason, SOFTWARE_NAME, SOFTWARE_VERSION, SchemaReason, StateFamily,
-    StatisticsWarning,
 };
 use novomodelo_sddp::cut_selection::CutSelectionConfigError;
 use novomodelo_sddp::energy_conversion::EnergyConversionError;
@@ -194,10 +193,6 @@ impl PayloadText for PtBr {
 
     fn policy_load_warning(&self, warning: &PolicyLoadWarning) -> String {
         policy_load_warning(warning)
-    }
-
-    fn statistics_warning(&self, warning: &StatisticsWarning) -> String {
-        statistics_warning(warning)
     }
 
     fn inflow_residual_warning(&self, warning: &InflowResidualWarning) -> String {
@@ -518,47 +513,6 @@ fn policy_load_warning(warning: &PolicyLoadWarning) -> String {
                 unused.count, unused.total, unused.first_node
             )
         }
-    }
-}
-
-fn statistics_warning(warning: &StatisticsWarning) -> String {
-    match warning {
-        StatisticsWarning::ExcludedScenarios {
-            iteration: None,
-            scenario_ids,
-        } => {
-            let n = scenario_ids.len();
-            format!(
-                "as estatísticas excluem {} {}, {} falta um arquivo de saída que outros cenários têm",
-                plural(n, "o cenário", "os cenários"),
-                join_ids(scenario_ids),
-                plural(n, "no qual", "nos quais"),
-            )
-        }
-        StatisticsWarning::ExcludedScenarios {
-            iteration: Some(i),
-            scenario_ids,
-        } => {
-            let n = scenario_ids.len();
-            format!(
-                "as estatísticas da iteração {i} excluem {} {}, {} falta um arquivo de saída que outras simulações forward têm",
-                plural(n, "a simulação forward", "as simulações forward"),
-                join_ids(scenario_ids),
-                plural(n, "na qual", "nas quais"),
-            )
-        }
-        StatisticsWarning::AbsentFamily {
-            iteration: None,
-            subpath,
-        } => format!(
-            "nenhum cenário tem arquivo de saída em {subpath}, então a sua tabela de estatísticas não é gravada"
-        ),
-        StatisticsWarning::AbsentFamily {
-            iteration: Some(i),
-            subpath,
-        } => format!(
-            "nenhuma simulação forward da iteração {i} tem arquivo de saída em {subpath}, então a sua tabela de estatísticas não é gravada"
-        ),
     }
 }
 
@@ -2122,18 +2076,6 @@ fn config_reason(reason: &ConfigReason) -> String {
             "as simulações forward só são exportadas por uma execução que treina, mas \
              training.enabled é false; defina training.enabled como true ou remova \
              exports.forward_passes"
-                .to_owned()
-        }
-        ConfigReason::StatisticsForwardPassesWithoutExport => {
-            "as estatísticas das simulações forward exigem simulações forward exportadas, mas \
-             exports.forward_passes não está definido; defina exports.forward_passes ou defina \
-             exports.statistics.forward_passes como false"
-                .to_owned()
-        }
-        ConfigReason::StatisticsSimulationWithoutSimulation => {
-            "as estatísticas da simulação exigem uma simulação, mas simulation.enabled é false; \
-             defina simulation.enabled como true ou defina exports.statistics.simulation como \
-             false"
                 .to_owned()
         }
         ConfigReason::IterationCountZero => "count deve ser pelo menos 1".to_owned(),

@@ -35,10 +35,12 @@ All subcommands map failures to a typed exit code through the `CliError` type
 | `5`       | —            | `novomodelo run` only: a SIGTERM or SIGINT stopped training at an iteration boundary; the training outputs and policy checkpoint were written and a configured simulation was skipped |
 | `101`     | —            | A panic: a defect, not a reported failure                                                                                                                                             |
 
-Under MPI, a failure while loading or training ends the job through
-`MPI_Abort`: rank 0 requests the failure's code and the other ranks `4`, and the
-launcher reports whichever request reaches it first. A multi-rank run can
-therefore exit `4` for any failure of those phases.
+Under MPI, a failure that every rank agrees on, such as a failed case or policy
+load, a failed study setup on any rank, a failed training or a failed output
+write, ends every rank with the failing rank's code. A failure that one rank
+meets while the others wait in a collective, such as a failed broadcast between
+ranks, ends the job through `MPI_Abort`, and the launcher reports the code of
+the first rank that aborts.
 
 Exit code `5` is not a failure and has no `CliError` variant. Under MPI every
 rank exits 5, so the launcher reports 5. When writing the training outputs or

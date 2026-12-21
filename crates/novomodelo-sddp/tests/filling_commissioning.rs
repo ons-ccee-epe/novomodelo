@@ -72,6 +72,7 @@ mod d38_dead_volume_filling_simulation {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -317,7 +318,7 @@ mod d38_dead_volume_filling_simulation {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         setup
@@ -454,7 +455,7 @@ mod d38_dead_volume_filling_simulation {
             );
         }
 
-        // Water balance on H3, re-anchored (does NOT use inflow_m3s): during
+        // Water balance on H3, re-anchored (does NOT use total_inflow_m3s): during
         // PreFilling the dam at H2 does not exist, so H2's water short-circuits onto
         // H3's real water-balance row. The closed water balance on H3 is
         //     Δstorage = ζ·incr_H3 − release_H3 + ROUTED,
@@ -606,6 +607,7 @@ mod d40_filling_cascade_simulation {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -844,7 +846,7 @@ mod d40_filling_cascade_simulation {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         setup
@@ -1090,6 +1092,7 @@ mod prefilling_spillage_frozen {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -1224,7 +1227,7 @@ mod prefilling_spillage_frozen {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         setup
@@ -1893,8 +1896,8 @@ mod d35_pumping_commissioning_simulation {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
-    use std::sync::mpsc;
 
     use novomodelo_core::scenario::ScenarioSource;
     use novomodelo_io::config::SimulationConfig;
@@ -1968,7 +1971,7 @@ mod d35_pumping_commissioning_simulation {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         setup
@@ -2070,8 +2073,8 @@ mod d36_thermal_line_commissioning_simulation {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
-    use std::sync::mpsc;
 
     use novomodelo_core::scenario::ScenarioSource;
     use novomodelo_io::config::SimulationConfig;
@@ -2147,7 +2150,7 @@ mod d36_thermal_line_commissioning_simulation {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         setup
@@ -2301,6 +2304,7 @@ mod d42_nonfilling_hydro_commissioning {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -2475,7 +2479,7 @@ mod d42_nonfilling_hydro_commissioning {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
         let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         setup

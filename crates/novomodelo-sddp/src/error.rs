@@ -63,6 +63,13 @@ pub enum SddpError {
         value: usize,
     },
 
+    /// Another rank failed the step this rank was in, so this rank stopped with it.
+    #[error("another rank failed during {operation}")]
+    PeerFailed {
+        /// Collective that agreed the failure.
+        operation: &'static str,
+    },
+
     /// An LP subproblem was provably infeasible after all recourse actions —
     /// distinct from [`SddpError::Solver`] (numerical/timeout failure). A hard stop.
     #[error("infeasible subproblem at stage {stage}, iteration {iteration}, scenario {scenario}")]
@@ -270,6 +277,7 @@ impl SddpError {
                 | SimulationError::ChannelClosed
                 | SimulationError::InvalidConfiguration(_),
             )
+            | Self::PeerFailed { .. }
             | Self::WireVersionMismatch { .. }
             | Self::BasisShapeMismatch { .. }
             | Self::UnresolvedGenericCapacity { .. }

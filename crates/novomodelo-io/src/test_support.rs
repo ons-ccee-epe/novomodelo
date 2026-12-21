@@ -1760,7 +1760,7 @@ pub mod output {
                 diverted_inflow_m3s: None,
                 diverted_outflow_m3s: None,
                 incremental_inflow_m3s: Some(100.0),
-                inflow_m3s: Some(100.0),
+                total_inflow_m3s: Some(100.0),
                 storage_initial_hm3: Some(500.0),
                 storage_final_hm3: Some(495.0),
                 generation_mw: Some(50.0),
@@ -1840,8 +1840,9 @@ pub mod raw_tree {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use arrow::array::{ArrayRef, Float64Array, Int32Array};
-    use arrow::datatypes::Schema;
+    use arrow::array::{ArrayRef, Float64Array, Int32Array, new_null_array};
+    use arrow::compute::cast;
+    use arrow::datatypes::{DataType, Schema};
     use arrow::record_batch::RecordBatch;
 
     use crate::output::atomic::write_batch_atomic;
@@ -1850,6 +1851,7 @@ pub mod raw_tree {
     };
     use crate::output::schemas::{forward_pass_summary_schema, scenario_summary_schema};
     use crate::output::simulation_writer::simulation_family_file;
+    use crate::output::statistics::STATISTICS_FAMILIES;
 
     /// Which raw tree a [`RawTreeBuilder`] lays out.
     #[derive(Clone, Copy, Debug)]
@@ -1945,6 +1947,93 @@ pub mod raw_tree {
                 }
             }
         }
+    }
+
+    /// A batch in the simulation schema of family `subpath`, for one scenario.
+    ///
+    /// Rows run over stages `0..stages`, then over `entities` in the given order, then the
+    /// stage row (`block_id` null) and blocks `0..blocks`. `stage_id`, `block_id` and
+    /// `entity_key` carry the row's identity. Every `Float64` column holds
+    /// `scenario * 3.5 + row + column`, with `row` the row index and `column` the column's
+    /// position in the schema, except a NaN in row 0 of the column named `nan_in`. Other
+    /// non-nullable columns hold zero and the rest are null.
+    ///
+    /// # Panics
+    ///
+    /// When `subpath` is not a registered statistics family or a row index exceeds `u32`.
+    #[must_use]
+    #[allow(clippy::expect_used)]
+    // Rationale: the subpath and the columns are fixed by the registry the batch is built from.
+    pub fn family_batch(
+        subpath: &str,
+        entity_key: &str,
+        entities: &[i32],
+        stages: i32,
+        blocks: i32,
+        scenario: i32,
+        nan_in: Option<&str>,
+    ) -> RecordBatch {
+        let rows: Vec<(i32, Option<i32>, i32)> = (0..stages)
+            .flat_map(|stage| {
+                entities.iter().flat_map(move |&entity| {
+                    std::iter::once(None)
+                        .chain((0..blocks).map(Some))
+                        .map(move |block| (stage, block, entity))
+                })
+            })
+            .collect();
+        let family = STATISTICS_FAMILIES
+            .iter()
+            .find(|family| family.subpath == subpath)
+            .expect("the subpath is registered");
+        let schema = Arc::new((family.schema)());
+        let keys: [(&str, ArrayRef); 3] = [
+            (
+                "stage_id",
+                Arc::new(Int32Array::from_iter_values(rows.iter().map(|r| r.0))),
+            ),
+            (
+                "block_id",
+                Arc::new(rows.iter().map(|r| r.1).collect::<Int32Array>()),
+            ),
+            (
+                entity_key,
+                Arc::new(Int32Array::from_iter_values(rows.iter().map(|r| r.2))),
+            ),
+        ];
+        let columns = schema
+            .fields()
+            .iter()
+            .enumerate()
+            .map(|(column, field)| {
+                if let Some((_, key)) = keys.iter().find(|(name, _)| name == field.name()) {
+                    return Arc::clone(key);
+                }
+                match field.data_type() {
+                    DataType::Float64 => Arc::new(
+                        (0..rows.len())
+                            .map(|row| {
+                                let value = f64::from(scenario) * 3.5
+                                    + f64::from(
+                                        u32::try_from(row + column).expect("a small index"),
+                                    );
+                                Some(if nan_in == Some(field.name().as_str()) && row == 0 {
+                                    f64::NAN
+                                } else {
+                                    value
+                                })
+                            })
+                            .collect::<Float64Array>(),
+                    ) as ArrayRef,
+                    other if !field.is_nullable() => {
+                        cast(&Int32Array::from(vec![0; rows.len()]), other)
+                            .expect("a zero casts to every non-nullable column type")
+                    }
+                    other => new_null_array(other, rows.len()),
+                }
+            })
+            .collect();
+        RecordBatch::try_new(schema, columns).expect("the columns match the registry schema")
     }
 
     #[cfg(test)]

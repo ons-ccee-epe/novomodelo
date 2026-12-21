@@ -113,6 +113,7 @@ impl ErrorText for PtBr {
                     self.validation_reason(reason)
                 )
             }
+            SddpError::PeerFailed { operation } => format!("outro rank falhou durante {operation}"),
             SddpError::LpIndexOverflow {
                 stage_id,
                 dimension,
@@ -403,14 +404,44 @@ impl ErrorText for PtBr {
                 format!("não foi possível decodificar {}: {message}", path.display())
             }
             StatisticsError::Write(inner) => self.output_error(inner),
-            StatisticsError::NonFiniteValue {
-                path,
-                column,
-                scenario_id,
-            } => format!(
-                "valor não finito na coluna {column} do cenário {scenario_id} em {}",
-                path.display()
-            ),
+            StatisticsError::NonFiniteValues {
+                tree,
+                iteration,
+                columns,
+            } => {
+                let columns = columns
+                    .iter()
+                    .map(|c| {
+                        let ids = c
+                            .scenario_ids
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!(
+                            "{}/{}: {} {} {} {ids}",
+                            c.family,
+                            c.column,
+                            c.count,
+                            plural(c.count, "valor", "valores"),
+                            match iteration {
+                                None => plural(c.scenario_ids.len(), "no cenário", "nos cenários"),
+                                Some(_) => plural(
+                                    c.scenario_ids.len(),
+                                    "na simulação forward",
+                                    "nas simulações forward"
+                                ),
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let at = iteration.map_or_else(String::new, |i| format!(", iteração {i}"));
+                format!(
+                    "valores brutos não finitos em {}{at}: {columns}",
+                    tree.display()
+                )
+            }
             StatisticsError::MixedWeights { path } => format!(
                 "os pesos dos cenários estão presentes em alguns cenários e ausentes em outros em {}",
                 path.display()
@@ -421,10 +452,29 @@ impl ErrorText for PtBr {
                     path.display()
                 )
             }
-            StatisticsError::MissingCensusScenario {
+            StatisticsError::MissingScenarioFile {
+                iteration,
                 family,
-                scenario_id,
-            } => format!("o cenário {scenario_id} do censo não tem saída {family}"),
+                scenario_ids,
+            } => {
+                let ids = scenario_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let n = scenario_ids.len();
+                let lacks = plural(n, "não tem", "não têm");
+                match iteration {
+                    None => format!(
+                        "{} {ids} {lacks} um arquivo de saída {family} que outros cenários têm",
+                        plural(n, "o cenário", "os cenários")
+                    ),
+                    Some(i) => format!(
+                        "{} {ids} da iteração {i} {lacks} um arquivo de saída {family} que outras simulações forward têm",
+                        plural(n, "a simulação forward", "as simulações forward")
+                    ),
+                }
+            }
             StatisticsError::NoScenarioLeft { path } => {
                 format!("nenhum cenário restou para agregar em {}", path.display())
             }
@@ -555,27 +605,28 @@ impl ErrorText for PtBr {
         format!("falha ao reenviar o sinal {signal}: {err}")
     }
 
-    fn post_write_reconcile_error(&self, err: impl Display) -> String {
-        format!("erro de reconciliação pós-gravação: {err}")
+    fn rank_agreement_error(&self, err: impl Display) -> String {
+        format!("erro no acordo entre os processos (ranks): {err}")
+    }
+
+    fn output_dir_not_shared(&self, output_dir: impl Display) -> String {
+        format!(
+            "o rank 0 gravou em {output_dir} um arquivo que outro rank não consegue ler: \
+             --output deve indicar um diretório compartilhado por todos os ranks"
+        )
     }
 
     const SIMULATION_DRAIN_PANICKED: &'static str =
         "a thread de gravação da simulação sofreu um panic";
     const SIMULATION_PEER_FAILED: &'static str =
         "outro processo (rank) falhou na simulação; falha em todos os processos em sincronia";
+    const SETUP_PEER_FAILED: &'static str = "outro processo (rank) falhou ao carregar o caso ou a política; falha em todos os processos em sincronia";
+    const PEER_RANK_CONTEXT: &'static str = "outro processo (rank)";
     const SIMULATION_PATH_CONTEXT: &'static str = "caminho da simulação";
     const SIMULATION_SOLVER_STATS_CONTEXT: &'static str = "estatísticas do solver da simulação";
 
     fn simulation_pool_init_failed(&self, solver: impl Display, err: impl Display) -> String {
         format!("falha ao inicializar {solver} para o pool da simulação: {err}")
-    }
-
-    fn simulation_write_error(&self, err: impl Display) -> String {
-        format!("erro de gravação da simulação: {err}")
-    }
-
-    fn simulation_reconcile_error(&self, err: impl Display) -> String {
-        format!("erro de reconciliação do resultado da simulação: {err}")
     }
 
     fn post_simulation_barrier_error(&self, err: impl Display) -> String {
@@ -649,10 +700,6 @@ impl ErrorText for PtBr {
              (fingerprints) de {min:#018x} a {max:#018x}; \
              todos os processos devem construir o mesmo artefato a partir das mesmas entradas"
         )
-    }
-
-    fn pre_training_export_reconcile_error(&self, err: impl Display) -> String {
-        format!("erro de reconciliação da exportação pré-treinamento: {err}")
     }
 
     fn post_export_barrier_error(&self, err: impl Display) -> String {

@@ -12,7 +12,7 @@ use arrow::record_batch::RecordBatch;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
-    ParquetRecordBatchReaderBuilder,
+    ParquetRecordBatchReaderBuilder, RowSelection,
 };
 
 use super::scenarios::{RawTree, ScenarioSet, parquet_error};
@@ -95,13 +95,18 @@ pub(super) fn projected_reader(
     file: File,
     footer: &ArrowReaderMetadata,
     indices: &[usize],
+    selection: Option<RowSelection>,
     path: &Path,
 ) -> Result<ParquetRecordBatchReader, StatisticsError> {
     let mask = ProjectionMask::roots(footer.parquet_schema(), indices.iter().copied());
-    ParquetRecordBatchReaderBuilder::new_with_metadata(file, footer.clone())
-        .with_projection(mask)
-        .build()
-        .map_err(|e| parquet_error(path, &e))
+    let builder = ParquetRecordBatchReaderBuilder::new_with_metadata(file, footer.clone())
+        .with_projection(mask);
+    match selection {
+        Some(selection) => builder.with_row_selection(selection),
+        None => builder,
+    }
+    .build()
+    .map_err(|e| parquet_error(path, &e))
 }
 
 fn read_keys(
@@ -204,7 +209,7 @@ pub(crate) fn verify_family(
         if let Some(message) = schema_difference(&expected, footer.schema()) {
             return Err(StatisticsError::UnexpectedSchema { path, message });
         }
-        let reader = projected_reader(file, &footer, &key_indices, &path)?;
+        let reader = projected_reader(file, &footer, &key_indices, None, &path)?;
         if position == 0 {
             keys = read_keys(reader, &key_schema, &path)?;
         } else {
@@ -284,7 +289,7 @@ mod tests {
         tree: RawTree,
         subpath: &str,
     ) -> Result<FamilyLayout, StatisticsError> {
-        let (set, _) = resolve_scenario_set(dir.path(), tree).expect("the summary resolves");
+        let set = resolve_scenario_set(dir.path(), tree).expect("the summary resolves");
         verify_family(dir.path(), tree, &set, family(subpath))
     }
 

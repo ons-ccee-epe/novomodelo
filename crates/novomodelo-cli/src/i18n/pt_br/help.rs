@@ -17,12 +17,16 @@ impl HelpText for PtBr {
         "Carrega um diretório do caso, treina uma política e executa a simulação";
     const VALIDATE_ABOUT: &'static str =
         "Valida um diretório do caso e imprime um relatório de diagnóstico estruturado";
+    const STATISTICS_ABOUT: &'static str =
+        "Reconstrói as árvores de estatísticas de um diretório de execução existente, sem resolver";
     const SCHEMA_ABOUT: &'static str =
         "Gerencia os arquivos JSON Schema dos tipos de entrada do diretório do caso";
     const VERSION_ABOUT: &'static str =
         "Imprime a versão, o backend do solver e as informações de compilação";
     const RUN_CASE_DIR_HELP: &'static str =
         "Caminho do diretório do caso que contém os arquivos de dados de entrada";
+    const STATISTICS_CASE_DIR_HELP: &'static str =
+        "Caminho do diretório do caso a partir do qual a execução foi feita";
     const RUN_OUTPUT_HELP: &'static str =
         "Diretório de saída dos resultados (padrão: `<CASE_DIR>/output/`)";
     const RUN_QUIET_HELP: &'static str =

@@ -1,11 +1,11 @@
 """CLI-vs-Python parity of the statistics trees.
 
-The file-set parity test checks that both front ends write the same files for a
-run with `exports.statistics`. This module runs the same case through the CLI and
-through the bindings and compares the bytes of `simulation/statistics/` and
-`training/forward_passes/statistics/`. Each `metadata.json` is compared field by
-field except `source_completed_at`, which must equal the `completed_at` of that
-run's own source phase.
+The file-set parity test checks that both front ends write the same statistics
+trees for a run that simulated and exported forward passes. This module runs the
+same case through the CLI and through the bindings and compares the bytes of
+`simulation/statistics/` and `training/forward_passes/statistics/`. Each
+`metadata.json` is compared field by field except `source_completed_at`, which
+must equal the `completed_at` of that run's own source phase.
 """
 
 from __future__ import annotations
@@ -43,7 +43,6 @@ def statistics_case(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
     config["simulation"]["selection"]["num_scenarios"] = 8
     config["exports"] = {
         "forward_passes": {"iterations": {"method": "list", "values": [1, 2]}},
-        "statistics": {"simulation": True, "forward_passes": True},
     }
     config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     return case_dir

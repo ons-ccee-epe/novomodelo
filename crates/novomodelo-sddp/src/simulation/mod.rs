@@ -11,6 +11,7 @@ pub mod error;
 pub mod extraction;
 pub mod pipeline;
 pub(crate) mod prices;
+pub mod result_channel;
 pub(crate) mod state;
 pub mod tailrace;
 pub mod types;
@@ -23,6 +24,9 @@ pub use extraction::{
     TransitSeedInputs, accumulate_category_costs, assign_scenarios, extract_stage_result,
 };
 pub use pipeline::{SimulationOutputSpec, SimulationRunResult, simulate};
+pub use result_channel::{
+    ScenarioResultIter, ScenarioResultReceiver, ScenarioResultSender, scenario_result_channel,
+};
 pub use tailrace::SimulationTailrace;
 pub use types::{
     ScenarioCategoryCosts, SimulationBusResult, SimulationContractResult, SimulationCostResult,

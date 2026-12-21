@@ -21,9 +21,9 @@ use novomodelo_io::config::{
 };
 use novomodelo_io::constraints::ScenarioLayer;
 use novomodelo_io::test_support::{producer_block_defaults, stage_cuts_payload_defaults};
+use novomodelo_sddp::scenario_result_channel;
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::mpsc;
 
 use novomodelo_core::scenario::ScenarioSource;
 use novomodelo_core::{BlockMode, EntityId};
@@ -216,7 +216,7 @@ fn run_with_simulation(
         .expect("simulation workspace pool must build");
 
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -1614,7 +1614,7 @@ fn d12_checkpoint_round_trip() {
         .expect("simulation workspace pool must build");
 
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -4056,7 +4056,7 @@ fn d29_weekly_par_noise_sharing() {
         .expect("simulation workspace pool must build");
 
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -4231,7 +4231,7 @@ fn frozen_vs_fallback_simulation_costs_are_identical() {
         .expect("simulation workspace pool must build");
 
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (tx_frozen, rx_frozen) = mpsc::sync_channel(io_capacity);
+    let (tx_frozen, rx_frozen) = scenario_result_channel(io_capacity);
     let drain_frozen = std::thread::spawn(move || rx_frozen.into_iter().collect::<Vec<_>>());
 
     let frozen_run = setup
@@ -4247,7 +4247,7 @@ fn frozen_vs_fallback_simulation_costs_are_identical() {
     drop(tx_frozen);
     drop(drain_frozen.join().expect("drain thread must not panic"));
 
-    let (tx_fallback, rx_fallback) = mpsc::sync_channel(io_capacity);
+    let (tx_fallback, rx_fallback) = scenario_result_channel(io_capacity);
     let drain_fallback = std::thread::spawn(move || rx_fallback.into_iter().collect::<Vec<_>>());
 
     let fallback_run = setup
@@ -4533,7 +4533,7 @@ fn d44_travel_time_substage_transit_bucket_dual() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D44: simulation workspace pool must build");
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
         .simulate(
@@ -4724,7 +4724,7 @@ fn d45_travel_time_mixed_calendar_conservation() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D45: simulation workspace pool must build");
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
         .simulate(
@@ -4887,7 +4887,7 @@ fn d47_travel_time_confluence_aggregation() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D47: simulation workspace pool must build");
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
         .simulate(
@@ -5106,7 +5106,7 @@ fn d48_travel_time_ic_seed_windowed_defluence_cost() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D48: simulation workspace pool must build");
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
         .simulate(
@@ -5369,7 +5369,7 @@ fn d49_travel_time_chronological_arrival_density() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D49: simulation workspace pool must build");
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
         .simulate(
@@ -5649,7 +5649,7 @@ fn d50_travel_time_plain_tributary_confluence_arrival_density() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D50: simulation workspace pool must build");
     let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
         .simulate(
@@ -6322,7 +6322,7 @@ fn entity_spillage_ceiling_caps_spillage_and_hydro_bounds_row_replaces_it() {
     let baseline_rows = h0_rows(&baseline_results);
     let floor = baseline_rows
         .iter()
-        .map(|row| (held(row.inflow_m3s) - h0_turbine_limit).max(0.0))
+        .map(|row| (held(row.total_inflow_m3s) - h0_turbine_limit).max(0.0))
         .fold(0.0, f64::max);
     let peak_row = baseline_rows
         .iter()
@@ -8337,6 +8337,7 @@ mod chronological_telescoping {
     use novomodelo_sddp::FutureCostFunction;
     use novomodelo_sddp::policy::orchestration::{CheckpointParams, write_checkpoint};
     use novomodelo_sddp::policy_export::{BindingCounters, build_stage_cut_records};
+    use novomodelo_sddp::scenario_result_channel;
     use tempfile::TempDir;
 
     use super::common::builders::{
@@ -8948,7 +8949,7 @@ mod chronological_telescoping {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("simulation workspace pool must build");
         let io_capacity = setup2.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = std::sync::mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         let run = setup2
@@ -10764,8 +10765,8 @@ mod k_fan_branching_sampled_coverage {
     //! Exercises the per-node forward frontier, the reverse-topological
     //! backward sweep, and the per-pool trial-state routing end-to-end.
 
+    use novomodelo_sddp::scenario_result_channel;
     use std::collections::HashSet;
-    use std::sync::mpsc;
 
     use novomodelo_sddp::SimulationWeighting;
     use novomodelo_sddp::TrainingOutcome;
@@ -11071,7 +11072,7 @@ mod k_fan_branching_sampled_coverage {
             .expect("simulation workspace pool must build");
 
         let io_capacity = fixture.setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         let local_costs = fixture
@@ -11642,8 +11643,8 @@ mod enumerated_external {
     use super::all_hydro_block_rows;
     use super::common::row_layout::hydro_stage_value;
 
+    use novomodelo_sddp::scenario_result_channel;
     use std::collections::BTreeMap;
-    use std::sync::mpsc;
 
     use chrono::NaiveDate;
     use novomodelo_core::{
@@ -12024,7 +12025,8 @@ mod enumerated_external {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("create_workspace_pool must succeed");
-        let (result_tx, result_rx) = mpsc::sync_channel(usize::try_from(n_sim.max(1)).unwrap());
+        let (result_tx, result_rx) =
+            scenario_result_channel(usize::try_from(n_sim.max(1)).unwrap());
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(

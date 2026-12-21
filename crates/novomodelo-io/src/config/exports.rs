@@ -50,9 +50,6 @@ pub struct ExportsConfig {
     /// `selected` and `all` require `simulation.enabled` or
     /// `exports.forward_passes`.
     pub duals: DualsExportConfig,
-    /// Write cross-scenario statistics of the selected phases. Absent or
-    /// `null` writes none.
-    pub statistics: Option<StatisticsExportConfig>,
 }
 
 /// Forward-pass export settings (`config.json → exports.forward_passes`).
@@ -63,19 +60,6 @@ pub struct ForwardPassesExportConfig {
     /// Training iterations whose forward passes are exported. An iteration the
     /// run does not reach, because it stops earlier, is absent from the export.
     pub iterations: IterationSelection,
-}
-
-/// Statistics export settings (`config.json → exports.statistics`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct StatisticsExportConfig {
-    /// Write the simulation statistics to `simulation/statistics/`.
-    pub simulation: bool,
-
-    /// Write the statistics of each exported forward-pass iteration to
-    /// `training/forward_passes/statistics/`.
-    pub forward_passes: bool,
 }
 
 /// Training-iteration selection, keyed by `method`. Iterations count from 1.
@@ -263,36 +247,6 @@ impl ExportsConfig {
             IterationSelection::Last { .. } | IterationSelection::Every { .. } => Ok(()),
         }
     }
-
-    pub(crate) fn check_statistics(
-        &self,
-        simulation: &SimulationConfig,
-        config_path: &Path,
-    ) -> Result<(), LoadError> {
-        let Some(statistics) = &self.statistics else {
-            return Ok(());
-        };
-        let refuse = |field: &str, reason: ConfigReason| {
-            Err(LoadError::SchemaError {
-                path: config_path.to_path_buf(),
-                field: field.to_string(),
-                reason: SchemaReason::Config(reason),
-            })
-        };
-        if statistics.forward_passes && self.forward_passes.is_none() {
-            return refuse(
-                "exports.statistics.forward_passes",
-                ConfigReason::StatisticsForwardPassesWithoutExport,
-            );
-        }
-        if statistics.simulation && !simulation.enabled {
-            return refuse(
-                "exports.statistics.simulation",
-                ConfigReason::StatisticsSimulationWithoutSimulation,
-            );
-        }
-        Ok(())
-    }
 }
 
 fn largest_iteration_limit(training: &TrainingConfig) -> Option<u32> {
@@ -351,7 +305,7 @@ fn check_iteration_list(values: &[u32], largest_limit: Option<u32>) -> Option<Co
 mod tests {
     use std::path::Path;
 
-    use super::{DualFamily, DualsExportConfig, IterationSelection, StatisticsExportConfig};
+    use super::{DualFamily, DualsExportConfig, IterationSelection};
     use crate::LoadError;
     use crate::config::{Config, validate_config};
     use crate::schema_reason::SchemaReason;
@@ -364,29 +318,6 @@ mod tests {
         format!(
             r#"{{"training": {{"enabled": {training_enabled}, "selection": {{"method": "sampled", "forward_passes": 2}}, "stopping_rules": [{{"type": "iteration_limit", "limit": 5}}]}}{exports}}}"#
         )
-    }
-
-    fn parse_statistics(statistics: &str) -> Result<Config, serde_json::Error> {
-        serde_json::from_str(&format!(
-            r#"{{"training": {{"selection": {{"method": "sampled", "forward_passes": 2}}, "stopping_rules": [{{"type": "iteration_limit", "limit": 5}}]}}, "exports": {{"statistics": {statistics}}}}}"#
-        ))
-    }
-
-    fn load_statistics(
-        simulation_enabled: bool,
-        forward_export: bool,
-        statistics: &str,
-    ) -> Result<(), LoadError> {
-        let forward_passes = if forward_export {
-            r#""forward_passes": {"iterations": {"method": "last", "count": 1}}, "#
-        } else {
-            ""
-        };
-        let json = format!(
-            r#"{{"training": {{"selection": {{"method": "sampled", "forward_passes": 2}}, "stopping_rules": [{{"type": "iteration_limit", "limit": 5}}]}}, "simulation": {{"enabled": {simulation_enabled}}}, "exports": {{{forward_passes}"statistics": {statistics}}}}}"#
-        );
-        let config: Config = serde_json::from_str(&json).unwrap();
-        validate_config(&config, Path::new("config.json"))
     }
 
     fn assert_schema_refusal<T: std::fmt::Debug>(
@@ -452,82 +383,6 @@ mod tests {
         for (json, expected) in rows {
             assert_eq!(parsed_selection(json), expected, "selection {json}");
         }
-    }
-
-    #[test]
-    fn an_absent_statistics_key_exports_no_statistics() {
-        let config: Config = serde_json::from_str(&config_json(true, None)).unwrap();
-        assert_eq!(config.exports.statistics, None);
-    }
-
-    #[test]
-    fn a_statistics_key_parses_its_two_flags() {
-        let config = parse_statistics(r#"{"simulation": true, "forward_passes": false}"#).unwrap();
-        assert_eq!(
-            config.exports.statistics,
-            Some(StatisticsExportConfig {
-                simulation: true,
-                forward_passes: false
-            })
-        );
-    }
-
-    #[test]
-    fn an_empty_statistics_object_sets_both_flags_false() {
-        let config = parse_statistics("{}").unwrap();
-        assert_eq!(
-            config.exports.statistics,
-            Some(StatisticsExportConfig {
-                simulation: false,
-                forward_passes: false
-            })
-        );
-    }
-
-    #[test]
-    fn a_statistics_field_outside_the_two_flags_is_refused_at_parse() {
-        let error = parse_statistics(r#"{"simulation": true, "memory_budget_mb": 512}"#)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("memory_budget_mb"), "{error}");
-    }
-
-    #[test]
-    fn forward_pass_statistics_without_the_export_are_refused() {
-        assert_schema_refusal(
-            load_statistics(true, false, r#"{"forward_passes": true}"#),
-            "exports.statistics.forward_passes",
-            ConfigReason::StatisticsForwardPassesWithoutExport,
-        );
-    }
-
-    #[test]
-    fn simulation_statistics_without_a_simulation_are_refused() {
-        assert_schema_refusal(
-            load_statistics(false, false, r#"{"simulation": true}"#),
-            "exports.statistics.simulation",
-            ConfigReason::StatisticsSimulationWithoutSimulation,
-        );
-    }
-
-    #[test]
-    fn statistics_flags_with_their_phases_load() {
-        load_statistics(
-            true,
-            true,
-            r#"{"simulation": true, "forward_passes": true}"#,
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn false_statistics_flags_need_no_phase() {
-        load_statistics(
-            false,
-            false,
-            r#"{"simulation": false, "forward_passes": false}"#,
-        )
-        .unwrap();
     }
 
     #[test]
@@ -647,6 +502,16 @@ mod tests {
         let json = r#"{"training": {"selection": {"method": "sampled", "forward_passes": 2}, "stopping_rules": [{"type": "iteration_limit", "limit": 5}, {"type": "iteration_limit", "limit": 8}]}, "exports": {"forward_passes": {"iterations": {"method": "list", "values": [8]}}}}"#;
         let config: Config = serde_json::from_str(json).unwrap();
         validate_config(&config, Path::new("config.json")).unwrap();
+    }
+
+    #[test]
+    fn an_exports_statistics_key_is_refused_at_parse() {
+        let mut json: serde_json::Value = serde_json::from_str(&config_json(true, None)).unwrap();
+        json["exports"] = serde_json::json!({"statistics": {"simulation": true}});
+        let error = serde_json::from_value::<Config>(json)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown field `statistics`"), "{error}");
     }
 
     #[test]

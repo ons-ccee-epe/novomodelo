@@ -10,7 +10,6 @@ use novomodelo_io::validation::EntityLocator;
 use novomodelo_io::validation::diagnostic::Diagnostic;
 use novomodelo_io::{
     ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason, StatisticsError,
-    StatisticsWarning,
 };
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
@@ -261,13 +260,14 @@ pub trait SummaryText {
     const SIMULATION_TIME_SPLIT_OTHER_PREFIX: &'static str;
     fn simulation_complete(&self, duration: impl Display) -> String;
     fn simulation_scenarios(&self, n_scenarios: u32) -> String;
-    fn simulation_completed_failed(&self, completed: u32, failed: u32) -> String;
+    fn simulation_completed(&self, completed: u32) -> String;
     fn simulation_expected_cost(&self, mean: f64, ci95: f64, std_dev: f64) -> String;
     fn simulation_avg_scenario(&self, avg_secs: f64) -> String;
     fn simulation_time_split_solver(&self, duration: impl Display, pct: f64) -> String;
     fn simulation_time_split_other(&self, duration: impl Display, pct: f64) -> String;
 
     const OUTPUT_WRITTEN_LABEL: &'static str;
+    const STATISTICS_WRITTEN_LABEL: &'static str;
     fn output_write_duration(&self, write_secs: f64) -> String;
 }
 
@@ -323,15 +323,16 @@ pub trait ErrorText {
     fn training_stats_allreduce_error(&self, err: impl Display) -> String;
     fn signal_handler_registration_failed(&self, err: impl Display) -> String;
     fn signal_reraise_failed(&self, signal: usize, err: impl Display) -> String;
-    fn post_write_reconcile_error(&self, err: impl Display) -> String;
+    fn rank_agreement_error(&self, err: impl Display) -> String;
+    fn output_dir_not_shared(&self, output_dir: impl Display) -> String;
 
     const SIMULATION_DRAIN_PANICKED: &'static str;
     const SIMULATION_PEER_FAILED: &'static str;
+    const SETUP_PEER_FAILED: &'static str;
+    const PEER_RANK_CONTEXT: &'static str;
     const SIMULATION_PATH_CONTEXT: &'static str;
     const SIMULATION_SOLVER_STATS_CONTEXT: &'static str;
     fn simulation_pool_init_failed(&self, solver: impl Display, err: impl Display) -> String;
-    fn simulation_write_error(&self, err: impl Display) -> String;
-    fn simulation_reconcile_error(&self, err: impl Display) -> String;
     fn post_simulation_barrier_error(&self, err: impl Display) -> String;
     fn simulation_cost_aggregation_error(&self, err: impl Display) -> String;
     fn simulation_metadata_count_allreduce_error(&self, err: impl Display) -> String;
@@ -354,7 +355,6 @@ pub trait ErrorText {
     fn rank_fingerprint_exchange_failed(&self, err: impl Display) -> String;
     /// `what` is an entry of `RANK_CHECKED_ARTIFACTS`; the fingerprints render as `0x`-prefixed 16-digit hex.
     fn rank_fingerprint_mismatch(&self, what: impl Display, min: u64, max: u64) -> String;
-    fn pre_training_export_reconcile_error(&self, err: impl Display) -> String;
     fn post_export_barrier_error(&self, err: impl Display) -> String;
     fn hydro_model_summary_write_failed(&self, err: impl Display) -> String;
     fn provenance_report_write_failed(&self, err: impl Display) -> String;
@@ -489,6 +489,8 @@ pub trait CommandText {
     const RUN_NOTHING_TO_DO: &'static str;
     const WRITING_TRAINING_OUTPUTS: &'static str;
     const WRITING_SIMULATION_OUTPUTS: &'static str;
+    const WRITING_SIMULATION_STATISTICS: &'static str;
+    const WRITING_FORWARD_PASS_STATISTICS: &'static str;
     fn training_failed_partial_outputs(
         &self,
         iterations: u64,
@@ -505,6 +507,8 @@ pub trait CommandText {
 
     const EXPORTING_STOCHASTIC_ARTIFACTS: &'static str;
     fn loading_case(&self, path: impl Display) -> String;
+    fn no_statistics_source(&self, output_dir: impl Display) -> String;
+    fn statistics_source_skipped(&self, tree: impl Display) -> String;
     fn boundary_inflow_lag_depth(&self, depth: u32) -> String;
 }
 
@@ -521,9 +525,11 @@ pub trait HelpText {
     const INIT_ABOUT: &'static str;
     const RUN_ABOUT: &'static str;
     const VALIDATE_ABOUT: &'static str;
+    const STATISTICS_ABOUT: &'static str;
     const SCHEMA_ABOUT: &'static str;
     const VERSION_ABOUT: &'static str;
     const RUN_CASE_DIR_HELP: &'static str;
+    const STATISTICS_CASE_DIR_HELP: &'static str;
     const RUN_OUTPUT_HELP: &'static str;
     const RUN_QUIET_HELP: &'static str;
     const RUN_THREADS_HELP: &'static str;
@@ -571,9 +577,6 @@ pub trait PayloadText {
 
     /// A warning the policy load raised; entity types, ids and config keys stay verbatim.
     fn policy_load_warning(&self, warning: &PolicyLoadWarning) -> String;
-
-    /// A warning of the statistics step; ids and output subpaths stay verbatim.
-    fn statistics_warning(&self, warning: &StatisticsWarning) -> String;
 
     /// A warning about the inflow residual model; config keys and values stay verbatim.
     fn inflow_residual_warning(&self, warning: &InflowResidualWarning) -> String;

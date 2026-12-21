@@ -26,7 +26,7 @@ use crate::error::CliError;
 use crate::i18n::{Active as T, CommandText, ErrorText, PayloadText};
 use crate::summary::print_boundary_summary;
 
-use super::RunContext;
+use super::{RunContext, RunFailure, agree_outcome};
 
 fn check_policy_load(
     ctx: &RunContext<impl Communicator>,
@@ -54,15 +54,18 @@ pub(super) fn apply_training_policy(
     setup: &mut StudySetup,
     root_config: Option<&Config>,
     policy_mode: PolicyMode,
-) -> Result<(), CliError> {
+) -> Result<(), RunFailure> {
     match policy_mode {
         WarmStart => {
-            let policy_dir = locate_policy_dir(FullFcfLoadKind::WarmStart, &ctx.output_dir, setup)?;
-            if ctx.is_root && !ctx.quiet {
-                let _ = ctx.stdout.write_line(T::POLICY_LOADING_WARM_START);
-            }
-            let checked =
-                check_policy_load(ctx, FullFcfLoadKind::WarmStart, &policy_dir, system, setup)?;
+            let loaded = locate_policy_dir(FullFcfLoadKind::WarmStart, &ctx.output_dir, setup)
+                .map_err(CliError::from)
+                .and_then(|policy_dir| {
+                    if ctx.is_root && !ctx.quiet {
+                        let _ = ctx.stdout.write_line(T::POLICY_LOADING_WARM_START);
+                    }
+                    check_policy_load(ctx, FullFcfLoadKind::WarmStart, &policy_dir, system, setup)
+                });
+            let checked = agree_outcome(&ctx.comm, loaded, CliError::for_setup_peer_failure)?;
             checked.apply_to_training(setup);
             if ctx.is_root && !ctx.quiet {
                 // pools[0] as representative; this is not a per-pool count.
@@ -73,12 +76,15 @@ pub(super) fn apply_training_policy(
             }
         }
         Resume => {
-            let policy_dir = locate_policy_dir(FullFcfLoadKind::Resume, &ctx.output_dir, setup)?;
-            if ctx.is_root && !ctx.quiet {
-                let _ = ctx.stdout.write_line(T::POLICY_LOADING_RESUME);
-            }
-            let checked =
-                check_policy_load(ctx, FullFcfLoadKind::Resume, &policy_dir, system, setup)?;
+            let loaded = locate_policy_dir(FullFcfLoadKind::Resume, &ctx.output_dir, setup)
+                .map_err(CliError::from)
+                .and_then(|policy_dir| {
+                    if ctx.is_root && !ctx.quiet {
+                        let _ = ctx.stdout.write_line(T::POLICY_LOADING_RESUME);
+                    }
+                    check_policy_load(ctx, FullFcfLoadKind::Resume, &policy_dir, system, setup)
+                });
+            let checked = agree_outcome(&ctx.comm, loaded, CliError::for_setup_peer_failure)?;
             let completed = checked.completed_iterations();
             if completed >= setup.loop_params.max_iterations && ctx.is_root && !ctx.quiet {
                 let _ = ctx.stderr.write_line(
@@ -104,40 +110,56 @@ pub(super) fn apply_training_policy(
     // terminal pool. Gating on root_config would leave non-root ranks with an
     // empty terminal pool — a rank-count-dependent wrong bound.
     if setup.boundary_requirements().is_present() {
-        let boundary_records: Option<Vec<OwnedPolicyCutRecord>> = if ctx.is_root {
-            let bp = root_config
-                .and_then(|c| c.policy.boundary.as_ref())
-                .ok_or_else(|| CliError::Internal {
-                    message: T::BOUNDARY_POLICY_MISSING.to_string(),
-                })?;
-            let reconciled = reconcile_boundary_policy(setup, system, bp, &ctx.case_dir)?;
-            write_boundary_reconciliation(
-                &ctx.output_dir
-                    .join(novomodelo_io::BOUNDARY_RECONCILIATION_FILE),
-                &reconciled.record(),
-            )
-            .map_err(|e| CliError::Internal {
-                message: T.boundary_reconciliation_write_failed(T.output_error(&e)),
-            })?;
-            if !ctx.quiet {
-                print_boundary_summary(&ctx.stdout, &reconciled, system.hydros());
-            }
-            for line in reconciled.cuts.report().detail_lines() {
-                tracing::debug!("{line}");
-            }
-            Some(reconciled.cuts.to_vec())
+        let boundary_records = if ctx.is_root {
+            reconcile_root_boundary(ctx, system, setup, root_config).map(Some)
         } else {
-            None
+            Ok(None)
         };
+        let boundary_records = agree_outcome(
+            &ctx.comm,
+            boundary_records,
+            CliError::for_setup_peer_failure,
+        )?;
 
         // Collective: rank 0 sends the reconciled records, every rank receives
         // and injects the same terminal pool.
         let boundary_records = broadcast_value(boundary_records, &ctx.comm)?;
         let validated = ValidatedBoundaryCuts::from_broadcast_records(boundary_records);
-        inject_boundary_cuts(setup, &validated)?;
+        inject_boundary_cuts(setup, &validated).map_err(CliError::from)?;
     }
 
     Ok(())
+}
+
+/// Rank 0's boundary reconciliation: reads `policy.boundary`, writes the
+/// reconciliation file and returns the reconciled records to broadcast.
+fn reconcile_root_boundary(
+    ctx: &RunContext<impl Communicator>,
+    system: &System,
+    setup: &StudySetup,
+    root_config: Option<&Config>,
+) -> Result<Vec<OwnedPolicyCutRecord>, CliError> {
+    let bp = root_config
+        .and_then(|c| c.policy.boundary.as_ref())
+        .ok_or_else(|| CliError::Internal {
+            message: T::BOUNDARY_POLICY_MISSING.to_string(),
+        })?;
+    let reconciled = reconcile_boundary_policy(setup, system, bp, &ctx.case_dir)?;
+    write_boundary_reconciliation(
+        &ctx.output_dir
+            .join(novomodelo_io::BOUNDARY_RECONCILIATION_FILE),
+        &reconciled.record(),
+    )
+    .map_err(|e| CliError::Internal {
+        message: T.boundary_reconciliation_write_failed(T.output_error(&e)),
+    })?;
+    if !ctx.quiet {
+        print_boundary_summary(&ctx.stdout, &reconciled, system.hydros());
+    }
+    for line in reconciled.cuts.report().detail_lines() {
+        tracing::debug!("{line}");
+    }
+    Ok(reconciled.cuts.to_vec())
 }
 
 /// Load a policy checkpoint and build a synthetic `TrainingResult` for simulation-only mode.
@@ -145,20 +167,23 @@ pub(super) fn load_policy_for_simulation(
     ctx: &RunContext<impl Communicator>,
     system: &System,
     setup: &mut StudySetup,
-) -> Result<TrainingResult, CliError> {
+) -> Result<TrainingResult, RunFailure> {
     if ctx.is_root && !ctx.quiet {
         let _ = ctx.stdout.write_line(T::POLICY_LOADING_SIMULATION_ONLY);
     }
 
-    let policy_dir = locate_policy_dir(FullFcfLoadKind::SimulationOnly, &ctx.output_dir, setup)?;
-
-    let checked = check_policy_load(
-        ctx,
-        FullFcfLoadKind::SimulationOnly,
-        &policy_dir,
-        system,
-        setup,
-    )?;
+    let loaded = locate_policy_dir(FullFcfLoadKind::SimulationOnly, &ctx.output_dir, setup)
+        .map_err(CliError::from)
+        .and_then(|policy_dir| {
+            check_policy_load(
+                ctx,
+                FullFcfLoadKind::SimulationOnly,
+                &policy_dir,
+                system,
+                setup,
+            )
+        });
+    let checked = agree_outcome(&ctx.comm, loaded, CliError::for_setup_peer_failure)?;
     let (loaded_fcf, result) = checked.into_simulation_policy();
     setup.replace_fcf(loaded_fcf);
     Ok(result)

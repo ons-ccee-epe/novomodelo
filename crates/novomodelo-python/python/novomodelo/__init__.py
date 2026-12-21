@@ -32,6 +32,7 @@ from ._native import run as run
 from ._native import schema as schema
 from ._native import version_info as version_info
 from ._native import write_policy_checkpoint as write_policy_checkpoint
+from ._native import write_statistics as write_statistics
 
 # The imports above bind the compiled submodules under their public `novomodelo.*`
 # names, exposing `novomodelo.run` etc. as attributes; registering each in
@@ -58,6 +59,7 @@ __all__ = [
     "Policy",
     "version_info",
     "write_policy_checkpoint",
+    "write_statistics",
     "errors",
     "io",
     "model",

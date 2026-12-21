@@ -26,6 +26,7 @@ mod policy;
 mod results;
 mod run;
 mod schema;
+mod statistics;
 mod study;
 mod version;
 
@@ -164,6 +165,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(version::version_info, m)?)?;
     m.add_function(wrap_pyfunction!(policy::write_policy_checkpoint, m)?)?;
+    m.add_function(wrap_pyfunction!(statistics::write_statistics, m)?)?;
 
     // Top-level classes (`novomodelo.Study`, `novomodelo.Policy`), not submodule members.
     m.add_class::<study::Study>()?;

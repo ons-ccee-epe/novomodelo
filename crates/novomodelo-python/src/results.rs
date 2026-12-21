@@ -582,32 +582,26 @@ impl Stochastic {
         reshape_f64(py, flat, (n_rows, PAR_COEFFICIENT_COLUMNS))
     }
 
-    /// Return the opening tree of the study stage whose declared id is `stage`
+    /// Return the opening tree of the study stage whose declared id is `stage_id`
     /// as a `(n_openings, dim)` `float64` array.
     ///
-    /// Row `k` is the noise vector of opening `k` at `stage`, with `dim` the
+    /// Row `k` is the noise vector of opening `k` at `stage_id`, with `dim` the
     /// number of distinct `entity_index` values within the stage. Values are
     /// taken from `stochastic/noise_openings.parquet`, which is stored in
     /// `(opening_index, entity_index)` order within each stage, so the flat
     /// slice reshapes directly.
     ///
-    /// Raises `IndexError` if `stage` is not present in the file, and lazily
+    /// Raises `IndexError` if `stage_id` has no row in the file, and lazily
     /// imports `numpy` (`ImportError` propagates if absent).
-    fn opening_tree(&self, py: Python<'_>, stage: usize) -> PyResult<Py<PyAny>> {
-        let stage_i32 = i32::try_from(stage).map_err(|_| {
-            PyIndexError::new_err(format!(
-                "stage {stage} is out of range for the opening tree"
-            ))
-        })?;
-
+    fn opening_tree(&self, py: Python<'_>, stage_id: i64) -> PyResult<Py<PyAny>> {
         let rows = &self.opening_rows;
-        let start = rows.stage_id.partition_point(|&s| s < stage_i32);
-        let end = rows.stage_id.partition_point(|&s| s <= stage_i32);
+        let start = rows.stage_id.partition_point(|&s| i64::from(s) < stage_id);
+        let end = rows.stage_id.partition_point(|&s| i64::from(s) <= stage_id);
 
         if start == end {
             let valid = stage_range_message(rows);
             return Err(PyIndexError::new_err(format!(
-                "stage {stage} not present in the opening tree ({valid})"
+                "stage_id {stage_id} not present in the opening tree ({valid})"
             )));
         }
 
@@ -633,7 +627,7 @@ impl Stochastic {
         })?;
         if value_slice.len() != expected {
             return Err(PyOSError::new_err(format!(
-                "noise_openings.parquet: stage {stage} has {} values, expected {expected} \
+                "noise_openings.parquet: stage_id {stage_id} has {} values, expected {expected} \
                  (n_openings={n_openings} × dim={dim}) — the opening tree is ragged",
                 value_slice.len()
             )));
@@ -655,7 +649,7 @@ fn reshape_f64(py: Python<'_>, flat: Vec<f64>, shape: (usize, usize)) -> PyResul
 }
 
 /// Human-readable description of the stage values present in `rows`, for the
-/// `IndexError` raised by [`Stochastic::opening_tree`] on an absent stage.
+/// `IndexError` raised by [`Stochastic::opening_tree`] on an absent stage id.
 fn stage_range_message(rows: &OpeningRows) -> String {
     if rows.stage_id.is_empty() {
         return "the opening tree is empty".to_string();
@@ -665,7 +659,7 @@ fn stage_range_message(rows: &OpeningRows) -> String {
         .chunk_by(|a, b| a == b)
         .map(|chunk| chunk[0].to_string())
         .collect();
-    format!("valid stages are {}", stages.join(", "))
+    format!("valid stage ids are {}", stages.join(", "))
 }
 
 /// Load a run's fitted stochastic model for read-only introspection.
@@ -1644,7 +1638,7 @@ mod tests {
             entity_index: vec![0; 5],
             value: vec![0.0; 5],
         };
-        assert_eq!(stage_range_message(&rows), "valid stages are 10, 20, 30");
+        assert_eq!(stage_range_message(&rows), "valid stage ids are 10, 20, 30");
     }
 
     #[test]

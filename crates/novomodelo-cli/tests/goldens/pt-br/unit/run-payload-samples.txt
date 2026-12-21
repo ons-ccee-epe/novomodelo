@@ -201,14 +201,6 @@ UnusedStoredBases::Rows = bases armazenadas não usadas: 3 de 12 não são compa
 UnusedStoredBases::BasicCount = bases armazenadas não usadas: 3 de 12 não são compatíveis com o PL atual (primeira: nó 4, 26 entradas básicas para 25 linhas); uma base armazenada só é usada quando o seu número de colunas é igual ao do PL, o seu número de linhas é igual ao número de linhas do modelo do PL mais o das suas linhas de corte registradas, o seu número de entradas básicas é igual ao seu número de linhas e todo slot registrado de linha de corte contém um corte carregado; a política foi treinada com um PL diferente
 UnusedStoredBases::UnmappedSlot = bases armazenadas não usadas: 3 de 12 não são compatíveis com o PL atual (primeira: nó 4, uma linha de corte no slot 9, que não contém corte carregado); uma base armazenada só é usada quando o seu número de colunas é igual ao do PL, o seu número de linhas é igual ao número de linhas do modelo do PL mais o das suas linhas de corte registradas, o seu número de entradas básicas é igual ao seu número de linhas e todo slot registrado de linha de corte contém um corte carregado; a política foi treinada com um PL diferente
 
-# case: statistics-warning
-ExcludedScenarios::OneScenario = as estatísticas excluem o cenário 3, no qual falta um arquivo de saída que outros cenários têm
-ExcludedScenarios::Scenarios = as estatísticas excluem os cenários 1, 3, nos quais falta um arquivo de saída que outros cenários têm
-ExcludedScenarios::OneForwardPass = as estatísticas da iteração 2 excluem a simulação forward 1, na qual falta um arquivo de saída que outras simulações forward têm
-ExcludedScenarios::ForwardPasses = as estatísticas da iteração 2 excluem as simulações forward 0, 1, nas quais falta um arquivo de saída que outras simulações forward têm
-AbsentFamily::Simulation = nenhum cenário tem arquivo de saída em violations/generic, então a sua tabela de estatísticas não é gravada
-AbsentFamily::ForwardPasses = nenhuma simulação forward da iteração 2 tem arquivo de saída em pumping_stations, então a sua tabela de estatísticas não é gravada
-
 # case: inflow-residual-warning
 NonpositiveSeasonalMeans = modeling.inflow_residual.distribution = "lognormal_3p": a afluência média sazonal é <= 0 em UHE "Furnas" (id=0) (períodos sazonais 0-2, 5; estágio 7), UHE "Sobradinho" (id=1) (período sazonal 3), e mais 2; nesses pontos a afluência usa o resíduo normal sempre que a sua média condicional não é positiva
 NonpositiveSeasonalMeans::Single = modeling.inflow_residual.distribution = "lognormal_3p": a afluência média sazonal é <= 0 em UHE "Itaipu" (id=4) (estágio 2); nesses pontos a afluência usa o resíduo normal sempre que a sua média condicional não é positiva

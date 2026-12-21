@@ -24,10 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   training iterations it selects (`last`, `every` or `list`) to
   `training/forward_passes/`, in the layout of `simulation/`. It is refused when
   `training.enabled` is false; a failed write stops the run.
-- `exports.statistics` in `config.json` writes statistics across scenarios to
-  `simulation/statistics/` and `training/forward_passes/statistics/`, each
-  refused without its source. A scenario missing an output file is left out,
-  with a warning on stderr. Rerunning a phase removes its earlier statistics.
+- `novomodelo run` writes cross-scenario statistics to `simulation/statistics/`
+  and, with `exports.forward_passes`, to `training/forward_passes/statistics/`.
+  A scenario missing an output file that other scenarios have fails the run.
+  Rerunning a phase replaces its earlier statistics.
+- `novomodelo statistics <CASE_DIR>` rebuilds `simulation/statistics/` and
+  `training/forward_passes/statistics/` from a run's outputs, without solving.
 - `exports.duals` in `config.json` picks the limit prices a run writes:
   `default`, `selected` (the default plus `families`) or `all`. `selected` and
   `all` need `simulation.enabled` or `exports.forward_passes`.
@@ -54,9 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Results and outputs
 
-- **BREAKING:** `inflow_m3s` in `simulation/hydros` is the plant's total inflow
-  in each block. It repeated `incremental_inflow_m3s`: read that column for the
-  earlier values.
+- **BREAKING:** `simulation/hydros` writes the plant's total inflow in each
+  block as `total_inflow_m3s` and no longer writes `inflow_m3s`, which repeated
+  `incremental_inflow_m3s`. Update readers of the file.
 - **BREAKING:** `simulation/hydros` gains a row per stage and hydro with a null
   `block_id`, and `simulation/thermals` one per anticipated thermal. Values
   that exist once per stage are only on that row, null on the block rows.
@@ -65,33 +67,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hydro, thermal or bus once, by name and id, as in `Hydro "FURNAS" (id=6)`,
   where they gave the id or the position in the file. Update readers that
   match the message text.
+- **BREAKING:** `problem_dimensions.num_stages` in `training/metadata.json`
+  counts the study stages and no longer the `pre_study_stages`. Update readers
+  of the field.
 - `exchanges`, `thermals`, `hydros`, `hydro_bus_generation`, `in_transit`,
   `anticipated_lanes` and `violations/generic` gain price columns after the
   existing ones.
 - `training/dictionaries/variables.csv` and `forward_passes.csv` gain
   `block_aggregation` and `entity_aggregation` columns after the existing ones.
-  They also document the statistics tables, with or without
-  `exports.statistics`.
+  They also document the statistics tables.
+
+### Removed
+
+- **BREAKING:** `scenarios.failed` in `simulation/metadata.json` and the failed
+  count of the `novomodelo run` simulation summary are removed. Update readers
+  of `simulation/metadata.json`.
 
 ### Fixed
 
-- Under the `external` scheme, `stochastic/inflow_seasonal_stats.parquet` and
-  `stochastic/load_seasonal_stats.parquet` repeated the input statistics, or
-  were empty or missing. They now hold the models the run used; export them
-  again before reusing them in an `in_sample` study.
-- `stochastic/noise_openings.parquet` numbered its stages by position, so its
-  copy in `scenarios/` was refused in studies with study stage ids other than
-  0 to n-1. Its `stage_id` now holds the declared study stage id. Export it
-  again before reusing it.
-- `simulation/` and `training/forward_passes/`: `*_mwh` and `pumped_volume_hm3`
-  used another stage's block hours, or 1 h, in studies with `pre_study_stages`
-  or study stage ids other than 0 to n-1. Results change: re-run such studies.
-  `pumped_volume_hm3` also moves in its last digits in any study with pumping.
-- `training/dictionaries/bounds.parquet` gave study stages the ids of other
-  stages, and could leave out their per-block rows, in studies with
-  `pre_study_stages`. Results change: re-run such studies.
+#### Inflow model
+
+- **BREAKING:** `stochastic/inflow_seasonal_stats.parquet` and
+  `stochastic/load_seasonal_stats.parquet` repeated the input statistics under
+  the `external` scheme, or were empty or missing. Export them again before
+  reusing them in an `in_sample` study.
+- **BREAKING:** `stochastic/noise_openings.parquet` numbered its stages by
+  position, so its copy in `scenarios/` was refused in studies with study stage
+  ids other than 0 to n-1. Its `stage_id` now holds the declared study stage id.
+  Export it again before reusing it.
+
+#### Hydro plants
+
 - `novomodelo run` aborted in the simulation of a study with water travel time
   and study stage ids other than 0 to n-1.
+
+#### Policy
+
+- `novomodelo run` under MPI could exit with code 4 instead of the failing
+  rank's code when loading the case or a policy, or writing a policy
+  checkpoint or the run outputs, failed. A failed run could also print no
+  error message.
+
+#### Results and outputs
+
+- **BREAKING:** `*_mwh` and `pumped_volume_hm3` in `simulation/` and
+  `training/forward_passes/` used wrong block hours with `pre_study_stages` or
+  study stage ids other than 0 to n-1. Results change: re-run such studies.
+  `pumped_volume_hm3` also moves in its last digits with pumping.
+- **BREAKING:** `training/dictionaries/bounds.parquet` gave study stages the ids
+  of other stages, and could leave out their per-block rows, in studies with
+  `pre_study_stages`. Results change: re-run such studies.
+- `novomodelo run` exited 0 and wrote `simulation/_SUCCESS` when a scenario's
+  simulation results could not be written. It now fails with exit code 2.
+- `novomodelo run` under MPI wrote each rank's simulation scenarios under its
+  own `--output` directory when the ranks did not share it. It now refuses such
+  a directory before solving.
 
 ## [0.23.2] - 2026-12-08
 

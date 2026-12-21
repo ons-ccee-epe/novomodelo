@@ -38,6 +38,7 @@ use commands::{
     init::{self, InitArgs},
     run::{self, RunArgs, RunOutcome},
     schema::{self, SchemaArgs},
+    statistics::{self, StatisticsArgs},
     validate::{self, ValidateArgs},
     version,
 };
@@ -109,6 +110,8 @@ enum Command {
     Init(InitArgs),
     #[command(about = <Active as HelpText>::RUN_ABOUT)]
     Run(RunArgs),
+    #[command(about = <Active as HelpText>::STATISTICS_ABOUT)]
+    Statistics(StatisticsArgs),
     #[command(about = <Active as HelpText>::VALIDATE_ABOUT)]
     Validate(ValidateArgs),
     #[command(about = <Active as HelpText>::SCHEMA_ABOUT)]
@@ -158,6 +161,7 @@ fn main() {
     let result: Result<i32, CliError> = match cli.command {
         Command::Init(args) => init::execute(args).map(|()| ExitCode::Success.code()),
         Command::Run(ref args) => run::execute(args).map(RunOutcome::exit_code),
+        Command::Statistics(ref args) => statistics::execute(args).map(statistics::exit_code),
         Command::Validate(ref args) => validate::execute(args).map(|()| ExitCode::Success.code()),
         Command::Schema(ref args) => schema::execute(args).map(|()| ExitCode::Success.code()),
         Command::Version => version::execute().map(|()| ExitCode::Success.code()),

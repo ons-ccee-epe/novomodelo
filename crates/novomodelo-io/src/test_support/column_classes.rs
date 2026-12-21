@@ -57,7 +57,7 @@ pub const HYDRO_COLUMN_CLASSES: &[(&str, ColumnClass)] = &[
     ("diverted_inflow_m3s", Block),
     ("diverted_outflow_m3s", Block),
     ("incremental_inflow_m3s", Stage),
-    ("inflow_m3s", Block),
+    ("total_inflow_m3s", Block),
     ("storage_initial_hm3", Storage),
     ("storage_final_hm3", Storage),
     ("generation_mw", Block),

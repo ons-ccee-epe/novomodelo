@@ -3698,7 +3698,7 @@ mod tests {
             "{root_error:?}"
         );
         assert!(
-            matches!(&peer_error, SddpError::Communication(_)),
+            matches!(&peer_error, SddpError::PeerFailed { .. }),
             "{peer_error:?}"
         );
         let mut expected = vec!["allreduce"];

@@ -1810,15 +1810,7 @@ fn boundary_mismatched_hydro_set_json_mode_reports_boundary_reconciliation_error
 /// reports the extra hydro's storage slot under `dropped_source_slots`.
 #[test]
 fn boundary_superset_source_exits_zero_and_reports_the_drop_in_json() {
-    let target_dir = TempDir::new().unwrap();
-    write_boundary_case(target_dir.path(), 0);
-    run_case(target_dir.path());
-
-    let source_dir = TempDir::new().unwrap();
-    write_boundary_case_with_hydros(source_dir.path(), &[0, 1]);
-    run_case(source_dir.path());
-
-    append_boundary_policy(target_dir.path(), &source_dir.path().join("output/policy"));
+    let (target_dir, _source_dir) = superset_boundary_case();
 
     let output = novomodelo()
         .args(["validate", target_dir.path().to_str().unwrap()])

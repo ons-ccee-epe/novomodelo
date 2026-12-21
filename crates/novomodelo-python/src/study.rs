@@ -22,7 +22,6 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use novomodelo_io::StatisticsContext;
-use novomodelo_io::config::StatisticsExportConfig;
 use novomodelo_io::remove_conditional_training_outputs;
 use novomodelo_io::remove_success_marker;
 use novomodelo_sddp::policy::full_fcf_load::{
@@ -41,8 +40,9 @@ use crate::model::PySystem;
 use crate::run::{
     DiagnosticLevel, LoadedStudy, PhaseError, RunError, SimSummary, apply_training_policy_mode,
     build_study_setup, log_diagnostic, resolved_thread_count, run_in_scoped_pool,
-    run_simulation_phase_py, run_training_phase_py, run_training_phase_py_streaming,
-    run_watching_signals, write_skipped_simulation_py, write_training_outputs,
+    run_simulation_phase_py, run_statistics_step, run_training_phase_py,
+    run_training_phase_py_streaming, run_watching_signals, write_skipped_simulation_py,
+    write_training_outputs,
 };
 
 /// Map a [`PhaseError`] to a Python exception through [`RunError::into_pyerr`], so
@@ -261,8 +261,8 @@ impl Study {
         self.config.simulation.enabled && self.setup.simulation_config.n_scenarios > 0
     }
 
-    pub(crate) fn statistics_export(&self) -> Option<StatisticsExportConfig> {
-        self.config.exports.statistics
+    pub(crate) fn forward_export(&self) -> bool {
+        self.config.exports.forward_passes.is_some()
     }
 
     pub(crate) fn statistics_context(&self) -> StatisticsContext {
@@ -364,13 +364,14 @@ impl Study {
         let setup = &mut self.setup;
         let system = self.system.as_ref();
         let config = &self.config;
+        let forward_export = config.exports.forward_passes.is_some();
 
         let (phase_result, interrupt) = run_watching_signals(shutdown_flag, || {
             run_in_scoped_pool(threads, |n| {
                 remove_success_marker(&output_dir.join("training")).map_err(|e| {
                     format!("{OUTPUT_WRITE_ERROR_PREFIX}: stale training marker: {e}")
                 })?;
-                remove_conditional_training_outputs(&output_dir).map_err(|e| {
+                remove_conditional_training_outputs(&output_dir, forward_export).map_err(|e| {
                     format!("{OUTPUT_WRITE_ERROR_PREFIX}: stale training outputs: {e}")
                 })?;
                 apply_training_policy_mode(setup, system, config, &output_dir, &case_dir)?;
@@ -654,11 +655,18 @@ impl Study {
     /// Training first removes an earlier run's copies of these files and of the
     /// two `training/solver/` files from the output directory.
     ///
-    /// Artifacts reach disk via an identical call sequence to
-    /// [`crate::run::run_via_study`], invoking the same writers; byte-identity
-    /// is not yet asserted by a test. Artifacts are always written before any
-    /// captured callback exception is propagated, so a stopped or raising run
-    /// still persists what it completed.
+    /// It writes the files `novomodelo.run.run` writes for the same phase,
+    /// statistics tree included, equal apart from their wall-clock fields.
+    /// Artifacts are always written before any captured callback exception is
+    /// propagated, so a stopped or raising run still persists what it completed.
+    ///
+    /// When `exports.forward_passes` is set and the training completes, the call
+    /// then writes `training/forward_passes/statistics/`, ending with its
+    /// `_SUCCESS` marker; a failed step raises `CaseIoError`,
+    /// `FileNotFoundError` or `InternalError` after the training artifacts are
+    /// written. A Ctrl-C during the statistics step stops it at the next tile
+    /// boundary: the tree being written gets no `_SUCCESS` marker, and the call
+    /// raises `KeyboardInterrupt`.
     ///
     /// Calling [`Study::train`] more than once on the same [`Study`] re-runs
     /// training against a [`StudySetup`] whose FCF already carries the previous
@@ -673,7 +681,8 @@ impl Study {
     /// calling [`Study::simulate`].
     ///
     /// Policy validation warnings go to the `novomodelo` logger of the `logging`
-    /// module at `WARNING`, and the boundary cut summary at `INFO`.
+    /// module at `WARNING`, and the boundary cut summary at `INFO`, and the start
+    /// and elapsed lines of the forward statistics tree at `INFO`.
     ///
     /// # Arguments
     ///
@@ -701,7 +710,20 @@ impl Study {
     #[pyo3(signature = (on_iteration=None))]
     fn train(&mut self, py: Python<'_>, on_iteration: Option<Py<PyAny>>) -> PyResult<Policy> {
         let shutdown_flag = Arc::new(AtomicUsize::new(0));
-        match py.detach(|| self.train_native(on_iteration, &shutdown_flag)) {
+        let trained = py.detach(|| {
+            let (policy, interrupt) = self.train_native(on_iteration, &shutdown_flag)?;
+            if interrupt.is_none() && self.config.training.enabled && self.forward_export() {
+                run_statistics_step(
+                    &self.statistics_context(),
+                    &self.output_dir,
+                    self.threads,
+                    false,
+                    true,
+                )?;
+            }
+            Ok::<_, RunError>((policy, interrupt))
+        });
+        match trained {
             Ok((_, Some(interrupt))) => Err(interrupt),
             Ok((policy, None)) => Ok(policy),
             Err(err) => Err(err.into_pyerr()),
@@ -740,7 +762,7 @@ impl Study {
 
     /// Run the simulation phase against this study's in-memory [`StudySetup`]
     /// using the supplied [`Policy`], writing the `simulation/` artifacts and
-    /// returning a `{"n_scenarios", "completed", "failed"}` dict.
+    /// returning a `{"n_scenarios", "completed"}` dict.
     ///
     /// The policy's FCF is installed into the study via
     /// [`StudySetup::replace_fcf`] before simulating, so a trained `Policy` (from
@@ -765,12 +787,19 @@ impl Study {
     /// tree `simulation/<entity>/scenario_id=NNNN/data.parquet` (the entity set
     /// is case-dependent).
     ///
-    /// Artifacts reach disk via an identical call sequence to
-    /// [`crate::run::run_via_study`], invoking the same writers; byte-identity
-    /// is not yet asserted by a test.
+    /// After the simulation, the call writes `simulation/statistics/` under the
+    /// same directory, ending with its `_SUCCESS` marker; a failed step raises
+    /// `CaseIoError`, `FileNotFoundError` or `InternalError` after the
+    /// simulation artifacts are written. A Ctrl-C during the statistics step stops
+    /// it at the next tile boundary: the tree being written gets no `_SUCCESS`
+    /// marker, and the call raises `KeyboardInterrupt`.
+    ///
+    /// It writes the files `novomodelo.run.run` writes for the same phase,
+    /// statistics tree included, equal apart from their wall-clock fields.
     ///
     /// Simulation write warnings go to the `novomodelo` logger of the `logging`
-    /// module at `WARNING`.
+    /// module at `WARNING`; the start and elapsed lines of the simulation
+    /// statistics tree go to the same logger at `INFO`.
     ///
     /// # Errors
     ///
@@ -792,14 +821,28 @@ impl Study {
         output_dir: Option<PathBuf>,
     ) -> PyResult<Py<PyAny>> {
         let policy: &Policy = &policy;
+        let out_dir = output_dir.unwrap_or_else(|| self.output_dir.clone());
         let summary = py
-            .detach(|| self.simulate_native(policy, output_dir))
-            .map_err(phase_error_to_pyerr)?;
+            .detach(|| {
+                let summary = self
+                    .simulate_native(policy, Some(out_dir.clone()))
+                    .map_err(RunError::from)?;
+                if self.simulation_enabled() {
+                    run_statistics_step(
+                        &self.statistics_context(),
+                        &out_dir,
+                        self.threads,
+                        true,
+                        false,
+                    )?;
+                }
+                Ok::<_, RunError>(summary)
+            })
+            .map_err(RunError::into_pyerr)?;
 
         let dict = PyDict::new(py);
         dict.set_item("n_scenarios", summary.n_scenarios)?;
         dict.set_item("completed", summary.completed)?;
-        dict.set_item("failed", summary.failed)?;
         Ok(dict.into())
     }
 }

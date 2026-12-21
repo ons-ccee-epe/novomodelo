@@ -33,7 +33,6 @@ use novomodelo_sddp::build_post_study_provenance;
 use novomodelo_sddp::build_provenance_report;
 use novomodelo_sddp::hydro_models::prepare_hydro_models_from_artifacts;
 use novomodelo_sddp::policy::orchestration::export_stochastic_artifacts;
-use novomodelo_sddp::reconcile_global_ok;
 use novomodelo_sddp::{
     CorrelationOrigin, EstimationReport, PrepareHydroModelsResult, PrepareStochasticResult,
     StudySetup, build_hydro_model_summary, build_stochastic_context_for_study,
@@ -54,7 +53,7 @@ use crate::commands::broadcast::{
 };
 use crate::commands::resolve_output_dir;
 
-use super::{RunArgs, RunContext};
+use super::{RunArgs, RunContext, RunFailure, agree_outcome};
 use crate::banner::print_banner;
 use crate::progress::RenderMode;
 use crate::progress::resolve_term_width;
@@ -63,7 +62,7 @@ use crate::summary::print_hydro_model_summary;
 use crate::summary::print_provenance_summary;
 use crate::summary::print_setup_summary;
 
-pub(super) fn resolve_thread_count(cli_threads: Option<u32>) -> usize {
+pub(crate) fn resolve_thread_count(cli_threads: Option<u32>) -> usize {
     match cli_threads {
         Some(n) => n as usize,
         None => 1,
@@ -259,10 +258,15 @@ pub(super) fn setup_communicator(
 pub(super) fn broadcast_and_build_setup(
     ctx: &RunContext<impl Communicator>,
     args: &RunArgs,
-) -> Result<LoadBroadcastResult, CliError> {
+) -> Result<LoadBroadcastResult, RunFailure> {
     // Kept out of the broadcast tuple: timings are never broadcast — only rank 0
     // writes metadata.
     let mut root_setup_timings: Option<SetupTimings> = None;
+    let loaded = if ctx.is_root {
+        load_case_and_config(args, &ctx.output_dir, ctx.quiet, &ctx.stdout).map(Some)
+    } else {
+        Ok(None)
+    };
     let (
         raw_system,
         raw_bcast_config,
@@ -275,65 +279,46 @@ pub(super) fn broadcast_and_build_setup(
         root_hydro_models,
         raw_scalar_parameters,
         raw_generic_scenario,
-        load_err,
-    ) = if ctx.is_root {
-        match load_case_and_config(args, &ctx.output_dir, ctx.quiet, &ctx.stdout) {
-            Ok(LoadCaseResult {
-                prepared,
-                hydro_models,
-                bcast,
-                config,
-                scalar_parameters,
-                generic_scenario,
-                timings,
-            }) => {
-                root_setup_timings = Some(timings);
-                let bcast_tree = user_supplied_opening_tree(&prepared.stochastic);
-                let PrepareStochasticResult {
-                    system,
-                    stochastic,
-                    estimation_report,
-                    estimation_path,
-                    correlation_origin,
-                } = prepared;
-                let bcast_params: Vec<BroadcastScalarParameter> = scalar_parameters
-                    .iter()
-                    .map(BroadcastScalarParameter::from)
-                    .collect();
-                (
-                    Some(system),
-                    Some(bcast),
-                    Some(config),
-                    Some(stochastic),
-                    estimation_report,
-                    Some(estimation_path),
-                    Some(correlation_origin),
-                    Some(bcast_tree),
-                    Some(hydro_models),
-                    Some(bcast_params),
-                    Some(generic_scenario),
-                    None,
-                )
-            }
-            Err(e) => (
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(e),
-            ),
+    ) = match agree_outcome(&ctx.comm, loaded, CliError::for_setup_peer_failure)? {
+        Some(LoadCaseResult {
+            prepared,
+            hydro_models,
+            bcast,
+            config,
+            scalar_parameters,
+            generic_scenario,
+            timings,
+        }) => {
+            root_setup_timings = Some(timings);
+            let bcast_tree = user_supplied_opening_tree(&prepared.stochastic);
+            let PrepareStochasticResult {
+                system,
+                stochastic,
+                estimation_report,
+                estimation_path,
+                correlation_origin,
+            } = prepared;
+            let bcast_params: Vec<BroadcastScalarParameter> = scalar_parameters
+                .iter()
+                .map(BroadcastScalarParameter::from)
+                .collect();
+            (
+                Some(system),
+                Some(bcast),
+                Some(config),
+                Some(stochastic),
+                estimation_report,
+                Some(estimation_path),
+                Some(correlation_origin),
+                Some(bcast_tree),
+                Some(hydro_models),
+                Some(bcast_params),
+                Some(generic_scenario),
+            )
         }
-    } else {
-        (
-            None, None, None, None, None, None, None, None, None, None, None, None,
-        )
+        None => (
+            None, None, None, None, None, None, None, None, None, None, None,
+        ),
     };
     let broadcast_start = std::time::Instant::now();
     let system_result = broadcast_value(raw_system, &ctx.comm);
@@ -343,53 +328,59 @@ pub(super) fn broadcast_and_build_setup(
 
     let tree_result = broadcast_value(raw_bcast_tree, &ctx.comm);
 
-    if let Some(e) = load_err {
-        return Err(e);
-    }
     let system = system_result?;
     let mut bcast_config = bcast_config_result?;
-
-    let seed = bcast_config.seed;
-
-    // Non-root reconstruction must reproduce rank 0's factor entries (load, NCS)
-    // and forward seed exactly, for MPI reproducibility.
-    let stochastic = if ctx.is_root {
-        drop(tree_result);
-        root_stochastic.ok_or_else(|| CliError::Internal {
-            message: T::STOCHASTIC_CONTEXT_MISSING_ON_ROOT.to_string(),
-        })?
-    } else {
-        let user_tree: Option<OpeningTree> =
-            tree_result?.map(|bt| OpeningTree::from_parts(bt.data, bt.openings_per_stage, bt.dim));
-        reconstruct_stochastic_context_non_root(&system, &bcast_config, user_tree, seed)?
-    };
-
-    let hydro_models = if ctx.is_root {
-        root_hydro_models.ok_or_else(|| CliError::Internal {
-            message: T::HYDRO_MODELS_MISSING_ON_ROOT.to_string(),
-        })?
-    } else {
-        // Deviation-points opt-in is `false` regardless of the run-level export
-        // flag: non-root ranks never reach the write site (only rank 0 writes).
-        prepare_hydro_models(&system, &args.case_dir, false).map_err(|e| CliError::Internal {
-            message: T.non_root_hydro_preprocessing_error(T.sddp_error(&e)),
-        })?
-    };
-
-    let training_enabled = bcast_config.training_enabled;
-    let policy_mode = bcast_config.policy_mode;
     let scalar_parameters: Vec<ScalarParameter> = scalar_parameters_result?
         .into_iter()
         .map(ScalarParameter::from)
         .collect();
-    let setup = build_study_setup(
-        &system,
-        &mut bcast_config,
-        stochastic,
-        hydro_models,
-        scalar_parameters,
-        generic_scenario_result?,
-    )?;
+    let generic_scenario = generic_scenario_result?;
+    let user_tree: Option<OpeningTree> = if ctx.is_root {
+        drop(tree_result);
+        None
+    } else {
+        tree_result?.map(|bt| OpeningTree::from_parts(bt.data, bt.openings_per_stage, bt.dim))
+    };
+
+    let seed = bcast_config.seed;
+    let training_enabled = bcast_config.training_enabled;
+    let policy_mode = bcast_config.policy_mode;
+
+    // Non-root reconstruction must reproduce rank 0's factor entries (load, NCS)
+    // and forward seed exactly, for MPI reproducibility.
+    let stochastic = if ctx.is_root {
+        root_stochastic.ok_or_else(|| CliError::Internal {
+            message: T::STOCHASTIC_CONTEXT_MISSING_ON_ROOT.to_string(),
+        })
+    } else {
+        reconstruct_stochastic_context_non_root(&system, &bcast_config, user_tree, seed)
+    };
+    let built = stochastic.and_then(|stochastic| {
+        let hydro_models = if ctx.is_root {
+            root_hydro_models.ok_or_else(|| CliError::Internal {
+                message: T::HYDRO_MODELS_MISSING_ON_ROOT.to_string(),
+            })?
+        } else {
+            // Deviation-points opt-in is `false` regardless of the run-level export
+            // flag: non-root ranks never reach the write site (only rank 0 writes).
+            prepare_hydro_models(&system, &args.case_dir, false).map_err(|e| {
+                CliError::Internal {
+                    message: T.non_root_hydro_preprocessing_error(T.sddp_error(&e)),
+                }
+            })?
+        };
+        build_study_setup(
+            &system,
+            &mut bcast_config,
+            stochastic,
+            hydro_models,
+            scalar_parameters,
+            generic_scenario,
+        )
+    });
+    // The broadcast results are unwrapped above: after a failed collective no
+    // further collective on the communicator is safe.
+    let setup = agree_outcome(&ctx.comm, built, CliError::for_setup_peer_failure)?;
 
     if ctx.comm.size() > 1 {
         refuse_rank_disagreement(
@@ -444,7 +435,7 @@ fn refuse_rank_disagreement<C: Communicator, const N: usize>(
     comm: &C,
     labels: &[&str; N],
     fingerprints: [u64; N],
-) -> Result<(), CliError> {
+) -> Result<(), RunFailure> {
     let ranges = min_max_across_ranks(comm, &fingerprints).map_err(|e| CliError::Internal {
         message: T.rank_fingerprint_exchange_failed(T.comm_error(&e)),
     })?;
@@ -452,9 +443,9 @@ fn refuse_rank_disagreement<C: Communicator, const N: usize>(
         return Ok(());
     };
     let (what, (min, max)) = (labels[first], ranges[first]);
-    Err(CliError::Internal {
+    Err(RunFailure::Agreed(CliError::Internal {
         message: T.rank_fingerprint_mismatch(what, min, max),
-    })
+    }))
 }
 
 fn user_supplied_opening_tree(
@@ -553,7 +544,7 @@ pub(super) fn run_pre_training(
     root_estimation_path: Option<EstimationPath>,
     root_correlation_origin: Option<CorrelationOrigin>,
     setup_timings: Option<&SetupTimings>,
-) -> Result<(), CliError> {
+) -> Result<(), RunFailure> {
     if ctx.is_root
         && !ctx.quiet
         && let Some(timings) = setup_timings
@@ -575,20 +566,13 @@ pub(super) fn run_pre_training(
         Ok(())
     };
 
-    // Reconcile the rank-0-only export writes BEFORE the barrier: a rank-0 I/O
-    // failure (disk full, permissions) would otherwise strand every peer at the
-    // barrier while rank 0 returned early.
-    let mut reconcile_scratch = [0_i32];
-    let global_ok = reconcile_global_ok(export_result.is_ok(), &ctx.comm, &mut reconcile_scratch)
-        .map_err(|e| CliError::Internal {
-        message: T.pre_training_export_reconcile_error(T.comm_error(&e)),
-    })?;
-    export_result?;
-    if !global_ok {
-        return Err(CliError::Internal {
-            message: T::PRE_TRAINING_EXPORT_FAILED.to_string(),
-        });
-    }
+    // Agreed BEFORE the barrier: a rank-0 export failure would otherwise strand
+    // every peer at the barrier while rank 0 returned early.
+    agree_outcome(
+        &ctx.comm,
+        export_result,
+        CliError::for_pre_training_peer_failure,
+    )?;
 
     ctx.comm.barrier().map_err(|e| CliError::Internal {
         message: T.post_export_barrier_error(T.comm_error(&e)),
@@ -602,7 +586,7 @@ pub(super) fn run_pre_training(
 /// earlier run's conditional training outputs when training is planned, then
 /// writes the hydro model summary, provenance report, stochastic artifacts
 /// (non-fatal), and scaling report. Called only on rank 0; the returned
-/// `Result` is reconciled across ranks before the post-export barrier.
+/// `Result` is agreed across ranks before the post-export barrier.
 fn run_root_exports(
     ctx: &RunContext<impl Communicator>,
     system: &System,
@@ -620,7 +604,10 @@ fn run_root_exports(
         remove_simulation_outputs(&ctx.output_dir)?;
     }
     if root_config.is_some_and(|c| c.training.enabled) {
-        remove_conditional_training_outputs(&ctx.output_dir)?;
+        remove_conditional_training_outputs(
+            &ctx.output_dir,
+            root_config.is_some_and(|c| c.exports.forward_passes.is_some()),
+        )?;
     }
 
     // Built regardless of `quiet`: it feeds the `training/hydro_models.json`
@@ -735,7 +722,7 @@ mod tests {
     };
     use crate::commands::broadcast::BroadcastOpeningTree;
     use crate::commands::resolve_output_dir;
-    use crate::commands::run::{CommBackendArg, RunArgs};
+    use crate::commands::run::{CommBackendArg, RunArgs, RunFailure};
     use crate::error::CliError;
     use crate::i18n::en::En;
     use crate::i18n::{Active as T, CommandText, ErrorText};
@@ -1385,7 +1372,7 @@ mod tests {
         )
         .expect_err("ranks holding different fingerprints must refuse");
         assert!(
-            matches!(&err, CliError::Internal { message } if message == expected),
+            matches!(&err, RunFailure::Agreed(CliError::Internal { message }) if message == expected),
             "local {local:x?}, peer {peer:x?}: got {err:?}"
         );
     }
@@ -1494,7 +1481,7 @@ mod tests {
         .expect_err("a failed exchange must refuse");
         let expected = T.rank_fingerprint_exchange_failed(T.comm_error(&refused("allreduce")));
         assert!(
-            matches!(&err, CliError::Internal { message } if *message == expected),
+            matches!(&err, RunFailure::Local(CliError::Internal { message }) if *message == expected),
             "got {err:?}"
         );
     }
@@ -1554,8 +1541,9 @@ mod tests {
                  same inputs",
             ),
             (
-                En.pre_training_export_reconcile_error("peer lost"),
-                "pre-training export reconcile error: peer lost",
+                En::SETUP_PEER_FAILED.to_string(),
+                "a peer rank failed to load the case or the policy; failing on every rank in \
+                 lockstep",
             ),
             (
                 En::PRE_TRAINING_EXPORT_FAILED.to_string(),

@@ -17,7 +17,7 @@ use crate::i18n::{Active as T, ErrorText};
 
 /// The graceful window: while it is open, SIGTERM and SIGINT request a stop at
 /// the next iteration boundary instead of taking their default action.
-pub(super) struct SignalWindow {
+pub(crate) struct SignalWindow {
     shutdown: Arc<AtomicUsize>,
     immediate: Arc<AtomicBool>,
     sigint_armed: Arc<AtomicBool>,
@@ -29,7 +29,7 @@ static SIGNAL_WINDOW: OnceLock<io::Result<SignalWindow>> = OnceLock::new();
 /// Registers the SIGTERM and SIGINT handlers once per process, with the window
 /// closed; `arm_second_sigint` makes a second SIGINT inside the window take its
 /// default action.
-pub(super) fn install(arm_second_sigint: bool) -> Result<&'static SignalWindow, CliError> {
+pub(crate) fn install(arm_second_sigint: bool) -> Result<&'static SignalWindow, CliError> {
     SIGNAL_WINDOW
         .get_or_init(|| SignalWindow::register(arm_second_sigint))
         .as_ref()
@@ -72,15 +72,15 @@ impl SignalWindow {
         Ok(window)
     }
 
-    pub(super) fn shutdown_flag(&self) -> &Arc<AtomicUsize> {
+    pub(crate) fn shutdown_flag(&self) -> &Arc<AtomicUsize> {
         &self.shutdown
     }
 
-    pub(super) fn sample_level(&self) -> usize {
+    pub(crate) fn sample_level(&self) -> usize {
         self.shutdown.load(Ordering::SeqCst)
     }
 
-    pub(super) fn open(&self) {
+    pub(crate) fn open(&self) {
         // The resets run while a signal still takes its default action, so none
         // of them can erase a request.
         self.shutdown.store(0, Ordering::SeqCst);
@@ -91,7 +91,7 @@ impl SignalWindow {
 
     /// Gives each signal its default action back, then re-raises a signal that
     /// arrived inside the window, so the process dies by it.
-    pub(super) fn close(&self) -> Result<(), CliError> {
+    pub(crate) fn close(&self) -> Result<(), CliError> {
         self.immediate.store(true, Ordering::SeqCst);
         if self.shutdown.load(Ordering::SeqCst) != ShutdownSource::Signal.level() {
             return Ok(());
@@ -112,50 +112,78 @@ fn signal_number(signal: c_int) -> io::Result<usize> {
 
 /// Rank 0's write failure code (`0` for none) and the shutdown level, each the
 /// largest over every rank.
-pub(super) struct PostWriteAgreement {
-    pub(super) failure_code: i32,
-    pub(super) level: usize,
+pub(crate) struct PostWriteAgreement {
+    pub(crate) failure_code: i32,
+    pub(crate) level: usize,
 }
 
-pub(super) fn failure_code(local: &Result<(), CliError>) -> i32 {
+pub(crate) fn failure_code<T>(local: &Result<T, CliError>) -> i32 {
     local.as_ref().err().map_or(0, CliError::exit_code)
 }
 
 /// Agrees the failure code and the shutdown level with a `Max` reduction, which
 /// is independent of rank order and count, so every rank takes the same exit
 /// code and the same stop decision.
-pub(super) fn agree_post_write<C: Communicator>(
+pub(crate) fn agree_post_write<C: Communicator>(
     comm: &C,
     local_failure_code: i32,
     local_level: usize,
 ) -> Result<PostWriteAgreement, CliError> {
-    if comm.size() == 1 {
-        return Ok(PostWriteAgreement {
-            failure_code: local_failure_code,
-            level: local_level,
-        });
-    }
-    let reconcile_error = |e: &dyn Display| CliError::Internal {
-        message: T.post_write_reconcile_error(e),
-    };
-    let level = i32::try_from(local_level).map_err(|e| reconcile_error(&e))?;
-    let mut agreed = [0_i32; 2];
-    comm.allreduce(&[local_failure_code, level], &mut agreed, ReduceOp::Max)
-        .map_err(|e| reconcile_error(&T.comm_error(&e)))?;
+    let (failure_code, level) = max_over_ranks(comm, local_failure_code, local_level)?;
     Ok(PostWriteAgreement {
-        failure_code: agreed[0],
-        level: usize::try_from(agreed[1]).map_err(|e| reconcile_error(&e))?,
+        failure_code,
+        level,
     })
 }
 
-pub(super) fn into_agreed_result(
+/// Whether any rank is done and the largest shutdown level, by the same
+/// reduction as [`agree_post_write`].
+pub(crate) fn heartbeat_round<C: Communicator>(
+    comm: &C,
+    done: bool,
+    level: usize,
+) -> Result<(bool, usize), CliError> {
+    let (done, level) = max_over_ranks(comm, i32::from(done), level)?;
+    Ok((done != 0, level))
+}
+
+fn max_over_ranks<C: Communicator>(
+    comm: &C,
+    local_value: i32,
+    local_level: usize,
+) -> Result<(i32, usize), CliError> {
+    if comm.size() == 1 {
+        return Ok((local_value, local_level));
+    }
+    let reconcile_error = |e: &dyn Display| CliError::Internal {
+        message: T.rank_agreement_error(e),
+    };
+    let level = i32::try_from(local_level).map_err(|e| reconcile_error(&e))?;
+    let mut agreed = [0_i32; 2];
+    comm.allreduce(&[local_value, level], &mut agreed, ReduceOp::Max)
+        .map_err(|e| reconcile_error(&T.comm_error(&e)))?;
+    Ok((
+        agreed[0],
+        usize::try_from(agreed[1]).map_err(|e| reconcile_error(&e))?,
+    ))
+}
+
+pub(crate) fn into_agreed_result(
     local: Result<(), CliError>,
     agreed: &PostWriteAgreement,
 ) -> Result<(), CliError> {
+    into_agreed_result_with(local, agreed, CliError::for_peer_failure)
+}
+
+pub(crate) fn into_agreed_result_with<T>(
+    local: Result<T, CliError>,
+    agreed: &PostWriteAgreement,
+    peer_failure: fn(i32) -> CliError,
+) -> Result<T, CliError> {
     match local {
-        _ if agreed.failure_code == 0 => Ok(()),
+        Ok(value) if agreed.failure_code == 0 => Ok(value),
         Err(e) if e.exit_code() == agreed.failure_code => Err(e),
-        _ => Err(CliError::for_peer_failure(agreed.failure_code)),
+        _ => Err(peer_failure(agreed.failure_code)),
     }
 }
 
@@ -163,7 +191,7 @@ pub(super) fn into_agreed_result(
 mod tests {
     use novomodelo_comm::LocalBackend;
 
-    use super::{PostWriteAgreement, agree_post_write, into_agreed_result};
+    use super::{PostWriteAgreement, agree_post_write, heartbeat_round, into_agreed_result};
     use crate::i18n::ErrorText;
     use crate::i18n::en::En;
 
@@ -185,6 +213,14 @@ mod tests {
     }
 
     #[test]
+    fn a_single_rank_heartbeat_round_is_the_local_value() {
+        for (done, level) in [(false, 0), (true, 7)] {
+            let agreed = heartbeat_round(&LocalBackend, done, level).expect("no collective runs");
+            assert_eq!(agreed, (done, level));
+        }
+    }
+
+    #[test]
     fn en_graceful_stop_messages_match_base_literals() {
         assert_eq!(
             En.signal_handler_registration_failed("bad signal"),
@@ -195,8 +231,8 @@ mod tests {
             "re-raising signal 15 failed: bad signal"
         );
         assert_eq!(
-            En.post_write_reconcile_error("peer lost"),
-            "post-write reconcile error: peer lost"
+            En.rank_agreement_error("peer lost"),
+            "rank agreement error: peer lost"
         );
     }
 }

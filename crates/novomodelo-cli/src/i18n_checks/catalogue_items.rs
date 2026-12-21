@@ -22,7 +22,7 @@ use crate::i18n::{
 use super::registries::{
     core_validation_error_sample, dropped_source_detail_sample, inflow_residual_warning_sample,
     json_syntax_sample, par_order_detail_sample, policy_load_warning_sample, schema_reason_sample,
-    statistics_warning_sample, validation_reason_sample,
+    validation_reason_sample,
 };
 use super::{Case, assert_area_golden, named_sample, pt_br_sources};
 
@@ -233,12 +233,13 @@ fn simulation_cases() -> Vec<Case> {
         constant!(SIMULATION_TIME_SPLIT_OTHER_PREFIX),
         method!(simulation_complete("12.3s")),
         method!(simulation_scenarios(100)),
-        method!(simulation_completed_failed(98, 2)),
+        method!(simulation_completed(98)),
         method!(simulation_expected_cost(1.5e6, 3.5e5, 2.5e5)),
         method!(simulation_avg_scenario(0.4)),
         method!(simulation_time_split_solver("600ms", 75.0)),
         method!(simulation_time_split_other("200ms", 25.0)),
         constant!(OUTPUT_WRITTEN_LABEL),
+        constant!(STATISTICS_WRITTEN_LABEL),
         method!(output_write_duration(1.2)),
     ]
 }
@@ -317,14 +318,15 @@ fn error_cases() -> Vec<Case> {
         method!(training_stats_allreduce_error("peer lost")),
         method!(signal_handler_registration_failed("denied")),
         method!(signal_reraise_failed(15, "bad signal")),
-        method!(post_write_reconcile_error("peer lost")),
+        method!(rank_agreement_error("peer lost")),
+        method!(output_dir_not_shared("/scratch/out")),
         constant!(SIMULATION_DRAIN_PANICKED),
         constant!(SIMULATION_PEER_FAILED),
+        constant!(SETUP_PEER_FAILED),
+        constant!(PEER_RANK_CONTEXT),
         constant!(SIMULATION_PATH_CONTEXT),
         constant!(SIMULATION_SOLVER_STATS_CONTEXT),
         method!(simulation_pool_init_failed("CLP", "no license")),
-        method!(simulation_write_error("disk full")),
-        method!(simulation_reconcile_error("peer lost")),
         method!(post_simulation_barrier_error("peer lost")),
         method!(simulation_cost_aggregation_error("peer lost")),
         method!(simulation_metadata_count_allreduce_error("peer lost")),
@@ -348,7 +350,6 @@ fn error_cases() -> Vec<Case> {
         method!(non_root_hydro_preprocessing_error("bad table")),
         method!(rank_fingerprint_exchange_failed("peer lost")),
         method!(rank_fingerprint_mismatch("PAR model", 0xaa, 0xbb)),
-        method!(pre_training_export_reconcile_error("peer lost")),
         method!(post_export_barrier_error("peer lost")),
         method!(hydro_model_summary_write_failed("disk full")),
         method!(provenance_report_write_failed("disk full")),
@@ -460,6 +461,8 @@ fn command_cases() -> Vec<Case> {
         constant!(RUN_NOTHING_TO_DO),
         constant!(WRITING_TRAINING_OUTPUTS),
         constant!(WRITING_SIMULATION_OUTPUTS),
+        constant!(WRITING_SIMULATION_STATISTICS),
+        constant!(WRITING_FORWARD_PASS_STATISTICS),
         method!(training_failed_partial_outputs(3, "out", "policy")),
         constant!(POLICY_LOADING_WARM_START),
         constant!(POLICY_LOADING_RESUME),
@@ -469,6 +472,8 @@ fn command_cases() -> Vec<Case> {
         method!(policy_resume_loaded(12, 5)),
         constant!(EXPORTING_STOCHASTIC_ARTIFACTS),
         method!(loading_case("/case")),
+        method!(no_statistics_source("out")),
+        method!(statistics_source_skipped("simulation/")),
         method!(boundary_inflow_lag_depth(3)),
     ]
 }
@@ -485,9 +490,11 @@ fn help_cases() -> Vec<Case> {
         constant!(INIT_ABOUT),
         constant!(RUN_ABOUT),
         constant!(VALIDATE_ABOUT),
+        constant!(STATISTICS_ABOUT),
         constant!(SCHEMA_ABOUT),
         constant!(VERSION_ABOUT),
         constant!(RUN_CASE_DIR_HELP),
+        constant!(STATISTICS_CASE_DIR_HELP),
         constant!(RUN_OUTPUT_HELP),
         constant!(RUN_QUIET_HELP),
         constant!(RUN_THREADS_HELP),
@@ -530,9 +537,6 @@ fn payload_cases() -> Vec<Case> {
         ))),
         method!(policy_load_warning(&policy_load_warning_sample(
             "ManifestUnverifiable"
-        ))),
-        method!(statistics_warning(&statistics_warning_sample(
-            "ExcludedScenarios::ForwardPasses"
         ))),
         method!(inflow_residual_warning(&inflow_residual_warning_sample(
             "NegativeInflowPossible"
@@ -701,6 +705,8 @@ fn extra_catalogue_cases() -> Vec<Case> {
         },
         constant!(SIMULATION_DRAIN_PANICKED),
         constant!(SIMULATION_PEER_FAILED),
+        constant!(SETUP_PEER_FAILED),
+        constant!(PEER_RANK_CONTEXT),
         Case {
             name: "signal_reraise_failed 15 bad signal".to_owned(),
             ..method!(signal_reraise_failed(15, "bad signal"))
@@ -723,8 +729,8 @@ fn extra_catalogue_cases() -> Vec<Case> {
             ..method!(lp_solves(10, 7, 2, 1))
         },
         Case {
-            name: "simulation_completed_failed 98 2".to_owned(),
-            ..method!(simulation_completed_failed(98, 2))
+            name: "simulation_completed 98".to_owned(),
+            ..method!(simulation_completed(98))
         },
     ]
 }

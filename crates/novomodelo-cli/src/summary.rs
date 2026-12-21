@@ -395,9 +395,6 @@ pub struct SimulationSummary {
     /// Number of scenarios that completed without error.
     pub completed: u32,
 
-    /// Number of scenarios that failed during simulation.
-    pub failed: u32,
-
     /// Total elapsed wall-clock time for the simulation phase (milliseconds).
     pub total_time_ms: u64,
 
@@ -663,7 +660,7 @@ fn simulation_summary_lines(sim: &SimulationSummary) -> Vec<String> {
         console::style(T.simulation_complete(duration)).bold(),
         T.simulation_scenarios(sim.n_scenarios)
     ));
-    lines.push(T.simulation_completed_failed(sim.completed, sim.failed));
+    lines.push(T.simulation_completed(sim.completed));
     if let (Some(mean), Some(std)) = (sim.mean_cost, sim.std_cost) {
         let ci95 = if sim.n_scenarios >= 2 {
             1.96 * std / (f64::from(sim.n_scenarios)).sqrt()
@@ -701,18 +698,31 @@ pub fn print_simulation_summary(out: &Term, sim: &SimulationSummary) {
     }
 }
 
-fn output_path_line(output_dir: &Path, write_secs: f64) -> String {
+fn written_path_line(label: &str, dir: &Path, write_secs: f64) -> String {
     format!(
         "{} {}/ {}",
-        console::style(T::OUTPUT_WRITTEN_LABEL).bold(),
-        console::style(output_dir.display()).dim(),
+        console::style(label).bold(),
+        console::style(dir.display()).dim(),
         console::style(T.output_write_duration(write_secs)).dim()
     )
+}
+
+fn output_path_line(output_dir: &Path, write_secs: f64) -> String {
+    written_path_line(T::OUTPUT_WRITTEN_LABEL, output_dir, write_secs)
 }
 
 /// Print output path and write duration to `out`.
 pub fn print_output_path(out: &Term, output_dir: &Path, write_secs: f64) {
     let _ = out.write_line(&output_path_line(output_dir, write_secs));
+}
+
+/// Print a statistics tree path and its write duration to `out`.
+pub fn print_statistics_path(out: &Term, statistics_dir: &Path, write_secs: f64) {
+    let _ = out.write_line(&written_path_line(
+        T::STATISTICS_WRITTEN_LABEL,
+        statistics_dir,
+        write_secs,
+    ));
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -774,7 +784,6 @@ mod tests {
         SimulationSummary {
             n_scenarios: 100,
             completed: 100,
-            failed: 0,
             total_time_ms: 5_000,
             mean_cost: None,
             std_cost: None,
@@ -911,8 +920,7 @@ mod tests {
     fn training_and_simulation_lines_each_contain_their_header() {
         let sim = SimulationSummary {
             n_scenarios: 200,
-            completed: 198,
-            failed: 2,
+            completed: 200,
             total_time_ms: 10_000,
             total_lp_solves: 7920,
             total_first_try: 7850,
@@ -2739,10 +2747,9 @@ mod tests {
             std_cost: Some(0.0),
             ..make_simulation_summary()
         };
-        let with_failures = SimulationSummary {
+        let four_workers = SimulationSummary {
             n_scenarios: 200,
-            completed: 198,
-            failed: 2,
+            completed: 200,
             total_time_ms: 10_000,
             mean_cost: Some(2.0e6),
             std_cost: Some(1.0e5),
@@ -2756,7 +2763,6 @@ mod tests {
         let none_completed = SimulationSummary {
             n_scenarios: 2,
             completed: 0,
-            failed: 2,
             total_time_ms: 1_500,
             total_solve_time_seconds: 0.0,
             parallelism: 0,
@@ -2769,7 +2775,7 @@ mod tests {
                 "single-scenario",
                 simulation_summary_lines(&single_scenario),
             ),
-            ("with-failures", simulation_summary_lines(&with_failures)),
+            ("four-workers", simulation_summary_lines(&four_workers)),
             ("none-completed", simulation_summary_lines(&none_completed)),
         ];
         assert_golden("unit/summary-simulation.txt", &render_cases(&cases));

@@ -136,7 +136,7 @@ pub struct MetadataConfiguration {
 /// Problem dimensionality embedded in [`TrainingMetadata`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetadataProblemDimensions {
-    /// Number of stages in the planning horizon.
+    /// Number of study stages, without the pre-study stages.
     pub num_stages: u32,
     /// Total number of hydro plants.
     pub num_hydros: u32,
@@ -299,8 +299,6 @@ pub struct MetadataScenarios {
     pub total: u32,
     /// Number of scenarios that completed without error.
     pub completed: u32,
-    /// Number of scenarios that encountered a terminal error.
-    pub failed: u32,
 }
 
 /// Aggregate cost statistics embedded in [`SimulationMetadata`].
@@ -653,7 +651,6 @@ mod tests {
             scenarios: MetadataScenarios {
                 total: 100,
                 completed: 100,
-                failed: 0,
             },
             cost: Some(MetadataCost {
                 mean_cost: 12_345.6,
@@ -737,7 +734,6 @@ mod tests {
         assert_eq!(decoded.status, original.status);
         assert_eq!(decoded.scenarios.total, original.scenarios.total);
         assert_eq!(decoded.scenarios.completed, original.scenarios.completed);
-        assert_eq!(decoded.scenarios.failed, original.scenarios.failed);
         assert_eq!(
             decoded.distribution.world_size,
             original.distribution.world_size

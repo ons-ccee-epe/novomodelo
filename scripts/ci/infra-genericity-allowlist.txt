@@ -56,6 +56,7 @@ crates/novomodelo-io/src/output/schemas.rs::cut_sync_ms  # contract
 crates/novomodelo-io/src/output/schemas.rs::cut_weights  # contract
 crates/novomodelo-io/src/output/schemas.rs::forward_pass_cut_weights  # contract
 crates/novomodelo-io/src/output/simulation_writer.rs::cut_weights  # contract
+crates/novomodelo-io/src/output/statistics/families.rs::cut_weights  # contract
 crates/novomodelo-io/src/output/training_writer.rs::CUT_SELECTION_FILE  # internal
 crates/novomodelo-io/src/output/training_writer.rs::cut_batch_build_ms  # contract
 crates/novomodelo-io/src/output/training_writer.rs::cut_selection  # contract

@@ -1,5 +1,4 @@
-//! `novomodelo run` writes the statistics trees on rank 0 after a completed run,
-//! only where `exports.statistics` asks.
+//! `novomodelo run` writes the statistics tree of each phase it completed on rank 0, after the run.
 
 use std::fs;
 use std::path::Path;
@@ -11,10 +10,15 @@ use predicates::prelude::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::common::i18n::{Active as T, CommandText, SummaryText};
 use crate::common::varying_external_deck::{edit_json, write_external_libraries};
-use crate::common::{case_dir, copy_dir_recursive, novomodelo};
+use crate::common::{case_dir, copy_dir_recursive, novomodelo, run_case_into, statistics_case};
 
-const NO_SCENARIO_LEFT: &str = "no scenario left to aggregate";
+const MISSING_COSTS_FILE: &str = if cfg!(feature = "pt-br") {
+    "a simulação forward 1 da iteração 1 não tem um arquivo de saída costs que outras simulações forward têm"
+} else {
+    "forward pass 1 of iteration 1 lacks a costs output file that other forward passes have"
+};
 
 /// derived: R46 bounds the relative error of a uniform mean or deviation of N
 /// scenarios by N·`f64::EPSILON`, with N = 8 simulated scenarios.
@@ -25,27 +29,6 @@ const UNIFORM_RELATIVE_TOLERANCE: f64 = 8.0 * f64::EPSILON;
 const CENSUS_RELATIVE_TOLERANCE: f64 = 5.0 * f64::EPSILON;
 
 const COST_COLUMN: &str = "discounted_immediate_cost";
-
-fn both_trees() -> Value {
-    json!({"simulation": true, "forward_passes": true})
-}
-
-fn statistics_case(statistics: Option<Value>, extra: impl FnOnce(&mut Value)) -> TempDir {
-    let case = TempDir::new().unwrap();
-    copy_dir_recursive(&case_dir("1dtoy"), case.path());
-    edit_json(&case.path().join("config.json"), |config| {
-        config["training"]["selection"]["forward_passes"] = json!(2);
-        config["training"]["stopping_rules"] = json!([{"type": "iteration_limit", "limit": 2}]);
-        config["simulation"]["selection"]["num_scenarios"] = json!(8);
-        config["exports"]["forward_passes"] =
-            json!({"iterations": {"method": "every", "interval_iterations": 1}});
-        if let Some(statistics) = statistics {
-            config["exports"]["statistics"] = statistics;
-        }
-        extra(config);
-    });
-    case
-}
 
 fn write_enumerated_census_deck(case: &Path) {
     edit_json(&case.join("stages.json"), |stages| {
@@ -75,14 +58,6 @@ fn write_enumerated_census_deck(case: &Path) {
         config["simulation"] = json!({"enabled": true, "selection": {"method": "enumerated"}});
     });
     write_external_libraries(case);
-}
-
-fn run_case_into(case: &Path, out: &Path) {
-    novomodelo()
-        .args(["run", case.to_str().unwrap()])
-        .args(["--output", out.to_str().unwrap(), "--quiet"])
-        .assert()
-        .success();
 }
 
 fn read_json(path: &Path) -> Value {
@@ -174,11 +149,8 @@ fn forward_statistics_iterations(out: &Path) -> Vec<u64> {
         .collect()
 }
 
-fn run_one_d_toy_with_statistics(
-    statistics: Option<Value>,
-    extra: impl FnOnce(&mut Value),
-) -> TempDir {
-    let case = statistics_case(statistics, extra);
+fn run_one_d_toy_with_statistics(extra: impl FnOnce(&mut Value)) -> TempDir {
+    let case = statistics_case(extra);
     let out = TempDir::new().unwrap();
     run_case_into(case.path(), out.path());
     out
@@ -195,12 +167,15 @@ fn resume_into_iteration_three(case: &Path) {
     });
 }
 
-/// Leaves iteration 1 of the forward export with no forward pass present in
-/// every family, and sets the case up to resume into iteration 3.
+/// Leaves forward pass 0 of iteration 1 without its `hydros` file and forward
+/// pass 1 without its `costs` file, and sets the case up to resume into iteration 3.
+/// It also removes the forward statistics `_SUCCESS`, so the resume discards the
+/// earlier statistics and the resumed step recomputes iteration 1.
 fn damage_forward_export_and_resume(case: &Path, out: &Path) {
     for relative in [
         "training/forward_passes/hydros/iteration=0001/forward_pass=0000/data.parquet",
         "training/forward_passes/costs/iteration=0001/forward_pass=0001/data.parquet",
+        "training/forward_passes/statistics/_SUCCESS",
     ] {
         fs::remove_file(out.join(relative)).unwrap_or_else(|e| panic!("{relative}: {e}"));
     }
@@ -213,7 +188,7 @@ fn is_file(out: &Path, relative: &str) -> bool {
 
 #[test]
 fn both_statistics_trees_are_written_after_a_completed_run() {
-    let out = run_one_d_toy_with_statistics(Some(both_trees()), |_| {});
+    let out = run_one_d_toy_with_statistics(|_| {});
     for relative in [
         "simulation/_SUCCESS",
         "simulation/statistics/_SUCCESS",
@@ -228,24 +203,47 @@ fn both_statistics_trees_are_written_after_a_completed_run() {
 }
 
 #[test]
-fn a_run_without_the_statistics_key_writes_no_statistics_tree() {
-    for statistics in [None, Some(json!({}))] {
-        let out = run_one_d_toy_with_statistics(statistics.clone(), |_| {});
-        for relative in [
-            "simulation/statistics",
-            "training/forward_passes/statistics",
-        ] {
-            assert!(
-                !out.path().join(relative).exists(),
-                "{relative} written with exports.statistics {statistics:?}"
-            );
-        }
-    }
+fn each_statistics_tree_follows_the_phase_that_wrote_its_source() {
+    let without_forward_export = run_one_d_toy_with_statistics(|config| {
+        config["exports"] = json!({});
+    });
+    assert!(is_file(
+        without_forward_export.path(),
+        "simulation/statistics/_SUCCESS"
+    ));
+    assert!(is_file(
+        without_forward_export.path(),
+        "simulation/statistics/metadata.json"
+    ));
+    assert!(
+        !without_forward_export
+            .path()
+            .join(FORWARD_STATISTICS)
+            .exists()
+    );
+
+    let without_simulation = run_one_d_toy_with_statistics(|config| {
+        config["simulation"]["enabled"] = json!(false);
+    });
+    assert!(is_file(
+        without_simulation.path(),
+        "training/forward_passes/statistics/_SUCCESS"
+    ));
+    assert!(is_file(
+        without_simulation.path(),
+        "training/forward_passes/statistics/metadata.json"
+    ));
+    assert!(
+        !without_simulation
+            .path()
+            .join("simulation/statistics")
+            .exists()
+    );
 }
 
 #[test]
 fn a_forward_statistics_failure_exits_4_and_keeps_the_simulation_markers() {
-    let case = statistics_case(Some(both_trees()), enable_checkpointing);
+    let case = statistics_case(enable_checkpointing);
     let out = TempDir::new().unwrap();
     let run = || {
         let mut command = novomodelo();
@@ -263,7 +261,7 @@ fn a_forward_statistics_failure_exits_4_and_keeps_the_simulation_markers() {
         .assert()
         .failure()
         .code(4)
-        .stderr(predicate::str::contains(NO_SCENARIO_LEFT));
+        .stderr(predicate::str::contains(MISSING_COSTS_FILE));
 
     assert!(is_file(out.path(), "simulation/_SUCCESS"));
     assert!(is_file(out.path(), "simulation/statistics/_SUCCESS"));
@@ -276,7 +274,7 @@ fn a_forward_statistics_failure_exits_4_and_keeps_the_simulation_markers() {
 
 #[test]
 fn the_uniform_cost_statistics_match_the_simulation_metadata() {
-    let out = run_one_d_toy_with_statistics(Some(json!({"simulation": true})), |config| {
+    let out = run_one_d_toy_with_statistics(|config| {
         config["training"]["stopping_rules"] = json!([{"type": "iteration_limit", "limit": 3}]);
     });
     let run = assert_cost_statistics_match_the_metadata(out.path(), UNIFORM_RELATIVE_TOLERANCE);
@@ -298,9 +296,6 @@ fn the_census_cost_statistics_match_the_simulation_metadata() {
         case.path(),
     );
     write_enumerated_census_deck(case.path());
-    edit_json(&case.path().join("config.json"), |config| {
-        config["exports"]["statistics"] = json!({"simulation": true});
-    });
     let out = TempDir::new().unwrap();
     run_case_into(case.path(), out.path());
 
@@ -310,8 +305,8 @@ fn the_census_cost_statistics_match_the_simulation_metadata() {
 }
 
 #[test]
-fn a_resume_recomputes_the_statistics_of_every_exported_iteration() {
-    let case = statistics_case(Some(json!({"forward_passes": true})), |config| {
+fn a_resume_keeps_the_statistics_of_the_retained_iterations() {
+    let case = statistics_case(|config| {
         config["simulation"]["enabled"] = json!(false);
         enable_checkpointing(config);
     });
@@ -321,85 +316,22 @@ fn a_resume_recomputes_the_statistics_of_every_exported_iteration() {
         .join("training/forward_passes/statistics/summary/iteration=0001/data.parquet");
     run_case_into(case.path(), out.path());
     assert_eq!(forward_statistics_iterations(out.path()), [1, 2]);
-    let first_bytes = fs::read(&first_iteration).unwrap();
+    fs::write(&first_iteration, "kept").unwrap();
 
     resume_into_iteration_three(case.path());
     run_case_into(case.path(), out.path());
 
+    assert_eq!(fs::read(&first_iteration).unwrap(), b"kept");
     assert_eq!(forward_statistics_iterations(out.path()), [1, 2, 3]);
-    assert_eq!(fs::read(&first_iteration).unwrap(), first_bytes);
-}
-
-fn resume_after_deleting_a_family_file(quiet: bool) -> Vec<String> {
-    let case = statistics_case(Some(json!({"forward_passes": true})), |config| {
-        config["simulation"]["enabled"] = json!(false);
-        enable_checkpointing(config);
-    });
-    let out = TempDir::new().unwrap();
-    run_case_into(case.path(), out.path());
-    fs::remove_file(
-        out.path()
-            .join("training/forward_passes/hydros/iteration=0001/forward_pass=0001/data.parquet"),
-    )
-    .unwrap();
-    resume_into_iteration_three(case.path());
-
-    let mut command = novomodelo();
-    command.args(["run", case.path().to_str().unwrap()]);
-    command.args(["--output", out.path().to_str().unwrap()]);
-    if quiet {
-        command.arg("--quiet");
-    }
-    let output = command.assert().success().get_output().clone();
-
-    let metadata = read_json(
-        &out.path()
-            .join("training/forward_passes/statistics/metadata.json"),
-    );
-    let excluded: Vec<(u64, Value)> = metadata["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|run| {
-            (
-                run["iteration"].as_u64().unwrap(),
-                run["scenarios_excluded"].clone(),
-            )
-        })
-        .collect();
-    assert_eq!(excluded, [(1, json!([1])), (2, json!([])), (3, json!([]))]);
-    String::from_utf8_lossy(&output.stderr)
-        .lines()
-        .filter(|line| line.starts_with("warning:"))
-        .map(str::to_owned)
-        .collect()
-}
-
-#[test]
-fn a_forward_pass_missing_a_file_is_excluded_with_a_warning() {
-    let warnings = resume_after_deleting_a_family_file(false);
-
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(
-        warnings[0].contains(
-            "statistics of iteration 1 exclude forward pass 1, which lacks an output file"
-        ),
-        "{}",
-        warnings[0]
-    );
-}
-
-#[test]
-fn a_quiet_run_prints_no_statistics_warning() {
-    assert_eq!(
-        resume_after_deleting_a_family_file(true),
-        Vec::<String>::new()
-    );
+    assert!(is_file(
+        out.path(),
+        "training/forward_passes/statistics/_SUCCESS"
+    ));
 }
 
 #[test]
 fn an_absent_family_is_recorded_without_a_warning_line() {
-    let case = statistics_case(Some(json!({"simulation": true})), |config| {
+    let case = statistics_case(|config| {
         config["simulation"]["selection"]["num_scenarios"] = json!(4);
     });
     let out = TempDir::new().unwrap();
@@ -424,8 +356,65 @@ fn an_absent_family_is_recorded_without_a_warning_line() {
 const FORWARD_STATISTICS: &str = "training/forward_passes/statistics";
 const RAW_FORWARD_SUMMARY: &str = "training/forward_passes/summary/iteration=0002/data.parquet";
 
+fn run_output(case: &Path, out: &Path, extra: &[&str]) -> (String, String) {
+    let output = novomodelo()
+        .args(["--color", "never", "run", case.to_str().unwrap()])
+        .args(["--output", out.to_str().unwrap()])
+        .args(extra)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn a_run_prints_the_timing_lines_of_each_statistics_tree() {
+    let case = statistics_case(|_| {});
+    let out = TempDir::new().unwrap();
+    let (stdout, stderr) = run_output(case.path(), out.path(), &[]);
+    let lines: Vec<&str> = stdout.lines().collect();
+    for (start, tree) in [
+        (T::WRITING_SIMULATION_STATISTICS, "simulation/statistics/"),
+        (
+            T::WRITING_FORWARD_PASS_STATISTICS,
+            "training/forward_passes/statistics/",
+        ),
+    ] {
+        let at = lines
+            .iter()
+            .position(|line| *line == start)
+            .unwrap_or_else(|| panic!("no line {start:?} in {stdout}"));
+        assert!(
+            lines[at + 1..]
+                .iter()
+                .any(|line| line.starts_with(T::STATISTICS_WRITTEN_LABEL) && line.contains(tree)),
+            "no elapsed line for {tree} after {start:?} in {stdout}"
+        );
+        assert!(!stderr.contains(start));
+    }
+    assert!(!stderr.contains(T::STATISTICS_WRITTEN_LABEL));
+}
+
+#[test]
+fn a_quiet_run_prints_no_statistics_timing_line() {
+    let case = statistics_case(|_| {});
+    let out = TempDir::new().unwrap();
+    let (stdout, _) = run_output(case.path(), out.path(), &["--quiet"]);
+    for text in [
+        T::WRITING_SIMULATION_STATISTICS,
+        T::WRITING_FORWARD_PASS_STATISTICS,
+        T::STATISTICS_WRITTEN_LABEL,
+    ] {
+        assert!(!stdout.contains(text), "{text:?} printed under --quiet");
+    }
+}
+
 fn forward_statistics_run() -> (TempDir, TempDir) {
-    let case = statistics_case(Some(json!({"forward_passes": true})), |config| {
+    let case = statistics_case(|config| {
         config["simulation"]["selection"]["num_scenarios"] = json!(4);
     });
     let out = TempDir::new().unwrap();
@@ -438,29 +427,25 @@ fn forward_statistics_run() -> (TempDir, TempDir) {
 }
 
 #[test]
-fn a_training_run_without_the_forward_flag_removes_the_forward_statistics() {
-    for (exports, simulation_statistics) in [
-        (json!({}), false),
-        (json!({"statistics": {"simulation": true}}), true),
+fn a_training_run_without_the_forward_export_removes_the_earlier_export() {
+    let (case, out) = forward_statistics_run();
+    assert!(out.path().join(RAW_FORWARD_SUMMARY).is_file());
+    edit_json(&case.path().join("config.json"), |config| {
+        config["exports"] = json!({});
+    });
+
+    run_case_into(case.path(), out.path());
+
+    for earlier in [
+        "training/forward_passes",
+        "training/dictionaries/forward_passes.csv",
     ] {
-        let (case, out) = forward_statistics_run();
-        let raw = fs::read(out.path().join(RAW_FORWARD_SUMMARY)).unwrap();
-        edit_json(&case.path().join("config.json"), |config| {
-            config["exports"] = exports.clone();
-        });
-
-        run_case_into(case.path(), out.path());
-
         assert!(
-            !out.path().join(FORWARD_STATISTICS).exists(),
-            "{FORWARD_STATISTICS} survived a rerun with exports {exports}"
-        );
-        assert_eq!(fs::read(out.path().join(RAW_FORWARD_SUMMARY)).unwrap(), raw);
-        assert_eq!(
-            is_file(out.path(), "simulation/statistics/_SUCCESS"),
-            simulation_statistics
+            !out.path().join(earlier).exists(),
+            "{earlier} survived a rerun without exports.forward_passes"
         );
     }
+    assert!(is_file(out.path(), "simulation/statistics/_SUCCESS"));
 }
 
 #[test]
@@ -497,13 +482,10 @@ mod mpi {
     use tempfile::TempDir;
 
     use super::{
-        NO_SCENARIO_LEFT, both_trees, damage_forward_export_and_resume, enable_checkpointing,
-        read_json, run_case_into, statistics_case,
+        MISSING_COSTS_FILE, damage_forward_export_and_resume, enable_checkpointing, read_json,
+        run_case_into, statistics_case,
     };
     use crate::common::{mpiexec, novomodelo, snapshot_files};
-
-    /// `timeout -s KILL` exits with 128 + SIGKILL when it kills the launcher.
-    const KILLED_BY_TIMEOUT: i32 = 137;
 
     fn run_on_two_ranks(case: &TempDir, out: &TempDir) -> Output {
         Command::new("timeout")
@@ -518,8 +500,8 @@ mod mpi {
     }
 
     #[test]
-    fn a_rank_zero_statistics_failure_under_two_ranks_is_returned_without_abort() {
-        let case = statistics_case(Some(both_trees()), enable_checkpointing);
+    fn a_rank_zero_statistics_failure_exits_4_on_every_rank() {
+        let case = statistics_case(enable_checkpointing);
         let out = TempDir::new().unwrap();
         let first = run_on_two_ranks(&case, &out);
         assert!(
@@ -531,14 +513,68 @@ mod mpi {
 
         let resumed = run_on_two_ranks(&case, &out);
         let stderr = String::from_utf8_lossy(&resumed.stderr);
-        assert!(!resumed.status.success(), "the resume must fail\n{stderr}");
-        assert_ne!(
-            resumed.status.code(),
-            Some(KILLED_BY_TIMEOUT),
-            "a rank is stuck\n{stderr}"
-        );
-        assert!(stderr.contains(NO_SCENARIO_LEFT), "{stderr}");
+        assert_eq!(resumed.status.code(), Some(4), "{stderr}");
+        assert!(stderr.contains(MISSING_COSTS_FILE), "{stderr}");
+        let (peer_failure, prefixes) = if cfg!(feature = "pt-br") {
+            (
+                "o processo (rank) 0 falhou ao gravar os arquivos de saída da execução",
+                ["processo (rank) 0:", "processo (rank) 1:"],
+            )
+        } else {
+            (
+                "rank 0 failed to write the run outputs",
+                ["rank 0:", "rank 1:"],
+            )
+        };
+        assert!(stderr.contains(peer_failure), "{stderr}");
+        for prefix in prefixes {
+            assert!(
+                stderr.lines().any(|line| line == prefix),
+                "{prefix}\n{stderr}"
+            );
+        }
         assert!(!stderr.contains("MPI_Abort(MPI_COMM_WORLD, "), "{stderr}");
+        assert!(out.path().join("simulation/_SUCCESS").is_file());
+        assert!(out.path().join("simulation/statistics/_SUCCESS").is_file());
+        assert!(
+            !out.path()
+                .join("training/forward_passes/statistics/_SUCCESS")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn no_rank_exits_before_the_simulation_statistics_marker() {
+        let case = statistics_case(|config| {
+            config["simulation"]["selection"]["num_scenarios"] = json!(32);
+        });
+        let out = TempDir::new().unwrap();
+        let flags = TempDir::new().unwrap();
+        let launched = Command::new("timeout")
+            .args(["-s", "KILL", "300"])
+            .arg(mpiexec())
+            .args(["-n", "2", "sh", "-c"])
+            .arg(
+                r#""$1" run "$2" --output "$3" --quiet; code=$?; test -f "$3/simulation/statistics/_SUCCESS" || touch "$4/early.$PMI_RANK"; exit $code"#,
+            )
+            .arg("sh")
+            .arg(novomodelo().get_program())
+            .args([case.path(), out.path(), flags.path()])
+            .output()
+            .unwrap();
+        assert!(
+            launched.status.success(),
+            "{}",
+            String::from_utf8_lossy(&launched.stderr)
+        );
+        let early: Vec<_> = std::fs::read_dir(flags.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            early.is_empty(),
+            "ranks exited before the marker: {early:?}"
+        );
     }
 
     fn without_source_completed_at(mut metadata: Value) -> Value {
@@ -551,7 +587,7 @@ mod mpi {
 
     #[test]
     fn two_ranks_write_the_statistics_bytes_of_one_rank() {
-        let case = statistics_case(Some(both_trees()), |config| {
+        let case = statistics_case(|config| {
             config["training"]["stopping_rules"] = json!([{"type": "iteration_limit", "limit": 3}]);
         });
         let single = TempDir::new().unwrap();
@@ -565,6 +601,7 @@ mod mpi {
         );
 
         let (single, two_ranks) = (single.path(), two_ranks.path());
+        assert_eq!(crate::mpi::probe_entries(two_ranks), Vec::<String>::new());
         assert_eq!(
             read_json(&two_ranks.join("simulation/metadata.json"))["distribution"]["world_size"],
             2

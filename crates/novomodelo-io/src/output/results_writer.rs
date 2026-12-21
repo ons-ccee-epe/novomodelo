@@ -70,7 +70,7 @@ pub fn write_training_results(
             policy_mode: config.policy.mode.to_string(),
         },
         problem_dimensions: MetadataProblemDimensions {
-            num_stages: system.n_stages() as u32,
+            num_stages: system.study_stages().len() as u32,
             num_hydros: system.n_hydros() as u32,
             num_thermals: system.n_thermals() as u32,
             num_buses: system.n_buses() as u32,
@@ -154,7 +154,6 @@ pub fn write_skipped_simulation_results(
     let skipped = SimulationOutput {
         n_scenarios,
         completed: 0,
-        failed: 0,
         total_time_ms: 0,
         cost: None,
         solve_stats: MetadataSimulationSolveStats::default(),
@@ -183,7 +182,6 @@ fn simulation_metadata(
         scenarios: MetadataScenarios {
             total: simulation_output.n_scenarios,
             completed: simulation_output.completed,
-            failed: simulation_output.failed,
         },
         cost: simulation_output.cost.clone(),
         solve_stats: simulation_output.solve_stats.clone(),
@@ -219,9 +217,7 @@ const SUCCESS_MARKER_FILE: &str = "_SUCCESS";
 ///
 /// The marker means its phase finished writing, so each phase-writer calls this
 /// as its last write. `phase_dir` is not created: a marker in a directory the
-/// phase never wrote to would be false. A simulation scenario whose partition
-/// could not be written is counted in `scenarios.failed` in
-/// `simulation/metadata.json` and does not withhold the marker.
+/// phase never wrote to would be false.
 ///
 /// # Errors
 ///
@@ -353,7 +349,6 @@ mod tests {
         SimulationOutput {
             n_scenarios: 10,
             completed: 10,
-            failed: 0,
             total_time_ms: 1_000,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -414,7 +409,6 @@ mod tests {
         let simulation = SimulationOutput {
             n_scenarios: 10,
             completed: 10,
-            failed: 0,
             total_time_ms: 1_500,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -479,6 +473,35 @@ mod tests {
         assert_eq!(value["solver"].as_str(), Some("highs"));
         assert!(value["started_at"].is_string());
         assert!(value["completed_at"].is_string());
+    }
+
+    #[test]
+    fn training_metadata_counts_the_study_stages_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let system = novomodelo_core::SystemBuilder::new()
+            .stages(vec![
+                crate::test_support::make_stage(-1),
+                crate::test_support::make_stage(0),
+                crate::test_support::make_stage(1),
+            ])
+            .build()
+            .unwrap();
+
+        write_results(
+            tmp.path(),
+            &make_training_output(0),
+            None,
+            &system,
+            &make_config(),
+            &make_output_context(),
+        )
+        .expect("write_results must succeed");
+
+        let value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(tmp.path().join("training/metadata.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["problem_dimensions"]["num_stages"], 2);
     }
 
     #[test]
@@ -602,7 +625,6 @@ mod tests {
         let simulation = SimulationOutput {
             n_scenarios: 10,
             completed: 10,
-            failed: 0,
             total_time_ms: 0,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -624,9 +646,9 @@ mod tests {
         let content = std::fs::read_to_string(&path).unwrap();
         let value: serde_json::Value = serde_json::from_str(&content).unwrap();
         assert_eq!(
-            value["scenarios"]["total"].as_u64(),
-            Some(10),
-            "$.scenarios.total must equal 10"
+            value["scenarios"],
+            json!({ "total": 10, "completed": 10 }),
+            "$.scenarios must hold the dispatched and completed counts only"
         );
     }
 
@@ -749,30 +771,6 @@ mod tests {
     }
 
     #[test]
-    fn simulation_metadata_stays_complete_with_failed_scenarios() {
-        use crate::output::manifest::read_simulation_metadata;
-
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
-        let mut sim = make_simulation_output();
-        sim.completed = 7;
-        sim.failed = 3;
-
-        write_simulation_results(
-            tmp.path(),
-            &sim,
-            &DualsExportConfig::default(),
-            &make_output_context(),
-        )
-        .expect("write_simulation_results must succeed");
-
-        let metadata = read_simulation_metadata(&tmp.path().join("simulation/metadata.json"))
-            .expect("read_simulation_metadata must succeed");
-        assert_eq!(metadata.scenarios.failed, 3);
-        assert_eq!(metadata.status, RunStatus::Complete);
-    }
-
-    #[test]
     fn metadata_states_the_duals_method_and_families() {
         let cases = [
             json!({"method": "default", "families": []}),
@@ -854,7 +852,6 @@ mod tests {
         assert_eq!(metadata.status, RunStatus::Partial);
         assert_eq!(metadata.scenarios.total, 100);
         assert_eq!(metadata.scenarios.completed, 0);
-        assert_eq!(metadata.scenarios.failed, 0);
         assert!(metadata.cost.is_none());
         assert_eq!(metadata.duals, None);
         assert_eq!(metadata.duration_seconds, 0.0);

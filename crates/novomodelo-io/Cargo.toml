@@ -54,8 +54,14 @@ lz4_flex = { version = "0.14", default-features = false, features = ["safe-decod
 [dev-dependencies]
 novomodelo-core = { version = "0.23.2", path = "../novomodelo-core", features = ["test-support"] }
 novomodelo-io = { path = ".", features = ["test-support"] }
+criterion = { version = "0.8", default-features = false }
 proptest = "1"
 tempfile = "3"
+
+[[bench]]
+name = "statistics_step"
+harness = false
+required-features = ["test-support"]
 
 [lints]
 workspace = true

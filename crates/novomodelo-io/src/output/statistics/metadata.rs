@@ -1,18 +1,20 @@
 //! The `metadata.json` record of one `statistics/` directory.
 
+use std::io::ErrorKind;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::StatisticsError;
 use super::estimators::{STATISTICS, WeightRegime};
 use super::families::EXCLUDED_FAMILIES;
 use super::scenarios::ScenarioSet;
+use crate::output::OutputError;
 use crate::output::atomic::write_json_atomic;
 use crate::{SOFTWARE_NAME, SOFTWARE_VERSION};
 
 const FORMAT_VERSION: u32 = 1;
 const WEIGHT_COLUMN: &str = "probability";
+pub(super) const METADATA_FILE: &str = "metadata.json";
 
 /// Holds no host, thread count or write time, so two writes for one source
 /// phase give the same bytes.
@@ -36,32 +38,37 @@ pub(crate) struct StatisticRecord {
     level: Option<f64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ExclusionRecord {
-    pub(crate) name: &'static str,
-    pub(crate) reason: &'static str,
+    pub(crate) name: String,
+    pub(crate) reason: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RunRecord {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     iteration: Option<u64>,
-    regime: &'static str,
-    std_estimator: &'static str,
-    quantile_estimator: &'static str,
-    weight_column: &'static str,
+    regime: String,
+    std_estimator: String,
+    quantile_estimator: String,
+    weight_column: String,
     scenarios_used: Vec<i32>,
-    scenarios_excluded: Vec<i32>,
-    absent_families: Vec<&'static str>,
+    absent_families: Vec<String>,
     tables: Vec<TableRecord>,
 }
 
-#[derive(Debug, Serialize)]
+impl RunRecord {
+    pub(crate) fn iteration(&self) -> Option<u64> {
+        self.iteration
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct TableRecord {
     /// Relative to the output directory, with `/` separators on every platform.
     pub(crate) path: String,
-    pub(crate) family: &'static str,
-    pub(crate) keys: Vec<&'static str>,
+    pub(crate) family: String,
+    pub(crate) keys: Vec<String>,
     pub(crate) excluded_columns: Vec<ExclusionRecord>,
     /// Rows in the file, every statistic's row group counted.
     pub(crate) rows: usize,
@@ -77,13 +84,13 @@ pub(crate) fn run_record(
         regime: match set.regime {
             WeightRegime::Uniform => "uniform",
             WeightRegime::Census => "census",
-        },
-        std_estimator: set.regime.std_estimator(),
-        quantile_estimator: set.regime.quantile_estimator(),
-        weight_column: WEIGHT_COLUMN,
+        }
+        .to_owned(),
+        std_estimator: set.regime.std_estimator().to_owned(),
+        quantile_estimator: set.regime.quantile_estimator().to_owned(),
+        weight_column: WEIGHT_COLUMN.to_owned(),
         scenarios_used: set.ids.clone(),
-        scenarios_excluded: set.excluded.clone(),
-        absent_families: set.absent_families.clone(),
+        absent_families: set.absent_families.iter().map(|&f| f.to_owned()).collect(),
         tables,
     }
 }
@@ -108,8 +115,8 @@ pub(crate) fn statistics_metadata(
         excluded_families: EXCLUDED_FAMILIES
             .iter()
             .map(|&(name, reason)| ExclusionRecord {
-                name,
-                reason: reason.token(),
+                name: name.to_owned(),
+                reason: reason.token().to_owned(),
             })
             .collect(),
         runs,
@@ -118,18 +125,59 @@ pub(crate) fn statistics_metadata(
 
 /// # Errors
 ///
-/// [`StatisticsError::Write`] when serialization fails or `statistics_dir`
-/// does not exist or cannot be written.
+/// [`OutputError`] when serialization fails or `statistics_dir` does not exist
+/// or cannot be written.
 pub(crate) fn write_statistics_metadata(
     statistics_dir: &Path,
     metadata: &StatisticsMetadata,
-) -> Result<(), StatisticsError> {
+) -> Result<(), OutputError> {
     write_json_atomic(
-        &statistics_dir.join("metadata.json"),
+        &statistics_dir.join(METADATA_FILE),
         metadata,
         "statistics_metadata",
-    )?;
-    Ok(())
+    )
+}
+
+/// The parts of a stored `metadata.json` a later write reuses.
+#[derive(Debug, Deserialize)]
+pub(crate) struct StoredMetadata {
+    format_version: u32,
+    software_version: String,
+    source_completed_at: String,
+    runs: Vec<RunRecord>,
+}
+
+impl StoredMetadata {
+    pub(crate) fn source_completed_at(&self) -> &str {
+        &self.source_completed_at
+    }
+
+    pub(crate) fn into_runs(self) -> Vec<RunRecord> {
+        self.runs
+    }
+}
+
+/// The `metadata.json` of `statistics_dir` when it parses and both its format and
+/// software versions are this build's; `None` when it is absent, does not parse or
+/// carries another version.
+///
+/// # Errors
+///
+/// [`OutputError::IoError`] naming the file when it exists and cannot be read.
+pub(crate) fn read_reusable_metadata(
+    statistics_dir: &Path,
+) -> Result<Option<StoredMetadata>, OutputError> {
+    let path = statistics_dir.join(METADATA_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(OutputError::io(&path, e)),
+    };
+    Ok(serde_json::from_slice::<StoredMetadata>(&bytes)
+        .ok()
+        .filter(|stored| {
+            stored.format_version == FORMAT_VERSION && stored.software_version == SOFTWARE_VERSION
+        }))
 }
 
 #[cfg(test)]
@@ -286,9 +334,6 @@ mod tests {
         0,
         1
       ],
-      "scenarios_excluded": [
-        2
-      ],
       "absent_families": [
         "contracts"
       ],
@@ -323,8 +368,8 @@ mod tests {
             ids: vec![0, 1],
             weights: (regime == WeightRegime::Census).then(|| vec![0.5, 0.5]),
             regime,
-            excluded: vec![2],
             summary_columns: Vec::new(),
+            non_finite: std::collections::BTreeMap::new(),
             families: Vec::new(),
             absent_families: vec!["contracts"],
         }
@@ -338,14 +383,14 @@ mod tests {
             .expect("hydros is registered");
         TableRecord {
             path: "simulation/statistics/hydros.parquet".to_owned(),
-            family: family.subpath,
-            keys: family.keys.to_vec(),
+            family: family.subpath.to_owned(),
+            keys: family.keys.iter().map(|&key| key.to_owned()).collect(),
             excluded_columns: family
                 .excluded
                 .iter()
                 .map(|&(name, reason)| ExclusionRecord {
-                    name,
-                    reason: reason.token(),
+                    name: name.to_owned(),
+                    reason: reason.token().to_owned(),
                 })
                 .collect(),
             rows: 48,
@@ -403,16 +448,16 @@ mod tests {
 
     #[test]
     fn each_regime_records_its_estimators_and_weight_column() {
+        fn fields(r: &RunRecord) -> (&str, &str, &str, &str) {
+            (
+                r.regime.as_str(),
+                r.std_estimator.as_str(),
+                r.quantile_estimator.as_str(),
+                r.weight_column.as_str(),
+            )
+        }
         let uniform = run_record(&set(WeightRegime::Uniform), None, Vec::new());
         let census = run_record(&set(WeightRegime::Census), None, Vec::new());
-        let fields = |r: &RunRecord| {
-            (
-                r.regime,
-                r.std_estimator,
-                r.quantile_estimator,
-                r.weight_column,
-            )
-        };
         assert_eq!(
             fields(&uniform),
             ("uniform", "bessel_sample", "type7_linear", "probability")
