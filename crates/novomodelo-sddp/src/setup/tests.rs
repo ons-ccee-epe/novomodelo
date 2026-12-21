@@ -2218,6 +2218,21 @@ fn training_and_simulation_contexts_carry_the_inflow_residual() {
 }
 
 #[test]
+fn a_simulated_inflow_library_is_realized_with_the_normal_residual() {
+    let setup = historical_simulation_setup(InflowResidualDistribution::Lognormal3p, |_| {})
+        .expect("historical simulation setup under lognormal_3p");
+
+    assert_eq!(
+        setup.training_ctx().inflow_residual,
+        InflowResidualDistribution::Lognormal3p
+    );
+    assert_eq!(
+        setup.simulation_ctx().inflow_residual,
+        InflowResidualDistribution::Normal
+    );
+}
+
+#[test]
 fn training_and_simulation_contexts_default_the_inflow_residual_to_normal() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
@@ -6745,26 +6760,22 @@ fn replay_request_sets_the_simulation_count_to_the_window_count() {
 }
 
 #[test]
-fn replay_under_lognormal_3p_refuses_the_historical_simulation_scheme() {
+fn lognormal_3p_admits_a_historical_simulation_scheme_under_either_selection() {
     let replay_without_count = |params: &mut StudyParams| {
         params.n_scenarios = 0;
         params.simulation_count = SimulationCountRequest::Replay;
     };
-    historical_simulation_setup(InflowResidualDistribution::Normal, replay_without_count)
-        .expect("the same study under normal");
 
-    match historical_simulation_setup(
+    let replay = historical_simulation_setup(
         InflowResidualDistribution::Lognormal3p,
         replay_without_count,
-    ) {
-        Err(SddpError::Validation(msg)) => assert!(
-            msg.to_string()
-                .contains("simulation.scenario_source.inflow.scheme = \"historical\""),
-            "names the simulation scheme: {msg}"
-        ),
-        Ok(_) => panic!("expected the lognormal_3p refusal, got a setup"),
-        Err(other) => panic!("expected a Validation error, got {other:?}"),
-    }
+    )
+    .expect("replay setup under lognormal_3p");
+    assert_eq!(replay.simulation_config().n_scenarios, 2);
+
+    let sampled = historical_simulation_setup(InflowResidualDistribution::Lognormal3p, |_| {})
+        .expect("sampled setup under lognormal_3p");
+    assert_eq!(sampled.simulation_config().n_scenarios, 5);
 }
 
 /// [`minimal_system_with_anticipated_and_commitments`] with no
@@ -9728,7 +9739,7 @@ const LOGNORMAL_3P_PREFIX: &str =
     "modeling.inflow_residual.distribution = \"lognormal_3p\" does not support ";
 
 fn lognormal_3p_check(
-    schemes: (SamplingScheme, Option<SamplingScheme>),
+    training_scheme: SamplingScheme,
     enumerated: (bool, bool),
     historical_residuals_stage: Option<i32>,
     scenario_id_node: Option<(NodeId, super::StageIdx)>,
@@ -9736,7 +9747,7 @@ fn lognormal_3p_check(
     super::reject_unsupported_combinations_under_lognormal(
         InflowResidualDistribution::Lognormal3p,
         true,
-        schemes,
+        training_scheme,
         enumerated,
         historical_residuals_stage,
         scenario_id_node,
@@ -9756,50 +9767,28 @@ fn refusal_items(result: Result<(), SddpError>) -> String {
 }
 
 #[test]
-fn lognormal_3p_refuses_external_and_historical_inflow_schemes() {
+fn lognormal_3p_refuses_external_and_historical_training_inflow_schemes() {
     use SamplingScheme::{External, Historical, InSample, OutOfSample};
-    let items = |schemes| refusal_items(lognormal_3p_check(schemes, (false, false), None, None));
+    let items = |scheme| refusal_items(lognormal_3p_check(scheme, (false, false), None, None));
 
     assert_eq!(
-        items((External, None)),
+        items(External),
         "training.scenario_source.inflow.scheme = \"external\""
     );
     assert_eq!(
-        items((Historical, None)),
+        items(Historical),
         "training.scenario_source.inflow.scheme = \"historical\""
     );
-    assert_eq!(
-        items((InSample, Some(External))),
-        "simulation.scenario_source.inflow.scheme = \"external\""
-    );
-    assert_eq!(
-        items((OutOfSample, Some(Historical))),
-        "simulation.scenario_source.inflow.scheme = \"historical\""
-    );
-    assert_eq!(
-        items((External, Some(External))),
-        "training.scenario_source.inflow.scheme = \"external\"",
-        "a simulation scheme inherited from training is not named"
-    );
-    assert_eq!(
-        items((External, Some(Historical))),
-        "training.scenario_source.inflow.scheme = \"external\"; \
-         simulation.scenario_source.inflow.scheme = \"historical\""
-    );
 
-    for schemes in [
-        (InSample, None),
-        (OutOfSample, Some(InSample)),
-        (InSample, Some(OutOfSample)),
-    ] {
-        lognormal_3p_check(schemes, (false, false), None, None)
+    for scheme in [InSample, OutOfSample] {
+        lognormal_3p_check(scheme, (false, false), None, None)
             .expect("in-sample and out-of-sample inflow schemes are admitted");
     }
 }
 
 #[test]
 fn lognormal_3p_refuses_a_historical_residuals_stage_and_a_scenario_id_node() {
-    let in_sample = (SamplingScheme::InSample, None);
+    let in_sample = SamplingScheme::InSample;
 
     assert_eq!(
         refusal_items(lognormal_3p_check(in_sample, (false, false), Some(3), None)),
@@ -9818,7 +9807,7 @@ fn lognormal_3p_refuses_a_historical_residuals_stage_and_a_scenario_id_node() {
 
 #[test]
 fn lognormal_3p_refuses_enumerated_selection_in_either_phase() {
-    let in_sample = (SamplingScheme::InSample, Some(SamplingScheme::InSample));
+    let in_sample = SamplingScheme::InSample;
     let items = |enumerated| refusal_items(lognormal_3p_check(in_sample, enumerated, None, None));
 
     assert_eq!(
@@ -9839,7 +9828,7 @@ fn lognormal_3p_refuses_enumerated_selection_in_either_phase() {
 #[test]
 fn lognormal_3p_refuses_every_conflict_in_one_error() {
     let all = lognormal_3p_check(
-        (SamplingScheme::External, Some(SamplingScheme::Historical)),
+        SamplingScheme::External,
         (true, true),
         Some(0),
         Some((NodeId(9), super::StageIdx(1))),
@@ -9848,14 +9837,13 @@ fn lognormal_3p_refuses_every_conflict_in_one_error() {
         refusal_items(all),
         "policy_graph.nodes[].scenario_id (node 9, stage 1); \
          training.scenario_source.inflow.scheme = \"external\"; \
-         simulation.scenario_source.inflow.scheme = \"historical\"; \
          stages[].sampling_method = \"historical_residuals\" (stage 0); \
          training.selection.method = \"enumerated\"; \
          simulation.selection.method = \"enumerated\""
     );
 
     let four = lognormal_3p_check(
-        (SamplingScheme::External, Some(SamplingScheme::External)),
+        SamplingScheme::Historical,
         (false, true),
         Some(2),
         Some((NodeId(4), super::StageIdx(2))),
@@ -9863,7 +9851,7 @@ fn lognormal_3p_refuses_every_conflict_in_one_error() {
     assert_eq!(
         refusal_items(four),
         "policy_graph.nodes[].scenario_id (node 4, stage 2); \
-         training.scenario_source.inflow.scheme = \"external\"; \
+         training.scenario_source.inflow.scheme = \"historical\"; \
          stages[].sampling_method = \"historical_residuals\" (stage 2); \
          simulation.selection.method = \"enumerated\""
     );
@@ -9872,7 +9860,7 @@ fn lognormal_3p_refuses_every_conflict_in_one_error() {
 #[test]
 fn lognormal_3p_refuses_nothing_under_normal_or_without_a_par_model() {
     let conflicts = (
-        (SamplingScheme::External, Some(SamplingScheme::Historical)),
+        SamplingScheme::External,
         (true, true),
         Some(0),
         Some((NodeId(9), super::StageIdx(1))),

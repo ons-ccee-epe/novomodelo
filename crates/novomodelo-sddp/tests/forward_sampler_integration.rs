@@ -52,10 +52,10 @@ use novomodelo_stochastic::{
 };
 
 mod common;
-use common::StubComm;
 use common::builders::{
     BusSpec, HydroSpec, NcsSpec, StageSpec, make_bus, make_hydro, make_ncs, make_stage,
 };
+use common::{StubComm, run_simulation};
 
 // ---------------------------------------------------------------------------
 // Shared test infrastructure
@@ -635,33 +635,7 @@ fn build_historical_system(
     (system, source)
 }
 
-/// Run training pipeline with per-class schemes derived from the supplied source.
-/// Returns the `StudySetup` so callers can assert library presence before training.
-fn run_with_setup(
-    system: &novomodelo_core::System,
-    source: &ScenarioSource,
-    forward_passes: u32,
-    max_iterations: u64,
-) -> (StudySetup, novomodelo_sddp::TrainingResult) {
-    let forward_seed = source.seed.map(i64::unsigned_abs);
-    let schemes = ClassSchemes {
-        inflow: Some(source.inflow_scheme),
-        load: Some(source.load_scheme),
-        ncs: Some(source.ncs_scheme),
-    };
-
-    let stochastic = build_stochastic_context(
-        system,
-        42,
-        forward_seed,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        schemes,
-    )
-    .expect("build_stochastic_context must succeed");
-
-    let hydro_models = PrepareHydroModelsResult::default_from_system(system);
+fn study_params(forward_passes: u32, max_iterations: u64) -> StudyParams {
     let stopping_rule_set = StoppingRuleSet {
         rules: vec![StoppingRule::IterationLimit {
             limit: max_iterations,
@@ -669,7 +643,7 @@ fn run_with_setup(
         mode: StoppingMode::Any,
     };
 
-    let config = StudyParams {
+    StudyParams {
         seed: 42,
         forward_passes,
         training_enumerated: false,
@@ -697,7 +671,37 @@ fn run_with_setup(
         backward_scheduler: novomodelo_io::config::BackwardScheduler::default(),
         cost_scale_factor: novomodelo_sddp::DEFAULT_COST_SCALE_FACTOR,
         boundary: novomodelo_sddp::BoundaryStateRequirements::none(),
+    }
+}
+
+/// Run training pipeline with per-class schemes derived from the supplied source.
+/// Returns the `StudySetup` so callers can assert library presence before training.
+fn run_with_setup(
+    system: &novomodelo_core::System,
+    source: &ScenarioSource,
+    forward_passes: u32,
+    max_iterations: u64,
+) -> (StudySetup, novomodelo_sddp::TrainingResult) {
+    let forward_seed = source.seed.map(i64::unsigned_abs);
+    let schemes = ClassSchemes {
+        inflow: Some(source.inflow_scheme),
+        load: Some(source.load_scheme),
+        ncs: Some(source.ncs_scheme),
     };
+
+    let stochastic = build_stochastic_context(
+        system,
+        42,
+        forward_seed,
+        &[],
+        &[],
+        OpeningTreeInputs::default(),
+        schemes,
+    )
+    .expect("build_stochastic_context must succeed");
+
+    let hydro_models = PrepareHydroModelsResult::default_from_system(system);
+    let config = study_params(forward_passes, max_iterations);
     let mut setup =
         StudySetup::from_broadcast_params(system, stochastic, config, hydro_models, source, source)
             .expect("StudySetup::from_broadcast_params must succeed");
@@ -1260,6 +1264,164 @@ fn historical_training_is_bit_identical_with_or_without_a_scenario_seed() {
             draws, reference_draws,
             "historical forward inflow draws with scenario seed {seed:?} must match seed \
              {reference_seed:?} bit for bit"
+        );
+    }
+}
+
+/// Mean of every inflow model of [`build_historical_system`] and [`build_external_system`],
+/// which declare no autoregressive term.
+const LIBRARY_FIXTURE_MEAN_M3S: f64 = 80.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SimulatedInflow {
+    scenario: u32,
+    stage: u32,
+    hydro: i32,
+    incremental_inflow_bits: u64,
+}
+
+/// Train on in-sample inflows under `inflow_residual`, then simulate the inflow library of
+/// `library_source`, and return every simulated incremental inflow in scenario order.
+fn simulated_library_inflows(
+    system: &novomodelo_core::System,
+    library_source: &ScenarioSource,
+    inflow_residual: InflowResidualDistribution,
+    (simulation_count, n_scenarios): (SimulationCountRequest, u32),
+) -> Vec<SimulatedInflow> {
+    let training_source = ScenarioSource {
+        inflow_scheme: SamplingScheme::InSample,
+        ..library_source.clone()
+    };
+    let stochastic = build_stochastic_context(
+        system,
+        42,
+        training_source.seed.map(i64::unsigned_abs),
+        &[],
+        &[],
+        OpeningTreeInputs::default(),
+        ClassSchemes {
+            inflow: Some(training_source.inflow_scheme),
+            load: Some(training_source.load_scheme),
+            ncs: Some(training_source.ncs_scheme),
+        },
+    )
+    .expect("build_stochastic_context must succeed");
+    let params = StudyParams {
+        inflow_residual,
+        simulation_count,
+        n_scenarios,
+        ..study_params(2, 2)
+    };
+    let mut setup = StudySetup::from_broadcast_params(
+        system,
+        stochastic,
+        params,
+        PrepareHydroModelsResult::default_from_system(system),
+        &training_source,
+        library_source,
+    )
+    .expect("the study must be accepted under either residual");
+
+    let mut inflows: Vec<SimulatedInflow> = run_simulation(&mut setup, 1)
+        .iter()
+        .flat_map(|scenario| {
+            scenario.stages.iter().flat_map(|stage| {
+                stage.hydros.iter().map(|hydro| SimulatedInflow {
+                    scenario: scenario.scenario_id,
+                    stage: stage.stage_id,
+                    hydro: hydro.hydro_id,
+                    incremental_inflow_bits: hydro.incremental_inflow_m3s.to_bits(),
+                })
+            })
+        })
+        .collect();
+    inflows.sort_unstable();
+    inflows
+}
+
+#[test]
+fn a_simulated_inflow_library_gives_the_same_inflows_under_either_residual() {
+    const SAMPLED_SCENARIOS: u32 = 4;
+    let (historical, historical_source) = build_historical_system(1, 5, 10, Some(7));
+    let (external, external_source) = build_external_system(1, 5, 6, Some(7));
+    let studies = [
+        ("historical", &historical, &historical_source),
+        ("external", &external, &external_source),
+    ];
+    let selections = [
+        (
+            "sampled",
+            (SimulationCountRequest::Sampled, SAMPLED_SCENARIOS),
+        ),
+        ("replay", (SimulationCountRequest::Replay, 0)),
+    ];
+
+    for (scheme, system, source) in studies {
+        for (selection_name, selection) in selections {
+            let at = format!("{scheme} library, {selection_name} selection");
+            let normal = simulated_library_inflows(
+                system,
+                source,
+                InflowResidualDistribution::Normal,
+                selection,
+            );
+            let lognormal = simulated_library_inflows(
+                system,
+                source,
+                InflowResidualDistribution::Lognormal3p,
+                selection,
+            );
+
+            assert!(
+                normal.iter().any(|inflow| {
+                    inflow.incremental_inflow_bits != LIBRARY_FIXTURE_MEAN_M3S.to_bits()
+                }),
+                "{at}: every inflow sits at the mean, where the two residuals coincide"
+            );
+            assert_eq!(
+                lognormal, normal,
+                "{at}: the lognormal_3p study must simulate the library's own inflows"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_replayed_external_library_simulates_its_own_rows_under_lognormal() {
+    const LIBRARY_SCENARIOS: usize = 6;
+    const ROUND_TRIP_TOLERANCE_M3S: f64 = 1e-9;
+    let (system, source) = build_external_system(1, 5, LIBRARY_SCENARIOS, Some(7));
+    let hydro_id = EntityId(1);
+
+    let simulated = simulated_library_inflows(
+        &system,
+        &source,
+        InflowResidualDistribution::Lognormal3p,
+        (SimulationCountRequest::Replay, 0),
+    );
+
+    let rows = build_external_inflow_rows(hydro_id, 3, LIBRARY_SCENARIOS);
+    assert_eq!(simulated.len(), rows.len(), "one inflow per library row");
+    for row in &rows {
+        let inflow = simulated
+            .iter()
+            .find(|inflow| {
+                i64::from(inflow.scenario) == i64::from(row.scenario_id)
+                    && i64::from(inflow.stage) == i64::from(row.stage_id)
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "no simulated inflow for scenario {} stage {}",
+                    row.scenario_id, row.stage_id
+                )
+            });
+        let simulated_m3s = f64::from_bits(inflow.incremental_inflow_bits);
+        assert!(
+            (simulated_m3s - row.value_m3s).abs() <= ROUND_TRIP_TOLERANCE_M3S,
+            "scenario {} stage {}: simulated {simulated_m3s}, library row {}",
+            row.scenario_id,
+            row.stage_id,
+            row.value_m3s
         );
     }
 }

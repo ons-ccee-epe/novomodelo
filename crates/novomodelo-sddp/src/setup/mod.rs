@@ -511,7 +511,6 @@ impl StudySetup {
             n_stages,
             &config,
             training_source,
-            simulation_source,
         )?;
 
         let (loop_params, simulation_config) = resolve_phase_configs(
@@ -1849,7 +1848,6 @@ fn build_checked_node_graph(
     n_stages: usize,
     config: &StudyParams,
     training_source: &ScenarioSource,
-    simulation_source: &ScenarioSource,
 ) -> Result<NodeGraph, SddpError> {
     // Binds after `build_scenario_libraries`: an `External`-bound node's Ω
     // addresses the standardized library's raw scenario axis, so binding
@@ -1863,15 +1861,10 @@ fn build_checked_node_graph(
     )?;
 
     let simulation_enumerated = config.simulation_count == SimulationCountRequest::Enumerated;
-    let simulation_runs =
-        config.n_scenarios > 0 || config.simulation_count != SimulationCountRequest::Sampled;
     reject_unsupported_combinations_under_lognormal(
         config.inflow_residual,
         has_par_model(stochastic),
-        (
-            training_source.inflow_scheme,
-            simulation_runs.then_some(simulation_source.inflow_scheme),
-        ),
+        training_source.inflow_scheme,
         (config.training_enumerated, simulation_enumerated),
         system
             .stages()
@@ -2886,7 +2879,7 @@ pub(crate) fn has_par_model(stochastic: &StochasticContext) -> bool {
 fn reject_unsupported_combinations_under_lognormal(
     distribution: InflowResidualDistribution,
     has_par_model: bool,
-    (training_scheme, simulation_scheme): (SamplingScheme, Option<SamplingScheme>),
+    training_scheme: SamplingScheme,
     (training_enumerated, simulation_enumerated): (bool, bool),
     historical_residuals_stage: Option<i32>,
     scenario_id_node: Option<(NodeId, StageIdx)>,
@@ -2894,7 +2887,7 @@ fn reject_unsupported_combinations_under_lognormal(
     if distribution != InflowResidualDistribution::Lognormal3p || !has_par_model {
         return Ok(());
     }
-    let given_scheme = |scheme| match scheme {
+    let library_scheme = match training_scheme {
         SamplingScheme::External => Some(LibraryScheme::External),
         SamplingScheme::Historical => Some(LibraryScheme::Historical),
         SamplingScheme::InSample | SamplingScheme::OutOfSample => None,
@@ -2903,14 +2896,8 @@ fn reject_unsupported_combinations_under_lognormal(
     if let Some((node, stage)) = scenario_id_node {
         conflicts.push(LognormalConflict::ScenarioId { node, stage });
     }
-    if let Some(scheme) = given_scheme(training_scheme) {
+    if let Some(scheme) = library_scheme {
         conflicts.push(LognormalConflict::TrainingInflowScheme { scheme });
-    }
-    if let Some(scheme) = simulation_scheme
-        .filter(|scheme| *scheme != training_scheme)
-        .and_then(given_scheme)
-    {
-        conflicts.push(LognormalConflict::SimulationInflowScheme { scheme });
     }
     if let Some(stage) = historical_residuals_stage {
         conflicts.push(LognormalConflict::HistoricalResiduals { stage });
