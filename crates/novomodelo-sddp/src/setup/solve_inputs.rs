@@ -1,6 +1,7 @@
 //! [`SolveInputs`]: the resolved study inputs the stage, training, and
 //! simulation contexts all borrow from.
 
+use novomodelo_core::SamplingScheme;
 use novomodelo_io::config::InflowResidualDistribution;
 use novomodelo_stochastic::StochasticContext;
 
@@ -120,6 +121,7 @@ impl SolveInputs {
         let libraries = self.scenario_libraries.simulation_view();
 
         TrainingContext {
+            inflow_residual: library_consistent_residual(sim.inflow_scheme, self.inflow_residual),
             inflow_scheme: sim.inflow_scheme,
             load_scheme: sim.load_scheme,
             ncs_scheme: sim.ncs_scheme,
@@ -129,5 +131,18 @@ impl SolveInputs {
             external_ncs_library: libraries.external_ncs,
             ..self.training_ctx()
         }
+    }
+}
+
+/// The residual that realizes `inflow_scheme`'s noise as the inflows it was drawn from. A
+/// scenario library holds noise inverted through the normal term (`solve_par_noise`), so
+/// `configured` would turn its rows into other inflows.
+fn library_consistent_residual(
+    inflow_scheme: SamplingScheme,
+    configured: InflowResidualDistribution,
+) -> InflowResidualDistribution {
+    match inflow_scheme {
+        SamplingScheme::External | SamplingScheme::Historical => InflowResidualDistribution::Normal,
+        SamplingScheme::InSample | SamplingScheme::OutOfSample => configured,
     }
 }
