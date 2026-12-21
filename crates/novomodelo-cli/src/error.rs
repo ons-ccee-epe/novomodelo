@@ -215,24 +215,34 @@ impl CliError {
         }
     }
 
+    /// Keeps the exit code [`CliError::from`] gives `err`, so a case file only a
+    /// non-root rank lacks exits as it does when every rank lacks it.
+    pub(crate) fn for_non_root_hydro_preprocessing(err: SddpError) -> Self {
+        Self::from(err).map_text(|text| T.non_root_hydro_preprocessing_error(text))
+    }
+
     fn prefixed(self, prefix: &str) -> Self {
+        self.map_text(|text| format!("{prefix}: {text}"))
+    }
+
+    fn map_text(self, wrap: impl Fn(String) -> String) -> Self {
         match self {
             Self::Validation {
                 report,
                 already_rendered,
             } => Self::Validation {
-                report: format!("{prefix}: {report}"),
+                report: wrap(report),
                 already_rendered,
             },
             Self::Io { source, context } => Self::Io {
                 source,
-                context: format!("{prefix}: {context}"),
+                context: wrap(context),
             },
             Self::Solver { message } => Self::Solver {
-                message: format!("{prefix}: {message}"),
+                message: wrap(message),
             },
             Self::Internal { message } => Self::Internal {
-                message: format!("{prefix}: {message}"),
+                message: wrap(message),
             },
         }
     }
@@ -905,6 +915,39 @@ mod tests {
         };
         assert!(report.contains("0.0.1"), "{report}");
         assert!(report.contains(novomodelo_io::SOFTWARE_VERSION), "{report}");
+    }
+
+    #[test]
+    fn non_root_hydro_preprocessing_keeps_the_exit_code_of_the_error() {
+        let io_failure = || LoadError::IoError {
+            path: std::path::PathBuf::from("system/hydros.json"),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),
+        };
+        let lost_peer = || {
+            Communication(CommError::CollectiveFailed {
+                operation: "allgatherv",
+                mpi_error_code: 1,
+                message: "timed out".to_string(),
+            })
+        };
+        for (err, plain, code) in [
+            (
+                Io(non_positive_voltage()),
+                CliError::from(Io(non_positive_voltage())),
+                1,
+            ),
+            (Io(io_failure()), CliError::from(Io(io_failure())), 2),
+            (lost_peer(), CliError::from(lost_peer()), 4),
+        ] {
+            let cli_err = CliError::for_non_root_hydro_preprocessing(err);
+            assert_eq!(cli_err.exit_code(), code, "{cli_err:?}");
+            assert_eq!(
+                cli_err.to_string(),
+                plain
+                    .map_text(|text| T.non_root_hydro_preprocessing_error(text))
+                    .to_string(),
+            );
+        }
     }
 
     #[test]
