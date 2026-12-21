@@ -71,7 +71,7 @@ use crate::M3S_TO_HM3;
 use crate::MetadataSimulationSolveStats;
 use crate::StageIdResolver;
 use crate::output::SimulationOutput;
-use crate::output::atomic::write_parquet_atomic;
+use crate::output::atomic::{write_batch_atomic, write_parquet_atomic};
 use crate::output::error::OutputError;
 use crate::output::results_writer::SIMULATION_METADATA_FILE;
 use crate::output::schemas::{
@@ -84,6 +84,7 @@ use crate::output::schemas::{
 use crate::output::solver_stats_writer::{
     SIMULATION_SOLVER_DIR, SOLVER_ITERATIONS_FILE, SOLVER_RETRY_HISTOGRAM_FILE,
 };
+use crate::output::statistics::{StatisticsTree, remove_statistics_tree};
 
 // Payload types (mirrors solver simulation result types)
 
@@ -182,7 +183,7 @@ pub struct HydroWriteRecord {
     /// Incremental (local) inflow in m³/s: the raw PAR value, which may be negative.
     pub incremental_inflow_m3s: Option<f64>,
     /// Total inflow of the plant in the block in m³/s.
-    pub inflow_m3s: Option<f64>,
+    pub total_inflow_m3s: Option<f64>,
     /// Reservoir storage at block start in hm³.
     pub storage_initial_hm3: Option<f64>,
     /// Reservoir storage at block end in hm³.
@@ -700,7 +701,7 @@ pub struct StageWritePayload {
 #[derive(Debug)]
 pub struct ScenarioWritePayload {
     /// 0-based scenario identifier. Determines the Hive partition
-    /// (`{entity}/scenario_id={scenario_id:04d}/data.parquet`) and is also written
+    /// (`{entity}/scenario_id=NNNN/data.parquet`) and is also written
     /// as a real `scenario_id` column on every entity row.
     pub scenario_id: u32,
 
@@ -812,6 +813,18 @@ impl SimulationBatchCore {
     }
 }
 
+pub(crate) fn simulation_family_file(
+    output_dir: &Path,
+    subpath: &str,
+    scenario_id: u32,
+) -> PathBuf {
+    output_dir
+        .join("simulation")
+        .join(subpath)
+        .join(format!("scenario_id={scenario_id:04}"))
+        .join("data.parquet")
+}
+
 impl SimulationParquetWriter {
     /// Create a new writer targeting `output_dir`.
     ///
@@ -840,29 +853,26 @@ impl SimulationParquetWriter {
         })
     }
 
-    /// Create the partition directory and write `batch` as `data.parquet` —
-    /// the single owner of the create-dir / write tail every entity type in
-    /// [`Self::write_scenario`] shares. `subpath` is the entity's directory
-    /// under `simulation/` (`"costs"`, `"violations/generic"`, ...).
+    /// Writes each result in arrival order through [`Self::write_scenario`].
+    ///
+    /// The first failed write stops the loop and is returned. The iterator is
+    /// dropped with the writer, so a channel receiver passed in disconnects its
+    /// senders.
     ///
     /// # Errors
     ///
-    /// - [`OutputError::SerializationError`] if a `RecordBatch` cannot be
-    ///   constructed (array length mismatch).
-    /// - [`OutputError::IoError`] if any filesystem operation fails.
-    fn write_partition(
-        &self,
-        subpath: &str,
-        suffix: &str,
-        batch: &RecordBatch,
-    ) -> Result<(), OutputError> {
-        let part_dir = self
-            .output_dir
-            .join("simulation")
-            .join(subpath)
-            .join(suffix);
-        std::fs::create_dir_all(&part_dir).map_err(|e| OutputError::io(&part_dir, e))?;
-        write_parquet_atomic(&part_dir.join("data.parquet"), batch)
+    /// The first error of [`Self::write_scenario`].
+    pub fn write_scenarios<T>(
+        mut self,
+        results: impl IntoIterator<Item = T>,
+    ) -> Result<Self, OutputError>
+    where
+        ScenarioWritePayload: From<T>,
+    {
+        for result in results {
+            self.write_scenario(ScenarioWritePayload::from(result))?;
+        }
+        Ok(self)
     }
 
     /// Write one scenario's results to Hive-partitioned Parquet files.
@@ -881,7 +891,6 @@ impl SimulationParquetWriter {
     pub fn write_scenario(&mut self, result: ScenarioWritePayload) -> Result<(), OutputError> {
         let id = result.scenario_id;
         let scenario_id = id as i32;
-        let partition_suffix = format!("scenario_id={id:04}");
 
         // One path row per visited (scenario, stage); node_id is stage-uniform.
         self.path_rows
@@ -893,7 +902,10 @@ impl SimulationParquetWriter {
 
         self.core
             .for_each_family_batch(&result, scenario_id, |subpath, batch| {
-                self.write_partition(subpath, &partition_suffix, batch)
+                write_batch_atomic(
+                    &simulation_family_file(&self.output_dir, subpath, id),
+                    batch,
+                )
             })?;
 
         self.scenarios_written += 1;
@@ -922,7 +934,6 @@ impl SimulationParquetWriter {
         SimulationOutput {
             n_scenarios: self.scenarios_written,
             completed: self.scenarios_written,
-            failed: 0,
             total_time_ms,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -1579,7 +1590,8 @@ pub fn write_scenario_summary(
     write_parquet_atomic(&sim_dir.join(SCENARIO_SUMMARY_FILE), &batch)
 }
 
-/// Remove an earlier run's simulation outputs under `output_dir`: every family's
+/// Remove an earlier run's simulation outputs under `output_dir`: the
+/// `simulation/statistics/` tree, its `_SUCCESS` first, every family's
 /// per-scenario partition tree, `solver/iterations.parquet`,
 /// `solver/retry_histogram.parquet`, `paths.parquet`, `scenario_summary.parquet`
 /// and `metadata.json`, plus `solver/` and a nested family's parents when that
@@ -1592,6 +1604,7 @@ pub fn write_scenario_summary(
 /// removed, such as a regular file at a family path or a directory at a file
 /// path: the entry is not one this writer wrote.
 pub fn remove_simulation_outputs(output_dir: &Path) -> Result<(), OutputError> {
+    remove_statistics_tree(output_dir, StatisticsTree::Simulation)?;
     let sim_dir = output_dir.join("simulation");
     for subpath in simulation_family_subpaths() {
         let family_dir = sim_dir.join(subpath);
@@ -1642,7 +1655,8 @@ pub(super) fn remove_dir_if_empty(dir: &Path) -> Result<(), OutputError> {
 }
 
 /// Block hours by study position, reached from a declared study stage id.
-struct StudyBlockHours {
+#[derive(Debug, Clone)]
+pub(crate) struct StudyBlockHours {
     resolver: StageIdResolver,
     hours: Vec<Vec<f64>>,
 }
@@ -1662,7 +1676,7 @@ fn loading_percent(direct_flow_mw: f64, reverse_flow_mw: f64, capacity: (f64, f6
 }
 
 impl StudyBlockHours {
-    fn new(system: &System) -> Self {
+    pub(crate) fn new(system: &System) -> Self {
         let stages = system.study_stages();
         let ids: Vec<i32> = stages.iter().map(|s| s.id).collect();
         Self {
@@ -1674,11 +1688,11 @@ impl StudyBlockHours {
         }
     }
 
-    fn study_pos(&self, stage: StageId) -> Option<StudyPos> {
+    pub(crate) fn study_pos(&self, stage: StageId) -> Option<StudyPos> {
         self.resolver.resolve(stage.0).map(StudyPos)
     }
 
-    fn hours(&self, pos: StudyPos, block: usize) -> Option<f64> {
+    pub(crate) fn hours(&self, pos: StudyPos, block: usize) -> Option<f64> {
         self.hours.get(pos.0)?.get(block).copied()
     }
 }
@@ -1842,7 +1856,7 @@ struct HydroBuilders {
     diverted_inflow_m3s: Float64Builder,
     diverted_outflow_m3s: Float64Builder,
     incremental_inflow_m3s: Float64Builder,
-    inflow_m3s: Float64Builder,
+    total_inflow_m3s: Float64Builder,
     storage_initial_hm3: Float64Builder,
     storage_final_hm3: Float64Builder,
     generation_mw: Float64Builder,
@@ -1902,7 +1916,7 @@ impl HydroBuilders {
             diverted_inflow_m3s: Float64Builder::with_capacity(n),
             diverted_outflow_m3s: Float64Builder::with_capacity(n),
             incremental_inflow_m3s: Float64Builder::with_capacity(n),
-            inflow_m3s: Float64Builder::with_capacity(n),
+            total_inflow_m3s: Float64Builder::with_capacity(n),
             storage_initial_hm3: Float64Builder::with_capacity(n),
             storage_final_hm3: Float64Builder::with_capacity(n),
             generation_mw: Float64Builder::with_capacity(n),
@@ -1975,7 +1989,7 @@ fn fill_hydro_builders<'a>(
         b.diverted_outflow_m3s.append_option(r.diverted_outflow_m3s);
         b.incremental_inflow_m3s
             .append_option(r.incremental_inflow_m3s);
-        b.inflow_m3s.append_option(r.inflow_m3s);
+        b.total_inflow_m3s.append_option(r.total_inflow_m3s);
         b.storage_initial_hm3.append_option(r.storage_initial_hm3);
         b.storage_final_hm3.append_option(r.storage_final_hm3);
         b.generation_mw.append_option(r.generation_mw);
@@ -2083,7 +2097,7 @@ fn build_hydros_batch<'a>(
             Arc::new(b.diverted_inflow_m3s.finish()),
             Arc::new(b.diverted_outflow_m3s.finish()),
             Arc::new(b.incremental_inflow_m3s.finish()),
-            Arc::new(b.inflow_m3s.finish()),
+            Arc::new(b.total_inflow_m3s.finish()),
             Arc::new(b.storage_initial_hm3.finish()),
             Arc::new(b.storage_final_hm3.finish()),
             Arc::new(b.generation_mw.finish()),
@@ -3899,6 +3913,35 @@ mod tests {
     }
 
     #[test]
+    fn write_scenarios_stops_at_the_first_failed_write() {
+        let tmp = tempfile::tempdir().expect("tempdir must succeed");
+        std::fs::create_dir_all(
+            tmp.path()
+                .join("simulation/costs/scenario_id=0001/data.parquet.tmp"),
+        )
+        .unwrap();
+        let writer = SimulationParquetWriter::new(tmp.path(), &make_test_system())
+            .expect("new must succeed");
+
+        let err = writer
+            .write_scenarios((0..3).map(|id| make_scenario_payload(id, 2)))
+            .err()
+            .expect("the blocked scenario must fail the batch");
+
+        assert!(matches!(err, OutputError::IoError { .. }));
+        assert!(
+            tmp.path()
+                .join("simulation/costs/scenario_id=0000/data.parquet")
+                .exists()
+        );
+        assert!(
+            !tmp.path()
+                .join("simulation/costs/scenario_id=0002")
+                .exists()
+        );
+    }
+
+    #[test]
     fn entity_rows_carry_node_id_and_scenario_id_columns() {
         use arrow::array::Array;
 
@@ -4341,7 +4384,6 @@ mod tests {
         let output = writer.finalize(0);
         assert_eq!(output.n_scenarios, 2, "n_scenarios must be 2");
         assert_eq!(output.completed, 2, "completed must be 2");
-        assert_eq!(output.failed, 0, "failed must be 0");
     }
 
     #[test]
@@ -5493,6 +5535,12 @@ mod tests {
             "paths.parquet",
             "scenario_summary.parquet",
             "metadata.json",
+            "statistics/hydros.parquet",
+            "statistics/by_bus/thermals.parquet",
+            "statistics/violations/generic.parquet",
+            "statistics/scenario_summary.parquet",
+            "statistics/metadata.json",
+            "statistics/_SUCCESS",
         ];
         let kept = [
             "_SUCCESS",
@@ -5512,6 +5560,7 @@ mod tests {
             "pumping_stations",
             "violations",
             "generic_activation",
+            "statistics",
         ]) {
             assert!(
                 !sim.join(relative).exists(),
@@ -5558,6 +5607,7 @@ mod tests {
             ("costs", false, "costs"),
             ("paths.parquet", true, "paths.parquet"),
             ("solver", false, "solver/iterations.parquet"),
+            ("statistics/_SUCCESS", true, "statistics/_SUCCESS"),
         ] {
             let tmp = tempfile::tempdir().expect("tempdir must succeed");
             let sim = tmp.path().join("simulation");

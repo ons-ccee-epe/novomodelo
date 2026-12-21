@@ -8,23 +8,28 @@ use novomodelo_io::HostLayout;
 use novomodelo_io::OutputContext;
 use novomodelo_io::PolicyMode;
 use novomodelo_io::SetupTimings;
+use novomodelo_io::StatisticsContext;
+use novomodelo_io::StatisticsOutcome;
 use novomodelo_io::now_iso8601;
+use novomodelo_sddp::SddpError;
 use novomodelo_sddp::SolverStatsDelta;
 use novomodelo_sddp::StudySetup;
 use novomodelo_sddp::build_deviation_summary;
+use novomodelo_sddp::config::ShutdownSource;
 use novomodelo_sddp::setup::PostTrainingSimulation;
 use novomodelo_sddp::setup::RunPhasePlan;
 use novomodelo_sddp::setup::signal_stop_requested;
 use novomodelo_solver::active_solver_metadata_id;
 
+use crate::commands::shared_output::refuse_unshared_output_dir;
 use crate::progress::RenderMode;
-mod graceful_stop;
 mod outputs;
 mod policy;
 mod setup;
 mod simulation;
 mod training;
 
+use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -33,6 +38,13 @@ use console::Term;
 
 use novomodelo_comm::{BackendKind, Communicator, ExecutionTopology};
 
+use crate::commands::graceful_stop::{
+    self, SignalWindow, agree_post_write, failure_code, into_agreed_result, into_agreed_result_with,
+};
+use crate::commands::parse_threads;
+use crate::commands::statistics_step::{
+    StatisticsPhases, StatisticsRequest, StepContext, run_statistics_step,
+};
 use crate::error::{CliError, ExitCode};
 use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
 
@@ -58,9 +70,9 @@ impl From<CommBackendArg> for BackendKind {
     }
 }
 
-use graceful_stop::{SignalWindow, agree_post_write, failure_code, into_agreed_result};
 use outputs::{WriteTrainingArgs, write_training_outputs};
 use policy::{apply_training_policy, load_policy_for_simulation};
+pub(crate) use setup::resolve_thread_count;
 use setup::{LoadBroadcastResult, broadcast_and_build_setup, run_pre_training, setup_communicator};
 use simulation::{run_simulation_phase, skip_simulation_phase};
 use training::run_training_phase;
@@ -104,14 +116,6 @@ pub struct RunArgs {
     pub comm_backend: CommBackendArg,
 }
 
-fn parse_threads(value: &str) -> Result<u32, String> {
-    let parsed: i64 = value.parse().map_err(|err| T.parse_integer_error(&err))?;
-    u32::try_from(parsed)
-        .ok()
-        .filter(|&n| n >= 1)
-        .ok_or_else(|| T.parse_out_of_range(parsed, 1, i64::from(u32::MAX)))
-}
-
 /// Shared context for execute phases (communicator, output, topology, etc.).
 pub(super) struct RunContext<C: Communicator> {
     pub(super) comm: C,
@@ -131,6 +135,18 @@ pub(super) struct RunContext<C: Communicator> {
     pub(super) render_mode: RenderMode,
     pub(super) topology: ExecutionTopology,
     pub(super) solver_version: String,
+}
+
+impl<C: Communicator> RunContext<C> {
+    fn step_context(&self) -> StepContext<'_, C> {
+        StepContext {
+            comm: &self.comm,
+            output_dir: &self.output_dir,
+            threads: NonZeroUsize::new(self.n_threads).unwrap_or(NonZeroUsize::MIN),
+            quiet: self.quiet,
+            stdout: &self.stdout,
+        }
+    }
 }
 
 /// How a `novomodelo run` that returned no error ended.
@@ -161,11 +177,78 @@ impl RunOutcome {
 /// Returns [`CliError`] when loading, training, simulation, or I/O fails.
 pub fn execute(args: &RunArgs) -> Result<RunOutcome, CliError> {
     let ctx = setup_communicator(args)?;
-    let result = match panic::catch_unwind(AssertUnwindSafe(|| {
-        graceful_stop::install(ctx.comm.size() == 1)
-            .and_then(|signals| execute_inner(&ctx, args, signals))
-    })) {
-        Ok(result) => result,
+    let (signals, (outcome, statistics)) = abort_peers_on_panic(&ctx, || {
+        let signals = graceful_stop::install(ctx.comm.size() == 1)?;
+        execute_inner(&ctx, args, signals).map(|run| (signals, run))
+    })
+    .map_err(|failure| leave_failed_run(&ctx, failure))?;
+    let local = abort_peers_on_panic(&ctx, || {
+        run_statistics_step(&ctx.step_context(), signals, statistics.as_ref())
+    });
+    // The level comes from the step's outcome, never from `sample_level`: a signal
+    // after the last confirmed tree changes nothing.
+    let level = if matches!(local, Ok(StatisticsOutcome::Stopped)) {
+        ShutdownSource::Signal.level()
+    } else {
+        0
+    };
+    let agreed = agree_post_write(&ctx.comm, failure_code(&local), level)
+        .map_err(|e| leave_failed_run(&ctx, RunFailure::from(e)))?;
+    into_agreed_result(local.map(|_| ()), &agreed)
+        .map_err(|e| leave_failed_run(&ctx, RunFailure::Agreed(e)))?;
+    Ok(if agreed.level > 0 {
+        RunOutcome::StoppedOnRequest
+    } else {
+        outcome
+    })
+}
+
+/// A failed run, by whether every rank holds it. `Agreed`: every rank returns an
+/// error of the same exit code after the same agreement and enters no further
+/// collective, so each can leave through `main`, whose exit codes the launcher ORs.
+/// `Local`: a peer may still wait in a collective, so the job is aborted.
+#[derive(Debug)]
+pub(crate) enum RunFailure {
+    Local(CliError),
+    Agreed(CliError),
+}
+
+impl From<CliError> for RunFailure {
+    fn from(error: CliError) -> Self {
+        Self::Local(error)
+    }
+}
+
+/// Agrees a level-0 outcome across ranks: a rank whose only failure is a peer's
+/// returns `peer_failure` of the agreed exit code.
+fn agree_outcome<T, C: Communicator>(
+    comm: &C,
+    local: Result<T, CliError>,
+    peer_failure: fn(i32) -> CliError,
+) -> Result<T, RunFailure> {
+    let agreed = agree_post_write(comm, failure_code(&local), 0)?;
+    into_agreed_result_with(local, &agreed, peer_failure).map_err(RunFailure::Agreed)
+}
+
+fn leave_failed_run<C: Communicator>(ctx: &RunContext<C>, failure: RunFailure) -> CliError {
+    if ctx.comm.size() == 1 {
+        let (RunFailure::Local(error) | RunFailure::Agreed(error)) = failure;
+        return error;
+    }
+    let _ = ctx.stderr.write_line(&T.rank_prefix(ctx.comm.rank()));
+    match failure {
+        RunFailure::Agreed(error) => error,
+        RunFailure::Local(error) => {
+            // `abort` diverges, so `main` never prints this error.
+            error.format_error(&ctx.stderr);
+            ctx.comm.abort(error.exit_code())
+        }
+    }
+}
+
+fn abort_peers_on_panic<C: Communicator, R>(ctx: &RunContext<C>, body: impl FnOnce() -> R) -> R {
+    match panic::catch_unwind(AssertUnwindSafe(body)) {
+        Ok(value) => value,
         // A rank that unwound would finalize and exit while its peers wait in a
         // collective forever; the panic hook has already printed the message.
         Err(_) if ctx.comm.size() > 1 => {
@@ -173,24 +256,21 @@ pub fn execute(args: &RunArgs) -> Result<RunOutcome, CliError> {
             ctx.comm.abort(ExitCode::Panic.code());
         }
         Err(payload) => panic::resume_unwind(payload),
-    };
-    if let Err(ref e) = result
-        && ctx.comm.size() > 1
-    {
-        // `abort` diverges, so `main` never reaches its own `format_error`:
-        // render here or the failing rank's diagnostic is lost to the launcher.
-        let _ = ctx.stderr.write_line(&T.rank_prefix(ctx.comm.rank()));
-        e.format_error(&ctx.stderr);
-        ctx.comm.abort(e.exit_code());
     }
-    result
+}
+
+impl StatisticsPhases {
+    fn resolve(ran: Self, outcome: RunOutcome, is_root: bool) -> Option<Self> {
+        (is_root && outcome == RunOutcome::Completed && (ran.simulation || ran.forward_passes))
+            .then_some(ran)
+    }
 }
 
 fn execute_inner<C: Communicator>(
     ctx: &RunContext<C>,
     args: &RunArgs,
     signals: &SignalWindow,
-) -> Result<RunOutcome, CliError> {
+) -> Result<(RunOutcome, Option<StatisticsRequest>), RunFailure> {
     let LoadBroadcastResult {
         system,
         mut setup,
@@ -202,6 +282,15 @@ fn execute_inner<C: Communicator>(
         policy_mode,
         setup_timings,
     } = broadcast_and_build_setup(ctx, args)?;
+
+    let simulated = setup.simulation_config.n_scenarios > 0;
+    // Decided from broadcast values only, so every rank or none enters the probe's
+    // collectives, and before run_pre_training, so a refused run writes nothing.
+    let every_rank_writes =
+        simulated || (training_enabled && setup.forward_pass_iterations().is_some());
+    if every_rank_writes {
+        refuse_unshared_output_dir(&ctx.comm, &ctx.output_dir)?;
+    }
 
     run_pre_training(
         ctx,
@@ -216,7 +305,8 @@ fn execute_inner<C: Communicator>(
 
     let hostname = ctx.topology.leader_hostname().to_string();
 
-    match RunPhasePlan::resolve(training_enabled, setup.simulation_config.n_scenarios > 0) {
+    let plan = RunPhasePlan::resolve(training_enabled, simulated);
+    let outcome = match plan {
         RunPhasePlan::TrainedThenSimulated => train_then_simulate(
             ctx,
             signals,
@@ -245,7 +335,21 @@ fn execute_inner<C: Communicator>(
             }
             Ok(RunOutcome::Completed)
         }
-    }
+    }?;
+
+    let ran = StatisticsPhases {
+        simulation: simulated,
+        forward_passes: plan == RunPhasePlan::TrainedThenSimulated
+            && root_config
+                .as_ref()
+                .is_some_and(|config| config.exports.forward_passes.is_some()),
+    };
+    let statistics =
+        StatisticsPhases::resolve(ran, outcome, ctx.is_root).map(|phases| StatisticsRequest {
+            context: StatisticsContext::new(&system),
+            phases,
+        });
+    Ok((outcome, statistics))
 }
 
 fn train_then_simulate<C: Communicator>(
@@ -257,7 +361,7 @@ fn train_then_simulate<C: Communicator>(
     policy_mode: PolicyMode,
     setup_timings: Option<SetupTimings>,
     hostname: &str,
-) -> Result<RunOutcome, CliError> {
+) -> Result<RunOutcome, RunFailure> {
     apply_training_policy(ctx, system, setup, root_config, policy_mode)?;
     setup.enable_periodic_checkpoints(system, &ctx.output_dir);
     setup.enable_forward_pass_export(system, &ctx.output_dir);
@@ -319,10 +423,8 @@ fn train_then_simulate<C: Communicator>(
     if decided_skip && ctx.is_root && local.is_ok() {
         local = skip_simulation_phase(ctx, hostname, n_scenarios);
     }
-    let agreed = agree_post_write(&ctx.comm, failure_code(&local), level)?;
-    into_agreed_result(local, &agreed)?;
-
-    if let Some(training_error) = training.error {
+    let training_failed = training.error.is_some();
+    let own = training.error.and_then(|training_error| {
         if ctx.is_root {
             tracing::error!(
                 "{}",
@@ -336,8 +438,18 @@ fn train_then_simulate<C: Communicator>(
                 ));
             }
         }
-        return Err(CliError::from(training_error));
+        own_training_error(training_error)
+    });
+    let contributed = failure_code(&local).max(own.as_ref().map_or(0, CliError::exit_code));
+    let agreed = agree_post_write(&ctx.comm, contributed, level)?;
+    if training_failed {
+        return Err(RunFailure::Agreed(match (own, local) {
+            (Some(own), _) if own.exit_code() == agreed.failure_code => own,
+            (_, Err(local)) if local.exit_code() == agreed.failure_code => local,
+            _ => CliError::for_peer_failure(agreed.failure_code),
+        }));
     }
+    into_agreed_result(local, &agreed).map_err(RunFailure::Agreed)?;
 
     let signal_stop = signal_stop_requested(decision, agreed.level);
     if !signal_stop {
@@ -355,7 +467,7 @@ fn train_then_simulate<C: Communicator>(
                 Ok(())
             };
             let late = agree_post_write(&ctx.comm, failure_code(&local), agreed.level)?;
-            into_agreed_result(local, &late)?;
+            into_agreed_result(local, &late).map_err(RunFailure::Agreed)?;
         }
         PostTrainingSimulation::SkipAfterSignalStop | PostTrainingSimulation::NotRequested => {}
     }
@@ -365,6 +477,15 @@ fn train_then_simulate<C: Communicator>(
     } else {
         RunOutcome::Completed
     })
+}
+
+/// The exit code this rank's training error contributes to the agreement:
+/// none for a peer failure, whose own code would outrank the failing rank's.
+fn own_training_error(error: SddpError) -> Option<CliError> {
+    match error {
+        SddpError::PeerFailed { .. } => None,
+        other => Some(CliError::from(other)),
+    }
 }
 
 /// Guard `u64 as f64` cast before MPI `allreduce(Sum)`: reject counters ≥ `2^53` that lose precision.
@@ -453,11 +574,16 @@ fn host_layouts(topology: &ExecutionTopology) -> Vec<HostLayout> {
 )]
 mod tests {
     use super::setup::resolve_thread_count;
-    use super::{RunOutcome, check_stats_overflow, host_layouts, parse_threads};
+    use super::{
+        RunOutcome, StatisticsPhases, check_stats_overflow, host_layouts, own_training_error,
+        parse_threads,
+    };
     use crate::i18n::en::En;
     use crate::i18n::{Active as T, CommandText, ErrorText};
     use novomodelo_comm::{BackendKind, ExecutionTopology, HostInfo};
-    use novomodelo_sddp::{SolverStatsDelta, delta_to_stats_row};
+    use novomodelo_io::OutputError;
+    use novomodelo_sddp::{SddpError, SolverStatsDelta, delta_to_stats_row};
+    use std::path::PathBuf;
 
     fn topology_with_hosts(hosts: Vec<HostInfo>) -> ExecutionTopology {
         let world_size = hosts.iter().map(|h| h.ranks.len()).sum();
@@ -507,6 +633,52 @@ mod tests {
             lp_solves,
             ..SolverStatsDelta::default()
         }
+    }
+
+    fn phases(simulation: bool, forward_passes: bool) -> StatisticsPhases {
+        StatisticsPhases {
+            simulation,
+            forward_passes,
+        }
+    }
+
+    #[test]
+    fn statistics_phases_are_the_phases_that_ran() {
+        for ran in [phases(true, true), phases(true, false), phases(false, true)] {
+            assert_eq!(
+                StatisticsPhases::resolve(ran, RunOutcome::Completed, true),
+                Some(ran)
+            );
+        }
+    }
+
+    #[test]
+    fn statistics_phases_are_none_unless_rank_zero_completed_a_phase() {
+        let rows = [
+            (phases(true, true), RunOutcome::StoppedOnRequest, true),
+            (phases(true, true), RunOutcome::Completed, false),
+            (phases(false, false), RunOutcome::Completed, true),
+        ];
+        for (ran, outcome, is_root) in rows {
+            assert_eq!(StatisticsPhases::resolve(ran, outcome, is_root), None);
+        }
+    }
+
+    #[test]
+    fn a_peer_failure_contributes_no_exit_code() {
+        let peer = own_training_error(SddpError::PeerFailed {
+            operation: "reconcile_error_flag",
+        });
+        assert!(peer.is_none(), "{peer:?}");
+
+        let own = own_training_error(SddpError::CheckpointWrite {
+            iteration: 2,
+            source: OutputError::IoError {
+                path: PathBuf::from("out/policy.staging"),
+                source: std::io::Error::other("no space left on device"),
+            },
+        });
+        assert_eq!(own.map(|e| e.exit_code()), Some(2));
     }
 
     #[test]

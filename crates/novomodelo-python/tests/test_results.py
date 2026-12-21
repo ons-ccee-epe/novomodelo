@@ -468,8 +468,41 @@ def test_load_stochastic_opening_tree_bad_stage_raises(
 
     stoch = novomodelo.results.load_stochastic(str(stochastic_output))
 
-    with pytest.raises(IndexError):
+    with pytest.raises(
+        IndexError,
+        match=r"stage_id 999 not present in the opening tree \(valid stage ids are 0, 1, 2, 3\)",
+    ):
         stoch.opening_tree(999)
+
+
+def test_load_stochastic_opening_tree_takes_stage_id_by_keyword(
+    stochastic_output: pathlib.Path,
+) -> None:
+    """opening_tree accepts stage_id by keyword and rejects ``stage``."""
+    numpy = pytest.importorskip("numpy")
+    import novomodelo.results
+
+    stoch = novomodelo.results.load_stochastic(str(stochastic_output))
+
+    numpy.testing.assert_array_equal(
+        stoch.opening_tree(stage_id=0), stoch.opening_tree(0)
+    )
+    with pytest.raises(TypeError):
+        stoch.opening_tree(stage=0)
+
+
+@pytest.mark.parametrize("stage_id", [-1, 4, 2**40])
+def test_load_stochastic_opening_tree_undeclared_stage_ids_raise_index_error(
+    stochastic_output: pathlib.Path, stage_id: int
+) -> None:
+    """An id with no row raises IndexError, never OverflowError."""
+    pytest.importorskip("numpy")
+    import novomodelo.results
+
+    stoch = novomodelo.results.load_stochastic(str(stochastic_output))
+
+    with pytest.raises(IndexError, match="stage_id"):
+        stoch.opening_tree(stage_id)
 
 
 def test_load_stochastic_reexport_identity() -> None:

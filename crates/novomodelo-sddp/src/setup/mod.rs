@@ -3591,7 +3591,7 @@ mod transit_seed_round_trip_tests {
                 diverted_inflow_m3s: None,
                 diverted_outflow_m3s: None,
                 incremental_inflow_m3s: Some(0.0),
-                inflow_m3s: Some(0.0),
+                total_inflow_m3s: Some(0.0),
                 storage_initial_hm3: Some(0.0),
                 storage_final_hm3: Some(0.0),
                 generation_mw: Some(0.0),

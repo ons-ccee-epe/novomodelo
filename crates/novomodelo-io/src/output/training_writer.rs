@@ -378,6 +378,9 @@ pub fn write_row_selection_records(
 /// no stale copy.
 const SUPERSEDED_GENERIC_CONSTRAINT_ECHO_FILE: &str = "generic_constraints/resolved_echo.parquet";
 
+const FORWARD_PASSES_DIR: &str = "training/forward_passes";
+const FORWARD_PASSES_DICTIONARY_FILE: &str = "training/dictionaries/forward_passes.csv";
+
 fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 10] {
     let solver_dir = output_dir.join(TRAINING_SOLVER_DIR);
     [
@@ -396,15 +399,22 @@ fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 10] {
 
 /// Remove from under `output_dir` the training outputs a run writes only when it
 /// has rows for them or a boundary policy to reconcile, together with each of
-/// their directories this leaves empty. Callers invoke it before the training
-/// phase's first write, after removing the stale training `_SUCCESS` marker.
+/// their directories this leaves empty. With `forward_export` false it also removes
+/// `training/forward_passes/` whole and `training/dictionaries/forward_passes.csv`,
+/// the export an earlier run left; with it true it leaves `training/forward_passes/`
+/// whole, its statistics included, since the export's own pruning owns that tree.
+/// Callers invoke it before the training phase's first write, after removing the
+/// stale training `_SUCCESS` marker.
 ///
 /// # Errors
 ///
 /// Returns [`OutputError::IoError`] for the first entry that exists but cannot be
 /// removed, such as a directory at a file path or a regular file where a parent
 /// directory belongs: the entry is not one this writer wrote.
-pub fn remove_conditional_training_outputs(output_dir: &Path) -> Result<(), OutputError> {
+pub fn remove_conditional_training_outputs(
+    output_dir: &Path,
+    forward_export: bool,
+) -> Result<(), OutputError> {
     let mut files = Vec::from(conditional_training_output_files(output_dir));
     files.push(output_dir.join(BOUNDARY_RECONCILIATION_FILE));
     remove_file_if_present(&output_dir.join(SUPERSEDED_GENERIC_CONSTRAINT_ECHO_FILE))?;
@@ -412,6 +422,24 @@ pub fn remove_conditional_training_outputs(output_dir: &Path) -> Result<(), Outp
         remove_file_if_present(file)?;
     }
     for dir in files.iter().filter_map(|file| file.parent()) {
+        remove_dir_if_empty(dir)?;
+    }
+    if !forward_export {
+        remove_forward_pass_export(output_dir)?;
+    }
+    Ok(())
+}
+
+fn remove_forward_pass_export(output_dir: &Path) -> Result<(), OutputError> {
+    let tree = output_dir.join(FORWARD_PASSES_DIR);
+    if let Err(source) = std::fs::remove_dir_all(&tree)
+        && source.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(OutputError::IoError { path: tree, source });
+    }
+    let dictionary = output_dir.join(FORWARD_PASSES_DICTIONARY_FILE);
+    remove_file_if_present(&dictionary)?;
+    if let Some(dir) = dictionary.parent() {
         remove_dir_if_empty(dir)?;
     }
     Ok(())
@@ -541,7 +569,6 @@ mod tests {
             .column_by_name("gap_percent")
             .expect("gap_percent column must exist");
 
-        // Arrow arrays track nulls via the validity bitmap.
         assert!(!gap_col.is_null(0), "row 0: Some(10.0) must not be null");
         assert!(!gap_col.is_null(1), "row 1: Some(5.0) must not be null");
         assert!(gap_col.is_null(2), "row 2: None must be null");
@@ -582,35 +609,11 @@ mod tests {
         // can verify each column carries the right field.
         let records: Vec<IterationRecord> = (1u32..=3)
             .map(|i| IterationRecord {
-                iteration: i,
-                lower_bound: f64::from(i) * 10.0,
-                upper_bound: f64::from(i) * 11.0,
-                upper_bound_std: 0.5,
-                gap_percent: Some(5.0),
-                cuts_added: 5,
-                cuts_removed: 1,
-                cuts_active: 4,
-                time_forward_ms: 100,
-                time_backward_ms: 200,
-                time_total_ms: 300,
-                time_forward_wall_ms: 100,
-                time_backward_wall_ms: 200,
-                time_cut_selection_ms: 0,
-                time_mpi_allreduce_ms: 0,
-                time_cut_sync_ms: 0,
-                time_lower_bound_ms: 0,
-                time_state_exchange_ms: 0,
-                time_cut_batch_build_ms: 0,
                 time_bwd_load_imbalance_ms: u64::from(i) * 20,
                 time_bwd_scheduling_overhead_ms: u64::from(i) * 30,
                 time_fwd_load_imbalance_ms: u64::from(i) * 50,
                 time_fwd_scheduling_overhead_ms: u64::from(i) * 60,
-                time_overhead_ms: 0,
-                forward_passes: 4,
-                lp_solves: 40,
-                solve_time_ms: 0.0,
-                mean_rows_in_lp: 0.0,
-                lazy_round_cap_hits: 0,
+                ..make_record(i, Some(5.0))
             })
             .collect();
 
@@ -788,7 +791,6 @@ mod tests {
     fn writer_fails_if_training_dir_missing() {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
 
-        // Do not create the training/ directory.
         let result = TrainingParquetWriter::new(tmp.path());
         assert!(result.is_err(), "new() must fail when training/ is missing");
     }
@@ -797,7 +799,6 @@ mod tests {
     fn writer_fails_if_timing_dir_missing() {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
 
-        // Create training/ but not training/timing/.
         std::fs::create_dir_all(tmp.path().join("training")).unwrap();
 
         let result = TrainingParquetWriter::new(tmp.path());
@@ -1138,7 +1139,7 @@ mod tests {
         let leftover_tmp = root.join("training/solver/retry_histogram.parquet.tmp");
         std::fs::create_dir_all(&leftover_tmp).unwrap();
 
-        remove_conditional_training_outputs(root).unwrap();
+        remove_conditional_training_outputs(root, true).unwrap();
 
         for relative in CONDITIONAL_TRAINING_OUTPUTS.into_iter().chain([
             "training/cut_selection",
@@ -1184,7 +1185,7 @@ mod tests {
             assert!(root.join(relative).is_file(), "{relative} must be written");
         }
 
-        remove_conditional_training_outputs(root).unwrap();
+        remove_conditional_training_outputs(root, true).unwrap();
 
         let entries: Vec<String> = std::fs::read_dir(root)
             .unwrap()
@@ -1202,7 +1203,7 @@ mod tests {
         let root = tmp.path();
         seed_stale_file(root, SUPERSEDED_GENERIC_CONSTRAINT_ECHO_FILE);
 
-        remove_conditional_training_outputs(root).unwrap();
+        remove_conditional_training_outputs(root, true).unwrap();
 
         assert!(!root.join("generic_constraints").exists());
     }
@@ -1210,8 +1211,8 @@ mod tests {
     #[test]
     fn conditional_training_output_remover_accepts_missing_outputs() {
         let tmp = tempfile::tempdir().unwrap();
-        remove_conditional_training_outputs(tmp.path()).unwrap();
-        remove_conditional_training_outputs(&tmp.path().join("absent")).unwrap();
+        remove_conditional_training_outputs(tmp.path(), true).unwrap();
+        remove_conditional_training_outputs(&tmp.path().join("absent"), true).unwrap();
     }
 
     #[test]
@@ -1221,7 +1222,7 @@ mod tests {
         seed_stale_file(root, BOUNDARY_RECONCILIATION_FILE);
         seed_stale_file(root, "training/_SUCCESS");
 
-        remove_conditional_training_outputs(root).unwrap();
+        remove_conditional_training_outputs(root, true).unwrap();
 
         assert!(
             !root.join(BOUNDARY_RECONCILIATION_FILE).exists(),
@@ -1239,7 +1240,7 @@ mod tests {
         let root = tmp.path();
         seed_stale_file(root, BOUNDARY_RECONCILIATION_FILE);
 
-        remove_conditional_training_outputs(root).unwrap();
+        remove_conditional_training_outputs(root, true).unwrap();
 
         assert!(
             !root.join("training").exists(),
@@ -1271,13 +1272,72 @@ mod tests {
                 "fixed_deliveries.parquet",
             ),
         ] {
-            let err = remove_conditional_training_outputs(root).unwrap_err();
+            let err = remove_conditional_training_outputs(root, true).unwrap_err();
             assert!(
                 matches!(&err, OutputError::IoError { path, .. } if path.ends_with(reported)),
                 "expected an IoError naming {reported}, got {err:?}"
             );
             assert!(root.join(blocker).exists(), "{blocker} must be kept");
         }
+    }
+
+    const FORWARD_EXPORT_FILES: [&str; 5] = [
+        "training/forward_passes/paths/iteration=0001/data.parquet",
+        "training/forward_passes/metadata.json",
+        "training/forward_passes/statistics/_SUCCESS",
+        "training/dictionaries/forward_passes.csv",
+        "training/dictionaries/variables.csv",
+    ];
+
+    #[test]
+    fn conditional_training_output_remover_clears_the_forward_export_when_it_is_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for relative in FORWARD_EXPORT_FILES {
+            seed_stale_file(root, relative);
+        }
+
+        remove_conditional_training_outputs(root, false).unwrap();
+
+        assert!(!root.join("training/forward_passes").exists());
+        assert!(
+            !root
+                .join("training/dictionaries/forward_passes.csv")
+                .exists()
+        );
+        assert_eq!(
+            std::fs::read(root.join("training/dictionaries/variables.csv")).unwrap(),
+            b"stale"
+        );
+    }
+
+    #[test]
+    fn conditional_training_output_remover_keeps_the_forward_export_when_it_is_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for relative in FORWARD_EXPORT_FILES {
+            seed_stale_file(root, relative);
+        }
+
+        remove_conditional_training_outputs(root, true).unwrap();
+
+        for relative in FORWARD_EXPORT_FILES {
+            assert_eq!(std::fs::read(root.join(relative)).unwrap(), b"stale");
+        }
+    }
+
+    #[test]
+    fn conditional_training_output_remover_reports_a_forward_export_that_is_not_a_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        seed_stale_file(root, "training/forward_passes");
+
+        let err = remove_conditional_training_outputs(root, false).unwrap_err();
+
+        assert!(
+            matches!(&err, OutputError::IoError { path, .. } if path.ends_with("training/forward_passes")),
+            "expected an IoError naming training/forward_passes, got {err:?}"
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::output::file_registry::OUTPUT_FILES;
 use crate::output::schemas::{OUTPUT_SCHEMAS, SchemaRegistryEntry, bounds_schema, schema_entry};
 #[cfg(test)]
 use crate::output::schemas::{hydro_bus_generation_schema, hydros_schema};
+use crate::output::statistics::{ColumnRule, RawLayout, STATISTICS_FAMILIES};
 
 // ─── Entity type codes (SS3) ─────────────────────────────────────────────────
 
@@ -233,7 +234,7 @@ fn write_variables_csv(path: &Path) -> Result<(), OutputError> {
     write_column_header(&mut wtr, &file_path)?;
 
     for (label, entry) in &variables_csv_schemas() {
-        for field in (entry.schema_fn)().fields() {
+        for field in &documented_fields(entry) {
             write_field_row(&mut wtr, label, entry.name, field, &file_path)?;
         }
     }
@@ -245,8 +246,54 @@ fn write_column_header(
     wtr: &mut csv::Writer<Vec<u8>>,
     file_path: &Path,
 ) -> Result<(), OutputError> {
-    wtr.write_record(["file", "column", "type", "unit", "description", "nullable"])
-        .map_err(|e| OutputError::io(file_path, std::io::Error::other(e)))
+    wtr.write_record([
+        "file",
+        "column",
+        "type",
+        "unit",
+        "description",
+        "nullable",
+        "block_aggregation",
+        "entity_aggregation",
+    ])
+    .map_err(|e| OutputError::io(file_path, std::io::Error::other(e)))
+}
+
+/// The fields of `entry`'s schema absent from the schema it takes metadata
+/// from, or every field when it carries its own metadata.
+fn documented_fields(entry: &SchemaRegistryEntry) -> Vec<Field> {
+    let source = entry
+        .metadata_from
+        .and_then(schema_entry)
+        .map(|source| (source.schema_fn)());
+    (entry.schema_fn)()
+        .fields()
+        .iter()
+        .filter(|field| {
+            source
+                .as_ref()
+                .is_none_or(|source| source.field_with_name(field.name()).is_err())
+        })
+        .map(|field| field.as_ref().clone())
+        .collect()
+}
+
+/// The rule of `column` when `schema_name` backs the raw rows of a statistics
+/// family, found through the family's raw `OUTPUT_FILES` path.
+fn column_rule_for(schema_name: &str, column: &str) -> Option<&'static ColumnRule> {
+    let family = STATISTICS_FAMILIES.iter().find(|family| {
+        OUTPUT_FILES.iter().any(|file| {
+            file.schema == schema_name
+                && file.path.strip_prefix("simulation/").is_some_and(|raw| {
+                    let subpath = match family.layout {
+                        RawLayout::ScenarioPartitions => Some(raw),
+                        RawLayout::ScenarioRows => raw.strip_suffix(".parquet"),
+                    };
+                    subpath == Some(family.subpath)
+                })
+        })
+    })?;
+    family.rules.iter().find(|rule| rule.column == column)
 }
 
 fn write_field_row(
@@ -257,6 +304,9 @@ fn write_field_row(
     file_path: &Path,
 ) -> Result<(), OutputError> {
     let nullable = if field.is_nullable() { "true" } else { "false" };
+    let (block, entity) = column_rule_for(schema_name, field.name())
+        .map(|rule| (rule.block.to_string(), rule.entity.to_string()))
+        .unwrap_or_default();
     wtr.write_record([
         label,
         field.name().as_str(),
@@ -264,6 +314,8 @@ fn write_field_row(
         unit_for(schema_name, field.name()),
         description_for(schema_name, field.name()),
         nullable,
+        &block,
+        &entity,
     ])
     .map_err(|e| OutputError::io(file_path, std::io::Error::other(e)))
 }
@@ -300,14 +352,7 @@ pub fn write_forward_pass_dictionary(output_dir: &Path) -> Result<(), OutputErro
     write_column_header(&mut wtr, &file_path)?;
 
     for (label, entry) in &forward_pass_dictionary_schemas() {
-        let source = schema_entry(metadata_schema(entry)).map(|source| (source.schema_fn)());
-        for field in (entry.schema_fn)().fields() {
-            if source
-                .as_ref()
-                .is_some_and(|source| source.field_with_name(field.name()).is_ok())
-            {
-                continue;
-            }
+        for field in &documented_fields(entry) {
             write_field_row(&mut wtr, label, entry.name, field, &file_path)?;
         }
     }
@@ -602,7 +647,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "hydros",
-        "inflow_m3s",
+        "total_inflow_m3s",
         "Total inflow of the plant in the block: its incremental inflow plus the upstream releases, travel-time arrivals and diversions that reach it. Not summable over plants (m3/s), on block rows",
     ),
     (
@@ -2112,6 +2157,46 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "ncs_draw_id",
         "Index of the NCS scenario drawn at this stage; NULL when the class is not sampled",
     ),
+    (
+        "statistics_by_bus_thermals",
+        "bus_id",
+        "Bus whose thermal plants the row sums",
+    ),
+    (
+        "statistics_by_bus_pumping_stations",
+        "bus_id",
+        "Bus whose pumping stations the row sums",
+    ),
+    (
+        "statistics_by_bus_contracts",
+        "bus_id",
+        "Bus whose contracts the row sums",
+    ),
+    (
+        "statistics_by_bus_non_controllables",
+        "bus_id",
+        "Bus whose non-controllable plants the row sums",
+    ),
+    (
+        "forward_pass_statistics_by_bus_thermals",
+        "bus_id",
+        "Bus whose thermal plants the row sums",
+    ),
+    (
+        "forward_pass_statistics_by_bus_pumping_stations",
+        "bus_id",
+        "Bus whose pumping stations the row sums",
+    ),
+    (
+        "forward_pass_statistics_by_bus_contracts",
+        "bus_id",
+        "Bus whose contracts the row sums",
+    ),
+    (
+        "forward_pass_statistics_by_bus_non_controllables",
+        "bus_id",
+        "Bus whose non-controllable plants the row sums",
+    ),
 ];
 
 const SHARED_COLUMN_DESCRIPTIONS: &[(&str, &str)] = &[
@@ -2122,6 +2207,15 @@ const SHARED_COLUMN_DESCRIPTIONS: &[(&str, &str)] = &[
         "Training iteration (1-based) the forward pass belongs to",
     ),
     ("forward_pass", "Forward-pass index within the iteration"),
+    ("statistic", "Statistic the row's measures hold"),
+    (
+        "quantile",
+        "Probability level of a quantile statistic, NULL for every other statistic",
+    ),
+    (
+        "sample_count",
+        "Number of scenario values the row's statistics are computed from",
+    ),
 ];
 
 /// Description of `column` in the registry schema named `schema`, or `""`
@@ -3600,8 +3694,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 328,
-            "variables.csv must have exactly 328 data rows (one per column across all schemas)"
+            row_count, 410,
+            "variables.csv must have exactly 410 data rows (one per column across all schemas)"
         );
     }
 
@@ -3668,6 +3762,32 @@ mod tests {
                 "fixed_delivery",
                 "anticipated_lanes",
                 "anticipated_in_transit",
+                "statistics_costs",
+                "statistics_hydros",
+                "statistics_system_hydros",
+                "statistics_hydro_bus_generation",
+                "statistics_by_bus_hydro_bus_generation",
+                "statistics_thermals",
+                "statistics_by_bus_thermals",
+                "statistics_system_thermals",
+                "statistics_exchanges",
+                "statistics_system_exchanges",
+                "statistics_buses",
+                "statistics_system_buses",
+                "statistics_pumping_stations",
+                "statistics_by_bus_pumping_stations",
+                "statistics_system_pumping_stations",
+                "statistics_contracts",
+                "statistics_by_bus_contracts",
+                "statistics_system_contracts",
+                "statistics_non_controllables",
+                "statistics_by_bus_non_controllables",
+                "statistics_system_non_controllables",
+                "statistics_in_transit",
+                "statistics_generic_violations",
+                "statistics_anticipated_lanes",
+                "statistics_anticipated_in_transit",
+                "statistics_scenario_summary",
             ],
             "every variables.csv file label must name an output a run writes, never a case \
              input under system/, scenarios/ or constraints/"
@@ -3702,49 +3822,127 @@ mod tests {
             .iter()
             .map(ToString::to_string)
             .collect();
+        assert_eq!(headers, DICTIONARY_HEADER);
+    }
 
-        assert!(
-            headers.contains(&"file".to_string()),
-            "header must contain 'file'"
+    const DICTIONARY_HEADER: [&str; 8] = [
+        "file",
+        "column",
+        "type",
+        "unit",
+        "description",
+        "nullable",
+        "block_aggregation",
+        "entity_aggregation",
+    ];
+
+    fn variables_csv_rows() -> (String, Vec<csv::StringRecord>) {
+        let tmp = tempfile::tempdir().unwrap();
+        write_variables_csv(tmp.path()).expect("write_variables_csv must succeed");
+        let content = std::fs::read_to_string(tmp.path().join("variables.csv")).unwrap();
+        let rows = csv::Reader::from_reader(content.as_bytes())
+            .records()
+            .map(Result::unwrap)
+            .collect();
+        (content, rows)
+    }
+
+    #[test]
+    fn variables_csv_rows_carry_their_column_aggregation_rules() {
+        let (content, rows) = variables_csv_rows();
+        let mut expected: Vec<(String, String, String, String)> = Vec::new();
+        for family in STATISTICS_FAMILIES {
+            let raw_path = match family.layout {
+                RawLayout::ScenarioPartitions => format!("simulation/{}", family.subpath),
+                RawLayout::ScenarioRows => format!("simulation/{}.parquet", family.subpath),
+            };
+            let schema = OUTPUT_FILES
+                .iter()
+                .find(|file| file.path == raw_path)
+                .expect("every family has a raw file row")
+                .schema;
+            let label = schema_entry(schema).unwrap().csv_label.unwrap();
+            for rule in family.rules {
+                expected.push((
+                    label.to_string(),
+                    rule.column.to_string(),
+                    rule.block.to_string(),
+                    rule.entity.to_string(),
+                ));
+            }
+        }
+        let mut carried = Vec::new();
+        for row in &rows {
+            assert_eq!(row.len(), 8);
+            if row[6].is_empty() && row[7].is_empty() {
+                continue;
+            }
+            carried.push((
+                row[0].to_string(),
+                row[1].to_string(),
+                row[6].to_string(),
+                row[7].to_string(),
+            ));
+        }
+        expected.sort();
+        carried.sort();
+        assert_eq!(carried, expected);
+
+        let fields_of = |file: &str, column: &str| {
+            let row = rows
+                .iter()
+                .find(|row| &row[0] == file && &row[1] == column)
+                .unwrap();
+            (row[6].to_string(), row[7].to_string())
+        };
+        assert_eq!(
+            fields_of("hydros", "evaporation_m3s"),
+            ("stage, else hwm".to_string(), "none".to_string())
         );
         assert!(
-            headers.contains(&"column".to_string()),
-            "header must contain 'column'"
+            content
+                .lines()
+                .any(|line| line.starts_with("hydros,evaporation_m3s,")
+                    && line.ends_with(",\"stage, else hwm\",none"))
+        );
+        assert_eq!(
+            fields_of("hydros", "storage_binding_code"),
+            (String::new(), String::new())
         );
         assert!(
-            headers.contains(&"type".to_string()),
-            "header must contain 'type'"
+            rows.iter()
+                .filter(|row| &row[0] == "generic_activation")
+                .all(|row| row[6].is_empty() && row[7].is_empty())
         );
-        assert!(
-            headers.contains(&"unit".to_string()),
-            "header must contain 'unit'"
+    }
+
+    #[test]
+    fn variables_csv_lists_the_columns_a_statistics_table_adds() {
+        let identity = [
+            ("statistic", "string"),
+            ("quantile", "f64"),
+            ("sample_count", "i32"),
+        ]
+        .map(|(column, ty)| (column.to_string(), ty.to_string()));
+        assert_eq!(variables_csv_columns_of("statistics_hydros"), identity);
+        assert_eq!(
+            variables_csv_columns_of("statistics_system_hydros"),
+            identity
         );
-        assert!(
-            headers.contains(&"description".to_string()),
-            "header must contain 'description'"
-        );
-        assert!(
-            headers.contains(&"nullable".to_string()),
-            "header must contain 'nullable'"
+        let mut by_bus = identity.to_vec();
+        by_bus.push(("bus_id".to_string(), "i32".to_string()));
+        assert_eq!(
+            variables_csv_columns_of("statistics_by_bus_thermals"),
+            by_bus
         );
     }
 
     fn variables_csv_columns_of(label: &str) -> Vec<(String, String)> {
-        let tmp = tempfile::tempdir().unwrap();
-        write_variables_csv(tmp.path()).expect("write_variables_csv must succeed");
-
-        let content = std::fs::read_to_string(tmp.path().join("variables.csv")).unwrap();
-        let mut rdr = csv::Reader::from_reader(content.as_bytes());
-
-        rdr.records()
-            .map(Result::unwrap)
-            .filter(|row| row.get(0).unwrap() == label)
-            .map(|row| {
-                (
-                    row.get(1).unwrap().to_string(),
-                    row.get(2).unwrap().to_string(),
-                )
-            })
+        variables_csv_rows()
+            .1
+            .into_iter()
+            .filter(|row| &row[0] == label)
+            .map(|row| (row[1].to_string(), row[2].to_string()))
             .collect()
     }
 
@@ -3818,9 +4016,11 @@ mod tests {
     #[test]
     fn forward_pass_dictionary_lists_only_export_columns() {
         let (headers, rows) = read_forward_pass_dictionary();
-        assert_eq!(
-            headers,
-            ["file", "column", "type", "unit", "description", "nullable"]
+        assert_eq!(headers, DICTIONARY_HEADER);
+        assert!(
+            rows.iter()
+                .all(|row| row[6].is_empty() && row[7].is_empty()),
+            "forward_passes.csv rows carry no aggregation rule"
         );
 
         let mut expected_rows = 0;
@@ -3853,7 +4053,7 @@ mod tests {
             );
             expected_rows += added.len();
         }
-        assert_eq!(datasets, 20, "the export has 20 datasets");
+        assert_eq!(datasets, 46, "the export has 46 datasets");
         assert_eq!(rows.len(), expected_rows);
 
         let paths: Vec<&str> = rows
@@ -3870,6 +4070,15 @@ mod tests {
                 "load_draw_id",
                 "ncs_draw_id"
             ]
+        );
+        let hydros_statistics: Vec<&str> = rows
+            .iter()
+            .filter(|row| &row[0] == "forward_passes/statistics/hydros")
+            .map(|row| row.get(1).unwrap())
+            .collect();
+        assert_eq!(
+            hydros_statistics,
+            ["statistic", "quantile", "sample_count", "iteration"]
         );
         assert!(
             rows.iter()
@@ -4942,6 +5151,8 @@ mod tests {
 
     const FORWARD_PASS_IDENTITY_COLUMNS: &[&str] = &["iteration", "forward_pass"];
 
+    const STATISTIC_IDENTITY_COLUMNS: &[&str] = &["statistic", "quantile", "sample_count"];
+
     const NO_UNIT_COLUMNS: &[(&str, &[&str])] = &[
         (
             "costs",
@@ -5259,6 +5470,20 @@ mod tests {
             "forward_pass_paths",
             &["inflow_draw_id", "load_draw_id", "ncs_draw_id"],
         ),
+        ("statistics_by_bus_thermals", &["bus_id"]),
+        ("statistics_by_bus_pumping_stations", &["bus_id"]),
+        ("statistics_by_bus_contracts", &["bus_id"]),
+        ("statistics_by_bus_non_controllables", &["bus_id"]),
+        ("forward_pass_statistics_by_bus_thermals", &["bus_id"]),
+        (
+            "forward_pass_statistics_by_bus_pumping_stations",
+            &["bus_id"],
+        ),
+        ("forward_pass_statistics_by_bus_contracts", &["bus_id"]),
+        (
+            "forward_pass_statistics_by_bus_non_controllables",
+            &["bus_id"],
+        ),
     ];
 
     #[test]
@@ -5278,7 +5503,9 @@ mod tests {
             })
         };
         let is_no_unit = |entry: &SchemaRegistryEntry, column: &str| {
-            (entry.metadata_from.is_some() && FORWARD_PASS_IDENTITY_COLUMNS.contains(&column))
+            (entry.metadata_from.is_some()
+                && (FORWARD_PASS_IDENTITY_COLUMNS.contains(&column)
+                    || STATISTIC_IDENTITY_COLUMNS.contains(&column)))
                 || oracle_names(entry).into_iter().any(|schema| {
                     NO_UNIT_COLUMNS
                         .iter()
@@ -5361,6 +5588,28 @@ mod tests {
             problems.len(),
             problems.join("\n")
         );
+    }
+
+    #[test]
+    fn statistic_identity_columns_have_no_unit_and_a_description() {
+        let statistics: Vec<&SchemaRegistryEntry> = OUTPUT_SCHEMAS
+            .iter()
+            .filter(|entry| (entry.schema_fn)().field_with_name("statistic").is_ok())
+            .collect();
+        assert!(
+            !statistics.is_empty(),
+            "no registry schema has a statistic column"
+        );
+        for entry in statistics {
+            for &column in STATISTIC_IDENTITY_COLUMNS {
+                assert_eq!(unit_for(entry.name, column), "", "{}.{column}", entry.name);
+                assert!(
+                    !description_for(entry.name, column).is_empty(),
+                    "{}.{column}",
+                    entry.name
+                );
+            }
+        }
     }
 
     #[test]
@@ -5586,10 +5835,10 @@ mod tests {
             "$/hm3"
         );
         assert_eq!(
-            description_for("forward_pass_hydros", "inflow_m3s"),
-            description_for("hydros", "inflow_m3s")
+            description_for("forward_pass_hydros", "total_inflow_m3s"),
+            description_for("hydros", "total_inflow_m3s")
         );
-        assert!(!description_for("hydros", "inflow_m3s").is_empty());
+        assert!(!description_for("hydros", "total_inflow_m3s").is_empty());
         assert_eq!(
             description_for("forward_pass_hydros", "iteration"),
             "Training iteration (1-based) the forward pass belongs to"
@@ -5662,11 +5911,11 @@ mod tests {
     }
 
     #[test]
-    fn hydros_inflow_m3s_description_states_the_total_inflow() {
-        let total = description_for("hydros", "inflow_m3s");
+    fn hydros_total_inflow_m3s_description_states_the_total_inflow() {
+        let total = description_for("hydros", "total_inflow_m3s");
         assert!(
             total.contains("Total inflow") && total.contains("Not summable over plants"),
-            "hydros.inflow_m3s holds the total inflow of the plant, got: {total:?}"
+            "hydros.total_inflow_m3s holds the total inflow of the plant, got: {total:?}"
         );
         let incremental = description_for("hydros", "incremental_inflow_m3s");
         assert!(

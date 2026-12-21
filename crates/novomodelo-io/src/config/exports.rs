@@ -320,6 +320,24 @@ mod tests {
         )
     }
 
+    fn assert_schema_refusal<T: std::fmt::Debug>(
+        result: Result<T, LoadError>,
+        field: &str,
+        expected: ConfigReason,
+    ) {
+        match result {
+            Err(LoadError::SchemaError {
+                field: got_field,
+                reason,
+                ..
+            }) => {
+                assert_eq!(got_field, field, "reason: {reason}");
+                assert_eq!(reason, SchemaReason::Config(expected));
+            }
+            other => panic!("expected SchemaError on {field}, got {other:?}"),
+        }
+    }
+
     fn load(training_enabled: bool, selection: Option<&str>) -> Result<Config, LoadError> {
         let config: Config =
             serde_json::from_str(&config_json(training_enabled, selection)).unwrap();
@@ -341,17 +359,7 @@ mod tests {
         field: &str,
         expected: ConfigReason,
     ) {
-        match load(training_enabled, Some(selection)) {
-            Err(LoadError::SchemaError {
-                field: got_field,
-                reason,
-                ..
-            }) => {
-                assert_eq!(got_field, field, "reason: {reason}");
-                assert_eq!(reason, SchemaReason::Config(expected));
-            }
-            other => panic!("expected SchemaError on {field}, got {other:?}"),
-        }
+        assert_schema_refusal(load(training_enabled, Some(selection)), field, expected);
     }
 
     #[test]
@@ -497,6 +505,16 @@ mod tests {
     }
 
     #[test]
+    fn an_exports_statistics_key_is_refused_at_parse() {
+        let mut json: serde_json::Value = serde_json::from_str(&config_json(true, None)).unwrap();
+        json["exports"] = serde_json::json!({"statistics": {"simulation": true}});
+        let error = serde_json::from_value::<Config>(json)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown field `statistics`"), "{error}");
+    }
+
+    #[test]
     fn an_unknown_method_is_refused_at_parse() {
         let json = config_json(true, Some(r#"{"method": "latest", "count": 1}"#));
         assert!(serde_json::from_str::<Config>(&json).is_err());
@@ -535,17 +553,7 @@ mod tests {
         field: &str,
         expected: ConfigReason,
     ) {
-        match load_duals(simulation_enabled, Some(duals)) {
-            Err(LoadError::SchemaError {
-                field: got_field,
-                reason,
-                ..
-            }) => {
-                assert_eq!(got_field, field);
-                assert_eq!(reason, SchemaReason::Config(expected));
-            }
-            other => panic!("expected SchemaError on {field}, got {other:?}"),
-        }
+        assert_schema_refusal(load_duals(simulation_enabled, Some(duals)), field, expected);
     }
 
     #[test]

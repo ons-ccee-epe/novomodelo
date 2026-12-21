@@ -2,7 +2,7 @@
 
 Command-line interface for the [Novomodelo](https://github.com/ons-ccee-epe/novomodelo) power systems ecosystem.
 
-Provides five subcommands for running SDDP studies, scaffolding case
+Provides subcommands for running SDDP studies, scaffolding case
 directories, validating input data, and inspecting build
 information from the terminal.
 
@@ -16,6 +16,7 @@ programmatic embedding of the solver, depend on `novomodelo-sddp` directly.
 
 - **`init`** — scaffold a new case directory from an embedded template
 - **`run`** — load a case directory, train an SDDP policy, and run simulation
+- **`statistics`** — rebuild the statistics trees of an existing run directory without solving
 - **`validate`** — validate a case directory and print a structured diagnostic report
 - **`schema`** — manage JSON Schema files for case directory input types
 - **`version`** — print version, solver backend, and build information
@@ -35,10 +36,12 @@ All subcommands map failures to a typed exit code through the `CliError` type
 | `5`       | —            | `novomodelo run` only: a SIGTERM or SIGINT stopped training at an iteration boundary; the training outputs and policy checkpoint were written and a configured simulation was skipped |
 | `101`     | —            | A panic: a defect, not a reported failure                                                                                                                                             |
 
-Under MPI, a failure while loading or training ends the job through
-`MPI_Abort`: rank 0 requests the failure's code and the other ranks `4`, and the
-launcher reports whichever request reaches it first. A multi-rank run can
-therefore exit `4` for any failure of those phases.
+Under MPI, a failure that every rank agrees on, such as a failed case or policy
+load, a failed study setup on any rank, a failed training or a failed output
+write, ends every rank with the failing rank's code. A failure that one rank
+meets while the others wait in a collective, such as a failed broadcast between
+ranks, ends the job through `MPI_Abort`, and the launcher reports the code of
+the first rank that aborts.
 
 Exit code `5` is not a failure and has no `CliError` variant. Under MPI every
 rank exits 5, so the launcher reports 5. When writing the training outputs or
@@ -96,8 +99,9 @@ Published release binaries are English.
 - Free-form details that some errors carry, printed as received inside a
   translated frame: the reason of an invalid reservoir-filling setting, the
   detail of a violated file constraint, the reason of a missing scenario
-  source, the message of an invalid forebay table, and the operation named by
-  an oversized MPI payload.
+  source, the message of an invalid forebay table, the operation named by
+  an oversized MPI payload, and the message of an unexpected schema in a
+  statistics input file.
 - Row addresses such as `HydroBoundsRow[3]` in the parentheses before a finding.
 - The state-family names of the boundary reconciliation report, printed as the
   report's tokens: `storage`, `inflow-lag`, `transit-bucket`, `anticipated` and

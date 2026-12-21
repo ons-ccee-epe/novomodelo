@@ -47,8 +47,13 @@ use common::{
 
 #[path = "cli_run/forward_pass_export.rs"]
 mod forward_pass_export;
+#[cfg(feature = "mpi")]
+#[path = "cli_run/mpi_exports.rs"]
+mod mpi_exports;
 #[path = "cli_run/scenario_constraint_case.rs"]
 mod scenario_constraint_case;
+#[path = "cli_run/statistics.rs"]
+mod statistics;
 
 #[test]
 fn valid_case_exits_0() {
@@ -1559,7 +1564,7 @@ fn replay_selection_simulates_each_external_scenario_once() {
     .unwrap();
     assert_eq!(
         metadata["scenarios"],
-        serde_json::json!({ "total": library_size, "completed": library_size, "failed": 0 })
+        serde_json::json!({ "total": library_size, "completed": library_size })
     );
     assert_eq!(
         fs::read_dir(out.path().join("simulation/costs"))
@@ -3039,9 +3044,133 @@ mod mpi {
         );
     }
 
-    /// The launcher returns the code of whichever `MPI_Abort` reaches it first, and it
-    /// can kill a rank before that rank's stderr is forwarded: each check reads only the
-    /// abort lines that arrived, and accepts every launcher code observed for the case.
+    const PROBE_PREFIX: &str = ".novomodelo-output-probe-";
+
+    /// Launches `run <case> --output <output>` as one single-rank MPMD program per
+    /// `(case, output)` pair, in rank order.
+    fn run_mpmd(programs: &[(&Path, &Path)]) -> std::process::Output {
+        let binary = novomodelo().get_program().to_owned();
+        let mut command = Command::new("timeout");
+        command.args(["-s", "KILL", "300"]).arg(mpiexec());
+        for (rank, (case, output)) in programs.iter().enumerate() {
+            if rank > 0 {
+                command.arg(":");
+            }
+            command
+                .args(["-n", "1"])
+                .arg(&binary)
+                .arg("run")
+                .arg(case)
+                .arg("--output")
+                .arg(output)
+                .args(["--threads", "1", "--quiet"]);
+        }
+        command.output().unwrap()
+    }
+
+    pub(crate) fn probe_entries(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(PROBE_PREFIX))
+            .collect()
+    }
+
+    /// Every rank agreed on the refusal, so each leaves without abort and names
+    /// its own directory.
+    fn assert_refused(launched: &std::process::Output, outputs: [&Path; 2]) {
+        let stderr = String::from_utf8_lossy(&launched.stderr);
+        assert_eq!(launched.status.code(), Some(2), "launcher code\n{stderr}");
+        for rank in 0..outputs.len() {
+            let prefix = T.rank_prefix(rank);
+            assert!(
+                stderr.lines().any(|line| line == prefix),
+                "{prefix}\n{stderr}"
+            );
+        }
+        for dir in outputs {
+            assert!(
+                stderr.contains(&T.output_dir_not_shared(dir.display())),
+                "no rank reported {} as unshared\n{stderr}",
+                dir.display()
+            );
+        }
+        assert!(!stderr.contains("MPI_Abort("), "{stderr}");
+        assert_eq!(probe_entries(outputs[0]), Vec::<String>::new());
+        for dir in outputs {
+            assert!(
+                !dir.join("training").exists(),
+                "{} holds training",
+                dir.display()
+            );
+        }
+    }
+
+    #[test]
+    fn an_output_directory_a_rank_cannot_see_is_refused() {
+        let case = TempDir::new().unwrap();
+        copy_dir_recursive(&case_dir("1dtoy"), case.path());
+        let [rank_0_output, rank_1_output] = [(); 2].map(|()| TempDir::new().unwrap());
+
+        let launched = run_mpmd(&[
+            (case.path(), rank_0_output.path()),
+            (case.path(), rank_1_output.path()),
+        ]);
+
+        assert_refused(&launched, [rank_0_output.path(), rank_1_output.path()]);
+    }
+
+    #[test]
+    fn only_runs_that_write_on_every_rank_check_the_output_directory() {
+        let case = TempDir::new().unwrap();
+        copy_dir_recursive(&case_dir("1dtoy"), case.path());
+        rewrite_json(&case.path().join("config.json"), |config| {
+            config["training"]["selection"]["forward_passes"] = serde_json::json!(2);
+            config["training"]["stopping_rules"] =
+                serde_json::json!([{ "type": "iteration_limit", "limit": 3 }]);
+            config["simulation"]["enabled"] = serde_json::json!(false);
+            config["exports"]["forward_passes"] = serde_json::json!(
+                { "iterations": { "method": "every", "interval_iterations": 1 } }
+            );
+        });
+        let [rank_0_output, rank_1_output] = [(); 2].map(|()| TempDir::new().unwrap());
+        let exporting = run_mpmd(&[
+            (case.path(), rank_0_output.path()),
+            (case.path(), rank_1_output.path()),
+        ]);
+        assert_refused(&exporting, [rank_0_output.path(), rank_1_output.path()]);
+
+        rewrite_json(&case.path().join("config.json"), |config| {
+            config["exports"]
+                .as_object_mut()
+                .unwrap()
+                .remove("forward_passes");
+        });
+        let [rank_0_output, rank_1_output] = [(); 2].map(|()| TempDir::new().unwrap());
+        let training_only = run_mpmd(&[
+            (case.path(), rank_0_output.path()),
+            (case.path(), rank_1_output.path()),
+        ]);
+        assert!(
+            training_only.status.success(),
+            "{}",
+            String::from_utf8_lossy(&training_only.stderr)
+        );
+        assert!(rank_0_output.path().join("training/_SUCCESS").is_file());
+        for dir in [rank_0_output.path(), rank_1_output.path()] {
+            assert_eq!(
+                probe_entries(dir),
+                Vec::<String>::new(),
+                "{}",
+                dir.display()
+            );
+        }
+    }
+
+    /// Every failure these tests cause is agreed on every rank, so the launcher
+    /// returns that code with no `MPI_Abort` line and every rank's message reaches
+    /// stderr. A failure one rank meets while its peers wait in a collective still
+    /// aborts the job.
     mod exit_codes {
         use std::collections::BTreeMap;
         use std::fmt;
@@ -3053,9 +3182,16 @@ mod mpi {
         use novomodelo_sddp::simulation::assign_scenarios;
         use tempfile::TempDir;
 
+        use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
+
         use crate::common::i18n::{Active as T, ErrorText};
-        use crate::common::{case_dir, copy_dir_recursive, make_valid_case, mpiexec, novomodelo};
-        use crate::{make_training_lp_infeasible, rewrite_json, run_case};
+        use crate::common::{
+            case_dir, copy_dir_recursive, make_valid_case, mpiexec, novomodelo, write_file,
+        };
+        use crate::{
+            CONFIG_SIMULATION_ONLY_JSON, boundary_case, make_training_lp_infeasible,
+            policy_mode_config, rewrite_json, run_case,
+        };
 
         /// `timeout -s KILL` exits with 128 + SIGKILL when it kills the launcher.
         const KILLED_BY_TIMEOUT: i32 = 137;
@@ -3079,10 +3215,9 @@ mod mpi {
         }
 
         fn run_under_mpiexec(ranks: u32, case: &Path, out: &Path) -> LauncherRun {
-            let launcher = mpiexec();
             let output = Command::new("timeout")
                 .args(["-s", "KILL", "300"])
-                .arg(&launcher)
+                .arg(mpiexec())
                 .args(["-n", &ranks.to_string()])
                 .arg(novomodelo().get_program())
                 .arg("run")
@@ -3092,7 +3227,21 @@ mod mpi {
                 .args(["--threads", "1", "--quiet"])
                 .output()
                 .unwrap();
-            let version = Command::new(&launcher).arg("--version").output().unwrap();
+            launcher_run(ranks, &output, &case.display().to_string())
+        }
+
+        fn run_mpmd_under_mpiexec(programs: &[(&Path, &Path)]) -> LauncherRun {
+            let output = super::run_mpmd(programs);
+            let cases: Vec<String> = programs
+                .iter()
+                .map(|(case, _)| case.display().to_string())
+                .collect();
+            let ranks = u32::try_from(programs.len()).unwrap();
+            launcher_run(ranks, &output, &cases.join(" : "))
+        }
+
+        fn launcher_run(ranks: u32, output: &std::process::Output, launched: &str) -> LauncherRun {
+            let version = Command::new(mpiexec()).arg("--version").output().unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             let run = LauncherRun {
                 ranks,
@@ -3104,10 +3253,45 @@ mod mpi {
             assert_ne!(
                 run.status.code(),
                 Some(KILLED_BY_TIMEOUT),
-                "{} under {ranks} ranks ran past 300 s and was killed: a rank is stuck on the error\n{run}",
-                case.display()
+                "{launched} under {ranks} ranks ran past 300 s and was killed: a rank is stuck on the error\n{run}"
             );
             run
+        }
+
+        fn assert_rank_prefixes(run: &LauncherRun) {
+            for rank in 0..run.ranks as usize {
+                let prefix = T.rank_prefix(rank);
+                assert!(
+                    run.stderr.lines().any(|line| line == prefix),
+                    "{prefix}\n{run}"
+                );
+            }
+        }
+
+        fn lines_containing(run: &LauncherRun, needle: &str) -> usize {
+            run.stderr
+                .lines()
+                .filter(|line| line.contains(needle))
+                .count()
+        }
+
+        /// The launcher returns `code`, no rank aborts, every rank prints its prefix,
+        /// rank 0's own error names `marker`, and every other rank prints `peer`.
+        fn assert_agreed(run: &LauncherRun, code: i32, marker: &str, peer: &str) {
+            assert_eq!(run.status.code(), Some(code), "launcher code\n{run}");
+            assert!(run.requested.is_empty(), "no rank aborts\n{run}");
+            assert_rank_prefixes(run);
+            assert!(
+                run.stderr
+                    .lines()
+                    .any(|line| line.contains(marker) && !line.contains(peer)),
+                "rank 0's own error naming {marker}\n{run}"
+            );
+            assert_eq!(
+                lines_containing(run, peer),
+                run.ranks as usize - 1,
+                "one peer message per other rank\n{run}"
+            );
         }
 
         /// Rank to code, from MPICH's `MPI_Abort(MPI_COMM_WORLD, N) - process R` lines.
@@ -3132,14 +3316,92 @@ mod mpi {
             for ranks in [2, 4] {
                 let out = TempDir::new().unwrap();
                 let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert_agreed(&run, 1, "buses.json", T::SETUP_PEER_FAILED);
+            }
+        }
+
+        #[test]
+        fn exit_code_of_a_case_file_one_rank_lacks_under_two_and_four_ranks() {
+            let complete = TempDir::new().unwrap();
+            make_valid_case(complete.path(), None, None, None, None);
+            let lacking = TempDir::new().unwrap();
+            copy_dir_recursive(complete.path(), lacking.path());
+            fs::remove_file(lacking.path().join("system/buses.json")).unwrap();
+
+            for cases in [
+                vec![complete.path(), lacking.path()],
+                vec![
+                    complete.path(),
+                    lacking.path(),
+                    complete.path(),
+                    complete.path(),
+                ],
+            ] {
+                let out = TempDir::new().unwrap();
+                let programs: Vec<(&Path, &Path)> =
+                    cases.into_iter().map(|case| (case, out.path())).collect();
+                let run = run_mpmd_under_mpiexec(&programs);
+                assert_eq!(run.status.code(), Some(4), "launcher code\n{run}");
+                assert!(run.requested.is_empty(), "no rank aborts\n{run}");
+                assert_rank_prefixes(&run);
                 assert!(
-                    matches!(run.status.code(), Some(1 | 4)),
-                    "launcher code outside the observed {{1, 4}}\n{run}"
+                    lines_containing(&run, "buses.json") >= 1,
+                    "rank 1's own error naming buses.json\n{run}"
                 );
-                for (&rank, &code) in &run.requested {
-                    let observed = if rank == 0 { 1 } else { 4 };
-                    assert_eq!(code, observed, "MPI_Abort code of rank {rank}\n{run}");
+                assert_eq!(
+                    lines_containing(&run, T::SETUP_PEER_FAILED),
+                    run.ranks as usize - 1,
+                    "one peer message per other rank\n{run}"
+                );
+            }
+        }
+
+        #[test]
+        fn exit_code_of_a_setup_refusal_every_rank_meets_under_two_and_four_ranks() {
+            const FRAGMENT: &str = "training.selection.method = \"enumerated\"";
+
+            let case = TempDir::new().unwrap();
+            copy_dir_recursive(&case_dir("1dtoy"), case.path());
+            rewrite_json(&case.path().join("config.json"), |config| {
+                config["modeling"]["inflow_residual"] =
+                    serde_json::json!({"distribution": "lognormal_3p"});
+                config["training"]["selection"] = serde_json::json!({"method": "enumerated"});
+            });
+            rewrite_json(&case.path().join("stages.json"), |stages| {
+                for stage in stages["stages"].as_array_mut().unwrap() {
+                    stage["num_openings"] = serde_json::json!(1);
                 }
+            });
+
+            let out = TempDir::new().unwrap();
+            let single = novomodelo()
+                .arg("run")
+                .arg(case.path())
+                .arg("--output")
+                .arg(out.path())
+                .arg("--quiet")
+                .output()
+                .unwrap();
+            let single_stderr = String::from_utf8_lossy(&single.stderr);
+            assert_eq!(single.status.code(), Some(1), "{single_stderr}");
+            let per_rank = single_stderr
+                .lines()
+                .filter(|line| line.contains(FRAGMENT))
+                .count();
+            assert!(per_rank >= 1, "{single_stderr}");
+
+            for ranks in [2, 4] {
+                let out = TempDir::new().unwrap();
+                let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert_eq!(run.status.code(), Some(1), "launcher code\n{run}");
+                assert!(run.requested.is_empty(), "no rank aborts\n{run}");
+                assert_rank_prefixes(&run);
+                assert_eq!(
+                    lines_containing(&run, FRAGMENT),
+                    ranks as usize * per_rank,
+                    "every rank prints its own refusal\n{run}"
+                );
+                assert_eq!(lines_containing(&run, T::SETUP_PEER_FAILED), 0, "{run}");
             }
         }
 
@@ -3150,14 +3412,86 @@ mod mpi {
             for ranks in [2, 4] {
                 let out = TempDir::new().unwrap();
                 let run = run_under_mpiexec(ranks, case, out.path());
-                assert!(
-                    matches!(run.status.code(), Some(2 | 4)),
-                    "launcher code outside the observed {{2, 4}}\n{run}"
-                );
-                for (&rank, &code) in &run.requested {
-                    let observed = if rank == 0 { 2 } else { 4 };
-                    assert_eq!(code, observed, "MPI_Abort code of rank {rank}\n{run}");
+                assert_agreed(&run, 2, &case.display().to_string(), T::SETUP_PEER_FAILED);
+            }
+        }
+
+        #[test]
+        fn exit_code_of_a_failed_pre_training_export_under_two_and_four_ranks() {
+            let case = TempDir::new().unwrap();
+            copy_dir_recursive(&case_dir("1dtoy"), case.path());
+
+            for ranks in [2, 4] {
+                let out = TempDir::new().unwrap();
+                fs::create_dir_all(out.path().join("simulation/paths.parquet")).unwrap();
+                let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert_agreed(&run, 2, "paths.parquet", T::PRE_TRAINING_EXPORT_FAILED);
+            }
+        }
+
+        #[test]
+        fn exit_code_of_a_missing_policy_under_two_and_four_ranks() {
+            let cases = [
+                (
+                    CONFIG_SIMULATION_ONLY_JSON.to_string(),
+                    FullFcfLoadKind::SimulationOnly,
+                ),
+                (policy_mode_config("warm_start"), FullFcfLoadKind::WarmStart),
+            ];
+            for (config, kind) in cases {
+                let case = TempDir::new().unwrap();
+                copy_dir_recursive(&case_dir("1dtoy"), case.path());
+                write_file(case.path(), "config.json", &config);
+                for ranks in [2, 4] {
+                    let out = TempDir::new().unwrap();
+                    let run = run_under_mpiexec(ranks, case.path(), out.path());
+                    assert_eq!(run.status.code(), Some(1), "launcher code\n{run}");
+                    assert!(run.requested.is_empty(), "no rank aborts\n{run}");
+                    assert_rank_prefixes(&run);
+                    let missing = T.policy_load_error(&FullFcfLoadError::MissingPolicyDirectory {
+                        kind,
+                        path: out.path().join("./policy"),
+                    });
+                    assert_eq!(
+                        lines_containing(&run, &missing),
+                        ranks as usize,
+                        "every rank reports its own missing policy\n{run}"
+                    );
+                    assert_eq!(lines_containing(&run, T::SETUP_PEER_FAILED), 0, "{run}");
                 }
+            }
+        }
+
+        #[test]
+        fn exit_code_of_a_missing_boundary_policy_under_two_and_four_ranks() {
+            let parent = TempDir::new().unwrap();
+            let absent = parent.path().join("absent");
+            let case = boundary_case(Some(&absent));
+
+            for ranks in [2, 4] {
+                let out = TempDir::new().unwrap();
+                let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert_agreed(&run, 1, &absent.display().to_string(), T::SETUP_PEER_FAILED);
+            }
+        }
+
+        #[test]
+        fn exit_code_of_a_failed_final_simulation_write_under_two_and_four_ranks() {
+            let case = TempDir::new().unwrap();
+            copy_dir_recursive(&case_dir("1dtoy"), case.path());
+            rewrite_json(&case.path().join("config.json"), |config| {
+                config["training"]["stopping_rules"] =
+                    serde_json::json!([{ "type": "iteration_limit", "limit": 2 }]);
+                config["simulation"]["selection"]["num_scenarios"] = serde_json::json!(4);
+            });
+
+            for ranks in [2, 4] {
+                let out = TempDir::new().unwrap();
+                fs::create_dir_all(out.path().join("simulation/scenario_summary.parquet.tmp"))
+                    .unwrap();
+                let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert_agreed(&run, 2, "scenario_summary", T::PEER_FAILURE_MESSAGE);
+                assert!(!out.path().join("simulation/_SUCCESS").exists(), "{run}");
             }
         }
 
@@ -3173,20 +3507,13 @@ mod mpi {
             for ranks in [2, 4] {
                 let out = TempDir::new().unwrap();
                 let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert_eq!(run.status.code(), Some(3), "launcher code\n{run}");
+                assert!(run.requested.is_empty(), "no rank aborts\n{run}");
+                assert_rank_prefixes(&run);
                 assert!(
-                    matches!(run.status.code(), Some(3 | 4)),
-                    "launcher code outside the observed {{3, 4}}\n{run}"
+                    run.stderr.contains(&T.lp_infeasible(0, 1, 0)),
+                    "rank 0 left without its infeasibility diagnostic\n{run}"
                 );
-                for (&rank, &code) in &run.requested {
-                    let observed = if rank == 0 { 3 } else { 4 };
-                    assert_eq!(code, observed, "MPI_Abort code of rank {rank}\n{run}");
-                }
-                if run.requested.contains_key(&0) {
-                    assert!(
-                        run.stderr.contains(&T.lp_infeasible(0, 1, 0)),
-                        "rank 0 aborted without its infeasibility diagnostic\n{run}"
-                    );
-                }
             }
         }
 
@@ -3212,8 +3539,9 @@ mod mpi {
             for ranks in [2, 4] {
                 let run = run_under_mpiexec(ranks, case.path(), out.path());
                 assert_eq!(run.status.code(), Some(3), "launcher code\n{run}");
-                for (&rank, &code) in &run.requested {
-                    assert_eq!(code, 3, "MPI_Abort code of rank {rank}\n{run}");
+                assert!(run.requested.is_empty(), "no rank aborts\n{run}");
+                assert_rank_prefixes(&run);
+                for rank in 0..ranks as usize {
                     let first_scenario =
                         assign_scenarios(NUM_SCENARIOS, rank, ranks as usize).start;
                     assert!(
@@ -3223,7 +3551,7 @@ mod mpi {
                                 stage_id: 0,
                                 solver_message: "LP infeasible".to_string(),
                             })),
-                        "rank {rank} aborted without the infeasibility diagnostic of its first \
+                        "rank {rank} left without the infeasibility diagnostic of its first \
                          scenario {first_scenario}\n{run}"
                     );
                 }
@@ -3234,10 +3562,11 @@ mod mpi {
 
 /// Outputs that hold the run's wall-clock time or solver timings, so two runs of
 /// the same inputs never write them identically.
-const RUN_IDENTITY_OUTPUTS: [&str; 8] = [
+const RUN_IDENTITY_OUTPUTS: [&str; 9] = [
     "policy/manifest.bin",
     "simulation/metadata.json",
     "simulation/solver/",
+    "simulation/statistics/metadata.json",
     "training/convergence.parquet",
     "training/dictionaries/codes.json",
     "training/metadata.json",
@@ -3447,7 +3776,8 @@ fn twin_outputs_agree(
         return provenance_agree(migrated, legacy);
     }
     if let Some(stages) = legacy_water_stages
-        && path.starts_with("simulation/in_transit")
+        && (path.starts_with("simulation/in_transit")
+            || path == Path::new("simulation/statistics/in_transit.parquet"))
     {
         return in_transit_agree(migrated, legacy, stages);
     }

@@ -11,7 +11,6 @@ use novomodelo_io::MetadataSimulationSolveStats;
 use novomodelo_io::OutputContext;
 use novomodelo_io::SimulationOutput;
 use novomodelo_io::now_iso8601;
-use novomodelo_io::output::simulation_writer::ScenarioWritePayload;
 use novomodelo_io::output::simulation_writer::SimulationParquetWriter;
 use novomodelo_io::output::simulation_writer::SimulationPathRecord;
 use novomodelo_io::write_skipped_simulation_results;
@@ -24,7 +23,7 @@ use novomodelo_sddp::TrainingResult;
 use novomodelo_sddp::aggregate_simulation;
 use novomodelo_sddp::pack_delta_scalars;
 use novomodelo_sddp::pack_scenario_stats;
-use novomodelo_sddp::reconcile_global_ok;
+use novomodelo_sddp::scenario_result_channel;
 use novomodelo_sddp::unpack_delta_scalars;
 use novomodelo_sddp::unpack_scenario_stats;
 use novomodelo_solver::ActiveSolver;
@@ -35,7 +34,7 @@ use crate::i18n::{Active as T, ErrorText};
 use crate::summary::SimulationSummary;
 
 use super::outputs::{WriteSimulationArgs, write_simulation_outputs};
-use super::{RunContext, build_distribution_info, check_stats_overflow};
+use super::{RunContext, RunFailure, agree_outcome, build_distribution_info, check_stats_overflow};
 use crate::progress::run_progress_thread;
 use crate::summary::print_simulation_summary;
 
@@ -47,7 +46,7 @@ pub(super) fn run_simulation_phase(
     root_config: Option<&Config>,
     training_result: &TrainingResult,
     hostname: &str,
-) -> Result<(), CliError> {
+) -> Result<(), RunFailure> {
     let solver_factory = ActiveSolver::new;
     let n_scenarios = setup.simulation_config.n_scenarios;
     let sim_config = setup.simulation_config();
@@ -71,24 +70,14 @@ pub(super) fn run_simulation_phase(
         ))
     };
 
-    let io_capacity = sim_config.io_channel_capacity;
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity.max(1));
+    let (result_tx, result_rx) = scenario_result_channel(sim_config.io_channel_capacity);
 
-    let mut sim_writer = SimulationParquetWriter::new(&ctx.output_dir, system)?;
+    let sim_writer =
+        SimulationParquetWriter::new(&ctx.output_dir, system).map_err(CliError::from)?;
 
     // Drain straight to Parquet rather than collecting into a Vec and gathering
     // on rank 0 via MPI, which overflows i32 on large cases.
-    let drain_handle = std::thread::spawn(move || {
-        let mut failed: u32 = 0;
-        for scenario_result in result_rx {
-            let payload = ScenarioWritePayload::from(scenario_result);
-            if let Err(e) = sim_writer.write_scenario(payload) {
-                tracing::error!("{}", T.simulation_write_error(T.output_error(&e)));
-                failed += 1;
-            }
-        }
-        (sim_writer, failed)
-    });
+    let drain_handle = std::thread::spawn(move || sim_writer.write_scenarios(result_rx));
 
     let sim_started_at = now_iso8601();
     let sim_start = std::time::Instant::now();
@@ -109,30 +98,22 @@ pub(super) fn run_simulation_phase(
 
     drop(result_tx);
 
-    let drain_join = drain_handle.join();
+    // The drain's write error wins: the simulation's `ChannelClosed` only follows
+    // from the drain dropping the receiver.
+    let drained = drain_handle
+        .join()
+        .map_err(|_| CliError::Internal {
+            message: T::SIMULATION_DRAIN_PANICKED.to_string(),
+        })
+        .and_then(|written| written.map_err(CliError::from));
+    let local = drained.and_then(|sim_writer| sim_result.map(|run| (sim_writer, run)));
 
-    // Reconcile the per-rank simulation outcome BEFORE the first post-sim
-    // collective (`merge_simulation_metadata`'s allreduce): `simulate()` is
-    // collective-free, so a failure on a strict subset of ranks would otherwise
-    // strand every healthy rank in that allreduce while the failing ranks skip it.
-    let mut reconcile_scratch = [0_i32];
-    let local_ok = drain_join.is_ok() && sim_result.is_ok();
-    let global_ok =
-        reconcile_global_ok(local_ok, &ctx.comm, &mut reconcile_scratch).map_err(|e| {
-            CliError::Internal {
-                message: T.simulation_reconcile_error(T.comm_error(&e)),
-            }
-        })?;
-
-    let (sim_writer, write_failures) = drain_join.map_err(|_| CliError::Internal {
-        message: T::SIMULATION_DRAIN_PANICKED.to_string(),
-    })?;
-    let sim_run_result = sim_result?;
-    if !global_ok {
-        return Err(CliError::Internal {
-            message: T::SIMULATION_PEER_FAILED.to_string(),
-        });
-    }
+    // Agree the outcome BEFORE the first post-sim collective
+    // (`merge_simulation_metadata`'s allreduce): `simulate()` is collective-free, so
+    // a failure on a strict subset of ranks would otherwise strand every healthy
+    // rank in that allreduce while the failing ranks skip it.
+    let (sim_writer, sim_run_result) =
+        agree_outcome(&ctx.comm, local, CliError::for_simulation_peer_failure)?;
 
     #[allow(clippy::cast_possible_truncation)]
     let sim_time_ms = sim_start.elapsed().as_millis() as u64;
@@ -142,8 +123,7 @@ pub(super) fn run_simulation_phase(
     // file, so it needs every rank's scenarios).
     let local_path_rows: Vec<SimulationPathRecord> = sim_writer.path_rows().to_vec();
 
-    let mut local_sim_output = sim_writer.finalize(sim_time_ms);
-    local_sim_output.failed = write_failures;
+    let local_sim_output = sim_writer.finalize(sim_time_ms);
 
     let mut merged_sim_output = merge_simulation_metadata(&ctx.comm, &local_sim_output)?;
 
@@ -202,24 +182,28 @@ pub(super) fn run_simulation_phase(
         );
     }
 
-    if ctx.is_root {
-        let config = root_config.ok_or_else(|| CliError::Internal {
-            message: T::ROOT_CONFIG_MISSING.to_string(),
-        })?;
-        write_simulation_outputs(&WriteSimulationArgs {
-            output_dir: &ctx.output_dir,
-            duals: &config.exports.duals,
-            sim_output: &merged_sim_output,
-            sim_solver_stats: &global_scenario_stats,
-            sim_path_rows: &global_path_rows,
-            sim_scenario_costs: &gathered_scenario_costs,
-            output_ctx: &simulation_output_context(ctx, hostname, sim_started_at),
-            quiet: ctx.quiet,
-            out: &ctx.stdout,
-        })?;
-    }
-
-    Ok(())
+    let written = if ctx.is_root {
+        root_config
+            .ok_or_else(|| CliError::Internal {
+                message: T::ROOT_CONFIG_MISSING.to_string(),
+            })
+            .and_then(|config| {
+                write_simulation_outputs(&WriteSimulationArgs {
+                    output_dir: &ctx.output_dir,
+                    duals: &config.exports.duals,
+                    sim_output: &merged_sim_output,
+                    sim_solver_stats: &global_scenario_stats,
+                    sim_path_rows: &global_path_rows,
+                    sim_scenario_costs: &gathered_scenario_costs,
+                    output_ctx: &simulation_output_context(ctx, hostname, sim_started_at),
+                    quiet: ctx.quiet,
+                    out: &ctx.stdout,
+                })
+            })
+    } else {
+        Ok(())
+    };
+    agree_outcome(&ctx.comm, written, CliError::for_peer_failure)
 }
 
 fn simulation_output_context(
@@ -261,7 +245,7 @@ fn write_skipped_simulation_outputs(
 }
 
 /// The printed simulation summary: `n_scenarios` dispatched, with the cross-rank
-/// completed and failed counts of `merged`.
+/// completed count of `merged`.
 fn sim_summary(
     n_scenarios: u32,
     merged: &SimulationOutput,
@@ -273,7 +257,6 @@ fn sim_summary(
     SimulationSummary {
         n_scenarios,
         completed: merged.completed,
-        failed: merged.failed,
         total_time_ms: sim_time_ms,
         mean_cost: Some(cost_summary.mean_cost),
         std_cost: Some(cost_summary.std_cost),
@@ -292,8 +275,8 @@ fn merge_simulation_metadata<C: Communicator>(
     comm: &C,
     local: &SimulationOutput,
 ) -> Result<SimulationOutput, CliError> {
-    let send_counts = [local.n_scenarios, local.completed, local.failed];
-    let mut merged_counts = [0u32; 3];
+    let send_counts = [local.n_scenarios, local.completed];
+    let mut merged_counts = [0u32; 2];
     comm.allreduce(&send_counts, &mut merged_counts, ReduceOp::Sum)
         .map_err(|e| CliError::Internal {
             message: T.simulation_metadata_count_allreduce_error(T.comm_error(&e)),
@@ -310,7 +293,6 @@ fn merge_simulation_metadata<C: Communicator>(
     Ok(SimulationOutput {
         n_scenarios: merged_counts[0],
         completed: merged_counts[1],
-        failed: merged_counts[2],
         total_time_ms: merged_time[0],
         cost: None,
         solve_stats: MetadataSimulationSolveStats::default(),
@@ -448,7 +430,7 @@ mod tests {
     use super::{run_simulation_phase, sim_summary, write_skipped_simulation_outputs};
     use crate::commands::run::setup::broadcast_and_build_setup;
     use crate::commands::run::training::run_training_phase;
-    use crate::commands::run::{CommBackendArg, RunArgs, RunContext};
+    use crate::commands::run::{CommBackendArg, RunArgs, RunContext, RunFailure};
     use crate::error::CliError;
     use crate::i18n::en::En;
     use crate::i18n::{Active as T, ErrorText};
@@ -469,7 +451,7 @@ mod tests {
             CommError::CollectiveFailed {
                 operation,
                 mpi_error_code: 0,
-                message: "only the reconcile flag is answered".to_string(),
+                message: "only the post-write agreement is answered".to_string(),
             }
         }
     }
@@ -492,13 +474,15 @@ mod tests {
             op: ReduceOp,
         ) -> Result<(), CommError> {
             if op == ReduceOp::Max
-                && send.len() == 1
-                && let Some(flag) = recv
-                    .first_mut()
-                    .and_then(|r| (r as &mut dyn Any).downcast_mut::<i32>())
+                && send.len() == 2
+                && let [code, level] = recv
+                && let (Some(code), Some(level)) = (
+                    (code as &mut dyn Any).downcast_mut::<i32>(),
+                    (level as &mut dyn Any).downcast_mut::<i32>(),
+                )
             {
                 self.collective_calls.fetch_add(1, Ordering::SeqCst);
-                *flag = 1;
+                (*code, *level) = (2, 0);
                 return Ok(());
             }
             Err(self.refuse("allreduce"))
@@ -556,20 +540,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn simulation_writes_no_marker_when_a_peer_rank_fails() {
+    fn simulate_1dtoy_after_training<C: Communicator>(
+        comm: C,
+        world_size: usize,
+        output_dir: &Path,
+        before_simulation: impl FnOnce(&Path),
+    ) -> (Result<(), RunFailure>, RunContext<C>) {
         let case_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/1dtoy");
-        let output = TempDir::new().expect("output tempdir must be creatable");
-        let output_dir = output.path().to_path_buf();
         let args = RunArgs {
             case_dir: case_dir.clone(),
-            output: Some(output_dir.clone()),
+            output: Some(output_dir.to_path_buf()),
             quiet: true,
             threads: Some(1),
             comm_backend: CommBackendArg::Local,
         };
 
-        let local = test_run_context(LocalBackend, 1, &case_dir, &output_dir);
+        let local = test_run_context(LocalBackend, 1, &case_dir, output_dir);
         let mut loaded = broadcast_and_build_setup(&local, &args)
             .expect("1dtoy must load and build its study setup");
         let training =
@@ -581,43 +567,112 @@ mod tests {
             training.error
         );
 
-        let peer = test_run_context(PeerFailedComm::default(), 2, &case_dir, &output_dir);
+        before_simulation(output_dir);
+        let ctx = test_run_context(comm, world_size, &case_dir, output_dir);
         let outcome = run_simulation_phase(
-            &peer,
+            &ctx,
             &loaded.system,
             &mut loaded.setup,
             loaded.root_config.as_ref(),
             &training.result,
             "localhost",
         );
+        (outcome, ctx)
+    }
 
-        match outcome {
-            Err(CliError::Internal { message }) => assert!(
-                message.contains(T::SIMULATION_PEER_FAILED),
-                "expected the peer-failure lockstep error, got: {message}"
+    fn assert_no_simulation_success(output_dir: &Path) {
+        let sim_dir = output_dir.join("simulation");
+        assert!(
+            !sim_dir.join("_SUCCESS").exists(),
+            "a failed simulation must leave no simulation/_SUCCESS"
+        );
+        assert!(
+            !sim_dir.join("metadata.json").exists(),
+            "a failed simulation must leave no simulation/metadata.json"
+        );
+    }
+
+    #[test]
+    fn a_failed_scenario_write_fails_the_simulation_phase() {
+        let output = TempDir::new().expect("output tempdir must be creatable");
+
+        let (outcome, _) = simulate_1dtoy_after_training(LocalBackend, 1, output.path(), |dir| {
+            std::fs::create_dir_all(dir.join("simulation/costs/scenario_id=0000/data.parquet.tmp"))
+                .expect("the blocking directory must be creatable");
+        });
+
+        let err = match outcome.expect_err("a failed scenario write must fail the simulation phase")
+        {
+            RunFailure::Agreed(err) => err,
+            other @ RunFailure::Local(_) => {
+                panic!("a drained write failure is agreed on every rank, got {other:?}")
+            }
+        };
+        assert_eq!(err.exit_code(), 2);
+        match err {
+            CliError::Io { context, .. } => assert!(
+                context.contains("scenario_id=0000"),
+                "the context must name the failed partition, got: {context}"
             ),
-            other => panic!("expected the peer-failure lockstep error, got {other:?}"),
+            other => panic!("expected an I/O error, got {other:?}"),
+        }
+        assert_no_simulation_success(output.path());
+    }
+
+    #[test]
+    fn a_failed_final_simulation_write_is_agreed() {
+        let output = TempDir::new().expect("output tempdir must be creatable");
+
+        let (outcome, _) = simulate_1dtoy_after_training(LocalBackend, 1, output.path(), |dir| {
+            std::fs::create_dir_all(dir.join("simulation/scenario_summary.parquet.tmp"))
+                .expect("the blocking directory must be creatable");
+        });
+
+        let failure = outcome.expect_err("a failed final write must fail the simulation phase");
+        assert!(
+            matches!(
+                &failure,
+                RunFailure::Agreed(CliError::Io { context, .. }) if context.contains("scenario_summary")
+            ),
+            "the final write failure is agreed on every rank, got {failure:?}"
+        );
+        assert!(!output.path().join("simulation/_SUCCESS").exists());
+    }
+
+    #[test]
+    fn simulation_writes_no_marker_when_a_peer_rank_fails() {
+        let output = TempDir::new().expect("output tempdir must be creatable");
+
+        let (outcome, peer) =
+            simulate_1dtoy_after_training(PeerFailedComm::default(), 2, output.path(), |_| {});
+
+        let err = match outcome.expect_err("a peer failure must fail the simulation phase") {
+            RunFailure::Agreed(err) => err,
+            other @ RunFailure::Local(_) => {
+                panic!("a peer failure is agreed on every rank, got {other:?}")
+            }
+        };
+        assert_eq!(err.exit_code(), 2);
+        match err {
+            CliError::Io { source, context } => {
+                assert_eq!(source.to_string(), T::SIMULATION_PEER_FAILED);
+                assert_eq!(context, T::PEER_RANK_CONTEXT);
+            }
+            other => panic!("expected the peer I/O error, got {other:?}"),
         }
         assert_eq!(
             peer.comm.collective_calls(),
             1,
-            "the reconcile must be the only collective entered"
+            "the agreement must be the only collective entered"
         );
 
-        let sim_dir = output_dir.join("simulation");
+        assert_no_simulation_success(output.path());
         assert!(
-            !sim_dir.join("_SUCCESS").exists(),
-            "a peer failure must leave no simulation/_SUCCESS"
-        );
-        assert!(
-            !sim_dir.join("metadata.json").exists(),
-            "a peer failure must leave no simulation/metadata.json"
-        );
-        assert!(
-            sim_dir
-                .join("costs/scenario_id=0000/data.parquet")
+            output
+                .path()
+                .join("simulation/costs/scenario_id=0000/data.parquet")
                 .is_file(),
-            "rank 0 must have written its own partitions before the reconcile"
+            "rank 0 must have written its own partitions before the agreement"
         );
     }
 
@@ -683,10 +738,6 @@ mod tests {
         )
     }
 
-    /// The CLI derives its simulation weighting from the resolved `Traversal`,
-    /// exactly as `run_simulation_phase` does — under a sampled selection this
-    /// can only ever resolve to `Uniform`, never `Census`, regardless of what a
-    /// caller might otherwise assemble beside it.
     #[test]
     fn simulation_weighting_census_underivable_from_sampled_traversal() {
         let ng = one_node_graph();
@@ -705,11 +756,10 @@ mod tests {
     }
 
     #[test]
-    fn sim_summary_reports_the_merged_completed_and_failed_counts() {
+    fn sim_summary_reports_the_dispatched_count_and_the_merged_completed_count() {
         let merged = SimulationOutput {
             n_scenarios: 3,
             completed: 3,
-            failed: 2,
             total_time_ms: 0,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -722,10 +772,7 @@ mod tests {
 
         let summary = sim_summary(5, &merged, 0, &SolverStatsDelta::default(), &costs, 1);
 
-        assert_eq!(
-            (summary.n_scenarios, summary.completed, summary.failed),
-            (5, 3, 2)
-        );
+        assert_eq!((summary.n_scenarios, summary.completed), (5, 3));
     }
 
     #[test]
@@ -736,14 +783,6 @@ mod tests {
                 "CLP initialisation failed for simulation pool: no license",
             ),
             (
-                En.simulation_write_error("disk full"),
-                "simulation write error: disk full",
-            ),
-            (
-                En.simulation_reconcile_error("peer lost"),
-                "simulation outcome reconcile error: peer lost",
-            ),
-            (
                 En::SIMULATION_DRAIN_PANICKED.to_string(),
                 "simulation drain thread panicked",
             ),
@@ -751,6 +790,7 @@ mod tests {
                 En::SIMULATION_PEER_FAILED.to_string(),
                 "a peer rank failed simulation; failing on every rank in lockstep",
             ),
+            (En::PEER_RANK_CONTEXT.to_string(), "another rank"),
             (
                 En.post_simulation_barrier_error("peer lost"),
                 "post-simulation barrier error: peer lost",

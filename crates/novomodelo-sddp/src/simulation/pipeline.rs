@@ -4,7 +4,7 @@
 //! across ranks via two-level distribution; within-rank parallelism via Rayon.
 //! Seed domain separated from training. No per-scenario allocations on hot path.
 
-use std::sync::mpsc::{Sender, SyncSender};
+use std::sync::mpsc::Sender;
 
 use novomodelo_comm::Communicator;
 use novomodelo_core::TrainingEvent;
@@ -25,7 +25,8 @@ use crate::{
             SimLookups, SimStageIds, StudyExtractionInputs, TransitSeedInputs,
             assemble_scenario_result,
         },
-        types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
+        result_channel::ScenarioResultSender,
+        types::{ScenarioCategoryCosts, SimulationStageResult},
     },
     solve::{
         StageOpeningSolver,
@@ -79,7 +80,7 @@ pub struct SimulationRunResult {
 /// count of `simulate` beyond seven.
 pub struct SimulationOutputSpec<'a> {
     /// Bounded channel used to stream completed scenario results to the caller.
-    pub result_tx: &'a SyncSender<SimulationScenarioResult>,
+    pub result_tx: &'a ScenarioResultSender,
 
     /// Optional event sender for streaming progress events to the CLI/UI.
     pub event_sender: Option<Sender<TrainingEvent>>,

@@ -8,6 +8,8 @@ use console::Term;
 use novomodelo_comm::BackendError;
 use novomodelo_io::LoadError;
 use novomodelo_io::OutputError;
+use novomodelo_io::StatisticsError;
+use novomodelo_io::StatisticsErrorClass;
 use novomodelo_sddp::ErrorClass;
 use novomodelo_sddp::ForwardPassExportError;
 use novomodelo_sddp::SddpError;
@@ -19,6 +21,7 @@ use novomodelo_sddp::SddpError::Infeasible;
 use novomodelo_sddp::SddpError::Io;
 use novomodelo_sddp::SddpError::LpIndexOverflow;
 use novomodelo_sddp::SddpError::NonFiniteGenericConstraint;
+use novomodelo_sddp::SddpError::PeerFailed;
 use novomodelo_sddp::SddpError::PolicySoftwareMismatch;
 use novomodelo_sddp::SddpError::Simulation;
 use novomodelo_sddp::SddpError::Solver;
@@ -168,20 +171,46 @@ impl CliError {
     /// The error a rank returns for a failure code agreed from rank 0's writes;
     /// the inverse of [`CliError::exit_code`], so every rank exits with that code.
     pub(crate) fn for_peer_failure(exit_code: i32) -> Self {
+        Self::peer_failure_with(exit_code, T::PEER_FAILURE_MESSAGE, T::PEER_FAILURE_CONTEXT)
+    }
+
+    /// [`CliError::for_peer_failure`] for a rank that did not fail itself while
+    /// another rank failed the simulation.
+    pub(crate) fn for_simulation_peer_failure(exit_code: i32) -> Self {
+        Self::peer_failure_with(exit_code, T::SIMULATION_PEER_FAILED, T::PEER_RANK_CONTEXT)
+    }
+
+    /// [`CliError::for_peer_failure`] for a rank that did not fail itself while
+    /// another rank failed to load the case or the policy.
+    pub(crate) fn for_setup_peer_failure(exit_code: i32) -> Self {
+        Self::peer_failure_with(exit_code, T::SETUP_PEER_FAILED, T::PEER_RANK_CONTEXT)
+    }
+
+    /// [`CliError::for_peer_failure`] for a rank whose peer, rank 0, failed the
+    /// pre-training exports.
+    pub(crate) fn for_pre_training_peer_failure(exit_code: i32) -> Self {
+        Self::peer_failure_with(
+            exit_code,
+            T::PRE_TRAINING_EXPORT_FAILED,
+            T::PEER_FAILURE_CONTEXT,
+        )
+    }
+
+    fn peer_failure_with(exit_code: i32, message: &'static str, context: &'static str) -> Self {
         match ExitCode::from_code(exit_code) {
             Some(ExitCode::Validation) => Self::Validation {
-                report: T::PEER_FAILURE_MESSAGE.to_string(),
+                report: message.to_string(),
                 already_rendered: false,
             },
             Some(ExitCode::Io) => Self::Io {
-                source: Error::other(T::PEER_FAILURE_MESSAGE),
-                context: T::PEER_FAILURE_CONTEXT.into(),
+                source: Error::other(message),
+                context: context.into(),
             },
             Some(ExitCode::Solver) => Self::Solver {
-                message: T::PEER_FAILURE_MESSAGE.to_string(),
+                message: message.to_string(),
             },
             _ => Self::Internal {
-                message: T::PEER_FAILURE_MESSAGE.to_string(),
+                message: message.to_string(),
             },
         }
     }
@@ -298,6 +327,24 @@ impl From<novomodelo_io::OutputError> for CliError {
     }
 }
 
+impl From<StatisticsError> for CliError {
+    fn from(err: StatisticsError) -> Self {
+        match (err.class(), err) {
+            (
+                StatisticsErrorClass::Io,
+                StatisticsError::Io { path, source }
+                | StatisticsError::Write(OutputError::IoError { path, source }),
+            ) => Self::Io {
+                source,
+                context: path.display().to_string(),
+            },
+            (_, other) => Self::Internal {
+                message: T.statistics_error(&other),
+            },
+        }
+    }
+}
+
 impl From<novomodelo_comm::BackendError> for CliError {
     fn from(err: BackendError) -> Self {
         Self::Internal {
@@ -331,6 +378,7 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             | WireVersionMismatch { .. }
             | PolicySoftwareMismatch { .. }
             | LpIndexOverflow { .. }
+            | PeerFailed { .. }
             | NonFiniteGenericConstraint { .. }
             | UnresolvedGenericCapacity { .. }
             | ForwardPassExport(_)) => T.sddp_error(&other),
@@ -564,6 +612,47 @@ mod tests {
     }
 
     #[test]
+    fn statistics_errors_take_the_exit_code_of_their_class() {
+        let path = || std::path::PathBuf::from("simulation/hydros/scenario_id=0000/data.parquet");
+        let cases = [
+            (
+                StatisticsError::Io {
+                    path: path(),
+                    source: Error::other("disk"),
+                },
+                2,
+            ),
+            (
+                StatisticsError::Write(OutputError::io(path(), Error::other("disk"))),
+                2,
+            ),
+            (StatisticsError::NoScenarioLeft { path: path() }, 4),
+            (
+                StatisticsError::Write(OutputError::ForeignEntry {
+                    dir: "out".into(),
+                    entry: "out/x".into(),
+                }),
+                4,
+            ),
+        ];
+        for (err, code) in cases {
+            let rendered = err.to_string();
+            assert_eq!(CliError::from(err).exit_code(), code, "{rendered}");
+        }
+    }
+
+    #[test]
+    fn statistics_errors_render_through_the_catalogue() {
+        let err = || StatisticsError::NoScenarioLeft {
+            path: std::path::PathBuf::from("out/simulation/costs"),
+        };
+        assert!(matches!(
+            CliError::from(err()),
+            CliError::Internal { message } if message == T.statistics_error(&err())
+        ));
+    }
+
+    #[test]
     fn exit_codes_are_pinned() {
         let codes: Vec<(ExitCode, i32)> = ExitCode::ALL
             .iter()
@@ -601,8 +690,16 @@ mod tests {
 
     #[test]
     fn peer_failure_keeps_the_agreed_exit_code() {
-        for code in 1..=4 {
-            assert_eq!(CliError::for_peer_failure(code).exit_code(), code);
+        let constructors: [fn(i32) -> CliError; 4] = [
+            CliError::for_peer_failure,
+            CliError::for_simulation_peer_failure,
+            CliError::for_setup_peer_failure,
+            CliError::for_pre_training_peer_failure,
+        ];
+        for constructor in constructors {
+            for code in 1..=4 {
+                assert_eq!(constructor(code).exit_code(), code);
+            }
         }
     }
 

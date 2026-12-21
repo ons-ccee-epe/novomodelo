@@ -10,10 +10,13 @@ Also checks that `write_success_marker` is the last write of each phase writer
 in `PHASE_WRITERS`, and of every other function in either tree that calls it.
 A crate-local helper that writes counts as a write.
 
+Also checks that every call to a `STATISTICS_ENTRY_POINTS` writer, under its
+imported name or alias, sits in a function of `PHASE_WRITERS`.
+
 Usage:
-    python3 scripts/ci/check_python_parity.py              # default: --max 0, --min-shared 21
-    python3 scripts/ci/check_python_parity.py --max 0 --min-shared 21
-    python3 scripts/ci/check_python_parity.py --min-shared 22  # floor breach check
+    python3 scripts/ci/check_python_parity.py              # default: --max 0, --min-shared 24
+    python3 scripts/ci/check_python_parity.py --max 0 --min-shared 24
+    python3 scripts/ci/check_python_parity.py --min-shared 25  # floor breach check
 
 Exit code 0 if parity holds (mismatches <= --max, shared >= --min-shared) and no
 write follows the marker, 1 otherwise.
@@ -40,6 +43,22 @@ PHASE_WRITERS: tuple[tuple[str, str], ...] = (
     ("crates/novomodelo-cli/src/commands/run/outputs.rs", "write_simulation_outputs"),
     ("crates/novomodelo-python/src/run.rs", "write_training_outputs"),
     ("crates/novomodelo-python/src/run.rs", "run_simulation_phase_py"),
+    (
+        "crates/novomodelo-cli/src/commands/statistics_step.rs",
+        "write_simulation_statistics_outputs",
+    ),
+    (
+        "crates/novomodelo-cli/src/commands/statistics_step.rs",
+        "write_forward_pass_statistics_outputs",
+    ),
+    ("crates/novomodelo-python/src/run.rs", "write_simulation_statistics_outputs"),
+    ("crates/novomodelo-python/src/run.rs", "write_forward_pass_statistics_outputs"),
+)
+
+
+STATISTICS_ENTRY_POINTS = (
+    "write_simulation_statistics",
+    "write_forward_pass_statistics",
 )
 
 
@@ -55,17 +74,14 @@ def parse_imports(text: str) -> dict[str, str]:
 
     for line in text.splitlines():
         stripped = line.strip()
-        # Skip comments and attributes.
         if stripped.startswith("//") or stripped.startswith("#["):
             continue
 
         current += " " + line
         if ";" in current:
-            # Process complete statement.
             statement = current[: current.index(";") + 1]
             current = ""
 
-            # Check if it's a relevant import.
             if not (
                 "use novomodelo_io::" in statement
                 or "use novomodelo_sddp::orchestration::" in statement
@@ -73,7 +89,6 @@ def parse_imports(text: str) -> dict[str, str]:
             ):
                 continue
 
-            # Parse the import.
             _parse_import_statement(statement, import_map)
 
     return import_map
@@ -83,9 +98,7 @@ def _parse_import_statement(statement: str, import_map: dict[str, str]) -> None:
     """Parse a single import statement and update import_map."""
     statement = statement.strip()
 
-    # Handle `as` aliases.
     if " as " in statement:
-        # Extract the original name and the alias.
         match = re.search(r"use\s+([\w:]+)\s+as\s+(\w+)\s*;", statement)
         if match:
             full_path = match.group(1)
@@ -94,29 +107,17 @@ def _parse_import_statement(statement: str, import_map: dict[str, str]) -> None:
             import_map[alias] = canonical
             return
 
-    # Handle brace groups.
     if "{" in statement:
-        # Extract base path and items.
         match = re.match(r".*use\s+([\w:]+)::\{([^}]+)\}", statement)
         if match:
-            items_str = match.group(2)
-
-            for item in items_str.split(","):
+            for item in match.group(2).split(","):
                 item = item.strip()
                 if not item:
                     continue
 
-                # Handle nested paths.
-                if "::" in item:
-                    # Nested item like `output::write_foo`.
-                    parts = item.split("::")
-                    canonical = parts[-1]
-                    import_map[canonical] = canonical
-                else:
-                    # Simple item.
-                    import_map[item] = item
+                canonical = item.split("::")[-1]
+                import_map[canonical] = canonical
     else:
-        # Single-item import.
         match = re.match(r".*use\s+([\w:]+)::(\w+)\s*;", statement)
         if match:
             canonical = match.group(2)
@@ -135,15 +136,12 @@ def _extract_from_text(text: str, names: set[str], import_map: dict[str, str]) -
         ):
             continue
 
-        # Match fully-qualified calls.
         for match in re.finditer(
             r"(?:novomodelo_io|novomodelo_sddp::(?:policy::)?orchestration)::([\w:]+::)*(write_\w+|export_\w+)\s*\(",
             line,
         ):
             name = match.group(2)
-            if name:
-                name = NORMALISE.get(name, name)
-                names.add(name)
+            names.add(NORMALISE.get(name, name))
 
         # Match bare calls and resolve through import map.
         # Matches write_foo(, export_foo(, FooWriter(, and FooWriter::
@@ -153,8 +151,7 @@ def _extract_from_text(text: str, names: set[str], import_map: dict[str, str]) -
             name = match.group(1)
             if name in import_map:
                 canonical = import_map[name]
-                canonical = NORMALISE.get(canonical, canonical)
-                names.add(canonical)
+                names.add(NORMALISE.get(canonical, canonical))
 
 
 def extract_write_functions(path: Path) -> set[str]:
@@ -165,22 +162,18 @@ def extract_write_functions(path: Path) -> set[str]:
     extracted names are unioned. This keeps the full CLI write surface in scope
     even when the writes are spread across submodules of a directory module.
     """
-    names: set[str] = set()
-
     if path.is_dir():
-        for rs_file in sorted(path.rglob("*.rs")):
-            text = rs_file.read_text(errors="replace")
-            import_map = parse_imports(text)
-            _extract_from_text(text, names, import_map)
-        return names
-
-    if not path.exists():
+        sources = sorted(path.rglob("*.rs"))
+    elif path.exists():
+        sources = [path]
+    else:
         print(f"WARNING: {path} does not exist", file=sys.stderr)
         return set()
 
-    text = path.read_text(errors="replace")
-    import_map = parse_imports(text)
-    _extract_from_text(text, names, import_map)
+    names: set[str] = set()
+    for source in sources:
+        text = source.read_text(errors="replace")
+        _extract_from_text(text, names, parse_imports(text))
     return names
 
 
@@ -336,14 +329,8 @@ def local_writers(files: dict[str, str]) -> set[str]:
         writers |= callers
 
 
-def check_marker_order(root: Path) -> list[str]:
-    """Return one `<file>::<function>: ...` failure per marker-order violation.
-
-    Presence: every `PHASE_WRITERS` function exists and calls `MARKER_WRITER`
-    directly exactly once. Order: no function in either crate tree that calls
-    `MARKER_WRITER` directly makes a writer call, or a call to a local writer,
-    after its first marker call.
-    """
+def scan_crates(root: Path) -> dict[str, tuple[list, set[str]]]:
+    """Return `(functions, local writers)` for each `.rs` file of the two crate trees."""
     scanned: dict[str, tuple[list, set[str]]] = {}
     for tree in ("crates/novomodelo-cli/src", "crates/novomodelo-python/src"):
         files: dict[str, str] = {}
@@ -353,6 +340,34 @@ def check_marker_order(root: Path) -> list[str]:
         writers = local_writers(files)
         for file, code in files.items():
             scanned[file] = (_function_calls(code, parse_imports(code)), writers)
+    return scanned
+
+
+def check_statistics_entry_points(root: Path) -> list[str]:
+    """Return one `<file>::<function>: ...` failure per statistics entry point called outside `PHASE_WRITERS`."""
+    failures: list[str] = []
+    for file, (functions, _) in scan_crates(root).items():
+        for name, direct, _ in functions:
+            if (file, name) in PHASE_WRITERS:
+                continue
+            for callee in sorted(
+                {c for _, c in direct if c in STATISTICS_ENTRY_POINTS}
+            ):
+                failures.append(
+                    f"{file}::{name}: calls {callee} outside a registered phase writer"
+                )
+    return failures
+
+
+def check_marker_order(root: Path) -> list[str]:
+    """Return one `<file>::<function>: ...` failure per marker-order violation.
+
+    Presence: every `PHASE_WRITERS` function exists and calls `MARKER_WRITER`
+    directly exactly once. Order: no function in either crate tree that calls
+    `MARKER_WRITER` directly makes a writer call, or a call to a local writer,
+    after its first marker call.
+    """
+    scanned = scan_crates(root)
 
     failures: list[str] = []
     for file, function in PHASE_WRITERS:
@@ -400,8 +415,8 @@ def main() -> None:
     parser.add_argument(
         "--min-shared",
         type=int,
-        default=21,
-        help="Minimum shared write functions (default: 21). Exit 1 if below this floor. The floor exists to catch a gate that stopped seeing call sites; raise it when writers are added, never lower it.",
+        default=24,
+        help="Minimum shared write functions (default: 24). Exit 1 if below this floor. The floor exists to catch a gate that stopped seeing call sites; raise it when writers are added, never lower it.",
     )
     parser.add_argument(
         "--root",
@@ -422,7 +437,9 @@ def main() -> None:
     mismatches = len(cli_only) + len(python_only)
     shared = sorted(cli_writes & python_writes)
 
-    order_failures = check_marker_order(args.root)
+    order_failures = check_marker_order(args.root) + check_statistics_entry_points(
+        args.root
+    )
 
     # Check floor before mismatch.
     set_failed = True

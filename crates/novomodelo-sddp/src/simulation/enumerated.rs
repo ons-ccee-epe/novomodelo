@@ -489,6 +489,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::simulation::scenario_result_channel;
     use novomodelo_comm::LocalBackend;
     use novomodelo_solver::ActiveSolver;
 
@@ -535,7 +536,7 @@ mod tests {
             .map(|p| stage_ctx.templates[node_graph.pool_stage[p].0].clone())
             .collect();
 
-        let (result_tx, _result_rx) = std::sync::mpsc::sync_channel(64);
+        let (result_tx, _result_rx) = scenario_result_channel(64);
         let output = SimulationOutputSpec {
             result_tx: &result_tx,
             event_sender: None,

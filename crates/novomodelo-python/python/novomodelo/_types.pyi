@@ -15,7 +15,6 @@ class SimulationSummary(TypedDict):
 
     n_scenarios: int
     completed: int
-    failed: int
 
 class TrainingSummary(TypedDict):
     """Training headline fields.

@@ -9,6 +9,7 @@ Run with (from the repo root):
     pytest crates/novomodelo-python/tests/test_write_policy_checkpoint.py
 """
 
+import array
 import json
 import math
 import pathlib
@@ -250,7 +251,7 @@ _ENTITY_TYPE_HYDRO_INFLOW_LAG = 1
 
 
 def _storage_only_stage_cuts(
-    hydro_ids: list[int], lag_coefficients: dict[int, list[float]]
+    hydro_ids: list[int], lag_coefficients: dict[Any, Any]
 ) -> list[dict[str, Any]]:
     """A single stage whose manifest is one HydroStorage slot per hydro (no lag
     slots — the DECOMP bootstrap shape), one cut carrying storage-aligned
@@ -461,6 +462,152 @@ def test_write_policy_checkpoint_lag_coefficients_without_depth_raises(
         novomodelo.write_policy_checkpoint(
             str(tmp_path / "policy"), stage_cuts, _make_metadata()
         )
+
+
+class _GetItemOnly:
+    """A sequence by `PySequence_Check` alone: indexable but not registered with
+    `collections.abc.Sequence`, like a numpy array.
+    """
+
+    def __getitem__(self, index: int) -> float:
+        return (0.5, 0.25)[index]
+
+    def __len__(self) -> int:
+        return 2
+
+
+def _write_with_lag(
+    policy: pathlib.Path,
+    stage_cuts: list[dict[str, Any]],
+    depth: int | None,
+) -> None:
+    import novomodelo
+
+    novomodelo.write_policy_checkpoint(
+        str(policy), stage_cuts, _make_metadata(), inflow_lag_depth=depth
+    )
+
+
+@pytest.mark.parametrize("depth", [2, None])
+@pytest.mark.parametrize(
+    "lag_value",
+    [{0.5, 0.25}, frozenset({0.5}), "", "ab", {1: 0.5}, {}, iter([0.5]), 5, None],
+    ids=[
+        "set",
+        "frozenset",
+        "empty_str",
+        "str",
+        "dict",
+        "empty_dict",
+        "iterator",
+        "int",
+        "none",
+    ],
+)
+def test_write_policy_checkpoint_lag_value_that_is_not_a_float_sequence_raises_type_error(
+    tmp_path: pathlib.Path, lag_value: object, depth: int | None
+) -> None:
+    """A lag value that is not a sequence of floats is refused with the TypeError
+    of extraction, with or without inflow_lag_depth.
+    """
+    stage_cuts = _storage_only_stage_cuts([1, 2], {1: lag_value})
+    with pytest.raises(TypeError):
+        _write_with_lag(tmp_path / "policy", stage_cuts, depth)
+
+
+@pytest.mark.parametrize("depth", [2, None])
+@pytest.mark.parametrize(
+    "key", ["1", 1.0, None, 2**40], ids=["str", "float", "none", "beyond_i32"]
+)
+def test_write_policy_checkpoint_lag_key_that_is_not_an_i32_raises_type_error(
+    tmp_path: pathlib.Path, key: object, depth: int | None
+) -> None:
+    """A lag key that is not an int that fits an i32 is refused with the
+    TypeError of extraction, with or without inflow_lag_depth.
+    """
+    stage_cuts = _storage_only_stage_cuts([1, 2], {key: [0.5]})
+    with pytest.raises(TypeError):
+        _write_with_lag(tmp_path / "policy", stage_cuts, depth)
+
+
+@pytest.mark.parametrize("depth", [2, None])
+def test_write_policy_checkpoint_lag_dict_none_raises_type_error(
+    tmp_path: pathlib.Path, depth: int | None
+) -> None:
+    """inflow_lag_coefficients=None is not a dict: omit the key instead."""
+    stage_cuts = _storage_only_stage_cuts([1, 2], {})
+    stage_cuts[0]["cuts"][0]["inflow_lag_coefficients"] = None
+
+    with pytest.raises(TypeError):
+        _write_with_lag(tmp_path / "policy", stage_cuts, depth)
+
+
+def test_write_policy_checkpoint_malformed_lag_value_raises_before_a_length_mismatch(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The TypeError of a malformed lag value comes before the ValueError of a
+    coefficient-length mismatch, as it did when the dict was extracted up front.
+    """
+    stage_cuts = _storage_only_stage_cuts([1, 2], {1: {0.5}})
+    stage_cuts[0]["cuts"][0]["coefficients"] = [1.0]  # state_dimension is 2
+
+    with pytest.raises(TypeError):
+        _write_with_lag(tmp_path / "policy", stage_cuts, 2)
+
+
+@pytest.mark.parametrize(
+    "lag_value",
+    [(0.5, 0.25), [1, 2], array.array("d", [0.5, 0.25]), _GetItemOnly()],
+    ids=["tuple", "ints", "array", "getitem_only"],
+)
+def test_write_policy_checkpoint_lag_value_sequence_writes_the_bytes_of_a_list(
+    tmp_path: pathlib.Path, lag_value: Any
+) -> None:
+    """Any non-str sequence of numbers is a lag value and writes the bytes the
+    equal list writes.
+    """
+    as_list = [float(v) for v in lag_value]
+    _write_with_lag(
+        tmp_path / "list", _storage_only_stage_cuts([1, 2], {1: as_list}), 2
+    )
+    _write_with_lag(
+        tmp_path / "other", _storage_only_stage_cuts([1, 2], {1: lag_value}), 2
+    )
+
+    assert _file_bytes(tmp_path / "other") == _file_bytes(tmp_path / "list")
+
+
+def test_write_policy_checkpoint_numpy_array_lag_value_writes_the_bytes_of_a_list(
+    tmp_path: pathlib.Path,
+) -> None:
+    np = pytest.importorskip("numpy")
+    _write_with_lag(
+        tmp_path / "list", _storage_only_stage_cuts([1, 2], {1: [0.5, 0.25]}), 2
+    )
+    _write_with_lag(
+        tmp_path / "numpy",
+        _storage_only_stage_cuts([1, 2], {1: np.array([0.5, 0.25])}),
+        2,
+    )
+
+    assert _file_bytes(tmp_path / "numpy") == _file_bytes(tmp_path / "list")
+
+
+def test_write_policy_checkpoint_lag_coefficients_fill_every_duplicate_storage_slot(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A hydro listed twice in the manifest has both of its slots filled at each
+    depth, so the written row is what a per-slot lookup of the keyed values gives.
+    """
+    import novomodelo.results
+
+    stage_cuts = _storage_only_stage_cuts([1, 2, 1], {1: [0.5, 0.25]})
+
+    _write_with_lag(tmp_path / "policy", stage_cuts, 2)
+
+    loaded = novomodelo.results.load_policy(str(tmp_path))
+    coeffs = loaded["stage_cuts"][0]["cuts"][0]["coefficients"]
+    assert coeffs == pytest.approx([1.0, 2.0, 1.0, 0.5, 0.0, 0.5, 0.25, 0.0, 0.25])
 
 
 def test_write_policy_checkpoint_season_manifest_round_trips(

@@ -41,7 +41,6 @@ plant_floor_hydro_indices  # field
 populated_count  # field
 post_study_water_stages  # field
 stage_weights  # field
-state_dimension  # field
 water_bucket_stages  # field
 within_stage_routing  # field
 block_idx  # param

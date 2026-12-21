@@ -21,6 +21,7 @@
 #![allow(clippy::needless_update)]
 
 use novomodelo_io::config::InflowResidualDistribution;
+use novomodelo_sddp::scenario_result_channel;
 use std::collections::HashMap;
 use std::sync::mpsc;
 
@@ -518,7 +519,7 @@ fn simulate_single_rank_4_scenarios_produces_4_results() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, rx) = mpsc::sync_channel(16);
+    let (tx, rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -600,10 +601,8 @@ fn simulate_single_rank_4_scenarios_produces_4_results() {
         "cost buffer should have 4 entries"
     );
 
-    let mut received = 0;
-    while rx.try_recv().is_ok() {
-        received += 1;
-    }
+    drop(tx);
+    let received = rx.into_iter().count();
     assert_eq!(received, 4, "channel should have received 4 results");
 }
 
@@ -642,7 +641,7 @@ fn simulate_infeasible_returns_lp_infeasible_error() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(16);
+    let (tx, _rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -757,7 +756,7 @@ fn simulate_infeasible_at_scenario2_stage3() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(16);
+    let (tx, _rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -869,7 +868,7 @@ fn simulate_channel_closed_returns_error() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = scenario_result_channel(1);
     // Drop the receiver immediately so send() will fail.
     drop(rx);
 
@@ -985,7 +984,7 @@ fn simulate_total_cost_equals_sum_of_stage_costs() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(16);
+    let (tx, _rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -1097,7 +1096,7 @@ fn simulate_cost_buffer_scenario_ids_match_assigned_range() {
     let comm = StubComm { rank: 0, size: 2 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, _rx) = mpsc::sync_channel(16);
+    let (tx, _rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -1210,7 +1209,7 @@ fn simulate_channel_receives_results_in_scenario_order() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (tx, rx) = mpsc::sync_channel(16);
+    let (tx, rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -1322,7 +1321,7 @@ fn test_simulation_parallel_cost_determinism() {
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
 
-    let (tx1, _rx1) = mpsc::sync_channel(64);
+    let (tx1, _rx1) = scenario_result_channel(64);
     let mut workspaces_1 = single_workspace(MockSolver::always_ok(solution.clone()));
     let state_boxes = permissive_state_boxes(state.n_state, n_stages);
     let geometry = vec![hydro_only_bus_geometry(); n_stages];
@@ -1394,7 +1393,7 @@ fn test_simulation_parallel_cost_determinism() {
     )
     .unwrap();
 
-    let (tx4, _rx4) = mpsc::sync_channel(64);
+    let (tx4, _rx4) = scenario_result_channel(64);
     let workspace_4_training_ctx = TrainingContext {
         node_graph: &novomodelo_sddp::test_support::chain_node_graph(&stochastic),
         horizon: &horizon,
@@ -1562,7 +1561,7 @@ fn simulate_emits_progress_events() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (result_tx, _result_rx) = mpsc::sync_channel(32);
+    let (result_tx, _result_rx) = scenario_result_channel(32);
     let (event_tx, event_rx) = mpsc::channel::<TrainingEvent>();
 
     let hprod = hydro_productivities_1hydro(n_stages);
@@ -1697,7 +1696,7 @@ fn simulate_no_events_when_sender_is_none() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (result_tx, _result_rx) = mpsc::sync_channel(16);
+    let (result_tx, _result_rx) = scenario_result_channel(16);
 
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
@@ -1815,7 +1814,7 @@ fn simulate_progress_events_received_before_return() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (result_tx, _result_rx) = mpsc::sync_channel(32);
+    let (result_tx, _result_rx) = scenario_result_channel(32);
     let (event_tx, event_rx) = mpsc::channel::<TrainingEvent>();
 
     let hprod = hydro_productivities_1hydro(n_stages);
@@ -1945,7 +1944,7 @@ fn simulate_progress_scenario_cost_equals_total_cost() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (result_tx, _result_rx) = mpsc::sync_channel(32);
+    let (result_tx, _result_rx) = scenario_result_channel(32);
     let (event_tx, event_rx) = mpsc::channel::<TrainingEvent>();
 
     let hprod = hydro_productivities_1hydro(n_stages);
@@ -2073,7 +2072,7 @@ fn simulate_emits_simulation_finished_as_last_event() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (result_tx, _result_rx) = mpsc::sync_channel(32);
+    let (result_tx, _result_rx) = scenario_result_channel(32);
     let (event_tx, event_rx) = mpsc::channel::<TrainingEvent>();
 
     let hprod = hydro_productivities_1hydro(n_stages);
@@ -2212,7 +2211,7 @@ fn simulate_progress_scenario_cost_is_finite() {
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
 
-    let (result_tx, _result_rx) = mpsc::sync_channel(16);
+    let (result_tx, _result_rx) = scenario_result_channel(16);
     let (event_tx, event_rx) = mpsc::channel::<TrainingEvent>();
 
     let hprod = hydro_productivities_1hydro(n_stages);
@@ -2336,7 +2335,7 @@ fn simulate_frozen_path_issues_zero_add_rows() {
     let solver = MockSolver::always_ok(solution);
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
-    let (tx, _rx) = mpsc::sync_channel(32);
+    let (tx, _rx) = scenario_result_channel(32);
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
 
@@ -2452,7 +2451,7 @@ fn simulate_fallback_path_issues_expected_add_rows() {
     let solver = MockSolver::always_ok(solution);
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
-    let (tx, _rx) = mpsc::sync_channel(32);
+    let (tx, _rx) = scenario_result_channel(32);
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
 
@@ -2567,7 +2566,7 @@ fn simulate_frozen_length_mismatch_returns_error() {
     let solver = MockSolver::always_ok(solution);
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
-    let (tx, _rx) = mpsc::sync_channel(8);
+    let (tx, _rx) = scenario_result_channel(8);
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
 
@@ -2732,7 +2731,7 @@ fn simulate_with_captured_basis_preserves_row_statuses() {
     let solver = MockSolver::always_ok(solution);
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
-    let (tx, _rx) = mpsc::sync_channel(16);
+    let (tx, _rx) = scenario_result_channel(16);
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
 
@@ -2889,7 +2888,7 @@ fn simulate_with_empty_stage_bases_cold_starts() {
     let solver = MockSolver::always_ok(solution);
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
-    let (tx, _rx) = mpsc::sync_channel(32);
+    let (tx, _rx) = scenario_result_channel(32);
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
 
@@ -3101,7 +3100,7 @@ fn simulate_branching_k_fan_warm_starts_from_visited_node_basis() {
     let solver = MockSolver::always_ok(solution);
     let comm = StubComm { rank: 0, size: 1 };
     let entity_counts = entity_counts_1_hydro();
-    let (tx, _rx) = mpsc::sync_channel(32);
+    let (tx, _rx) = scenario_result_channel(32);
     let hprod = hydro_productivities_1hydro(n_stages);
     let ec = zero_energy_conversion(1, n_stages);
 

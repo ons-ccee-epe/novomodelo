@@ -6,9 +6,9 @@
 #![allow(clippy::expect_used, dead_code)]
 
 use novomodelo_io::constraints::ScenarioLayer;
+use novomodelo_sddp::scenario_result_channel;
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::mpsc;
 
 use novomodelo_comm::{CommData, CommError, Communicator, ReduceOp};
 use novomodelo_core::scenario::SamplingScheme;
@@ -848,8 +848,8 @@ pub fn simulate_policy(
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("workspace pool error: create_workspace_pool must succeed");
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-    let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
+    let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
     setup

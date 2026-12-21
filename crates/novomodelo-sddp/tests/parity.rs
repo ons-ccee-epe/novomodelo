@@ -33,8 +33,8 @@
 
 mod common;
 
+use novomodelo_sddp::scenario_result_channel;
 use std::path::Path;
-use std::sync::mpsc;
 
 use novomodelo_io::Config;
 use novomodelo_io::config::SimulationSelection;
@@ -88,7 +88,7 @@ fn train_and_simulate_with_threads(
             .create_workspace_pool(&comm, n_threads, ActiveSolver::new)
             .expect("create_workspace_pool must succeed");
         let (result_tx, result_rx) =
-            mpsc::sync_channel(setup.simulation_config().io_channel_capacity.max(1));
+            scenario_result_channel(setup.simulation_config().io_channel_capacity);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(
@@ -444,6 +444,7 @@ mod self_reproducibility_regression {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
 
@@ -542,8 +543,8 @@ mod self_reproducibility_regression {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("simulation workspace pool must build");
 
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         let local_costs = setup
@@ -634,6 +635,7 @@ mod b6a_hydro_inflow_parity {
     //! adds **no** new `.sha256` baseline to `tests/fixtures/parity_baselines*`.
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
 
@@ -776,8 +778,8 @@ mod b6a_hydro_inflow_parity {
             .create_workspace_pool(&comm, 1, make_solver)
             .expect("simulation workspace pool must build");
 
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         let local_costs = setup
@@ -850,8 +852,8 @@ mod determinism {
     //! Each test runs with 1 workspace, then with 4 workspaces, and asserts
     //! bit-exact equality on all outputs.
 
+    use novomodelo_sddp::scenario_result_channel;
     use std::collections::{BTreeMap, HashMap};
-    use std::sync::mpsc;
 
     use chrono::NaiveDate;
     use novomodelo_comm::{CommData, CommError, Communicator, ReduceOp};
@@ -1500,7 +1502,7 @@ mod determinism {
             .collect();
 
         let comm = StubComm;
-        let (result_tx, result_rx) = mpsc::sync_channel(64);
+        let (result_tx, result_rx) = scenario_result_channel(64);
 
         // Drain the channel in a background thread to avoid blocking simulate().
         let drain_thread = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());

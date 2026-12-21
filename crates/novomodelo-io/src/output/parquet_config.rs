@@ -25,12 +25,50 @@ pub(crate) static WRITER_PROPERTIES: LazyLock<WriterProperties> = LazyLock::new(
         .build()
 });
 
+pub(crate) static STATISTICS_WRITER_PROPERTIES: LazyLock<WriterProperties> = LazyLock::new(|| {
+    WriterProperties::builder()
+        .set_compression(compression())
+        .set_max_row_group_row_count(None)
+        .set_dictionary_enabled(DICTIONARY_ENCODING)
+        .build()
+});
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{Float64Array, RecordBatch};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use parquet::arrow::ArrowWriter;
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use parquet::schema::types::ColumnPath;
+    use tempfile::NamedTempFile;
 
     use super::*;
+
+    fn row_groups_written(rows: usize, props: &WriterProperties) -> usize {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Float64,
+            false,
+        )]));
+        let values = vec![0.5_f64; rows];
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Float64Array::from(values))],
+        )
+        .unwrap();
+        let file = NamedTempFile::new().unwrap();
+        let mut writer =
+            ArrowWriter::try_new(file.reopen().unwrap(), schema, Some(props.clone())).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        ParquetRecordBatchReaderBuilder::try_new(file.reopen().unwrap())
+            .unwrap()
+            .metadata()
+            .num_row_groups()
+    }
 
     #[test]
     fn frozen_constants_match_former_default() {
@@ -68,5 +106,30 @@ mod tests {
             WRITER_PROPERTIES.compression(&col),
             Compression::ZSTD(_)
         ));
+    }
+
+    #[test]
+    fn statistics_writer_properties_lift_only_the_row_group_limit() {
+        let col = ColumnPath::from("any_column");
+        assert_eq!(STATISTICS_WRITER_PROPERTIES.max_row_group_row_count(), None);
+        assert_eq!(
+            STATISTICS_WRITER_PROPERTIES.compression(&col),
+            WRITER_PROPERTIES.compression(&col)
+        );
+        assert!(matches!(
+            STATISTICS_WRITER_PROPERTIES.compression(&col),
+            Compression::ZSTD(_)
+        ));
+        assert_eq!(
+            STATISTICS_WRITER_PROPERTIES.dictionary_enabled(&col),
+            DICTIONARY_ENCODING
+        );
+    }
+
+    #[test]
+    fn a_batch_past_the_row_group_size_stays_one_row_group() {
+        let rows = ROW_GROUP_SIZE + 1;
+        assert_eq!(row_groups_written(rows, &STATISTICS_WRITER_PROPERTIES), 1);
+        assert_eq!(row_groups_written(rows, &WRITER_PROPERTIES), 2);
     }
 }

@@ -227,10 +227,66 @@ fn parity_script_fails_closed_when_a_phase_writer_is_missing() {
         text.replace(
             "fn run_simulation_phase_py",
             "fn run_simulation_phase_renamed",
+        )
+        .replace(
+            "fn write_forward_pass_statistics_outputs",
+            "fn write_forward_pass_statistics_renamed",
         ),
     )
     .expect("failed to write fixture file");
-    assert_rejected_naming(&run_script(fixture.path()), &["run_simulation_phase_py"]);
+    assert_rejected_naming(
+        &run_script(fixture.path()),
+        &[
+            "run_simulation_phase_py",
+            "write_forward_pass_statistics_outputs",
+        ],
+    );
+}
+
+#[test]
+fn parity_script_rejects_a_statistics_writer_called_outside_a_phase_writer() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = fixture_root();
+    append(
+        &fixture.path().join(CLI_OUTPUTS),
+        "
+fn stray_statistics_helper(dir: &Path) -> Result<(), CliError> {
+    novomodelo_io::write_simulation_statistics(dir, &[]).map_err(CliError::from)
+}
+",
+    );
+    assert_rejected_naming(
+        &run_script(fixture.path()),
+        &[
+            "crates/novomodelo-cli/src/commands/run/outputs.rs::stray_statistics_helper",
+            "write_simulation_statistics",
+        ],
+    );
+}
+
+#[test]
+fn parity_script_rejects_a_statistics_writer_called_from_python_outside_a_phase_writer() {
+    if !python3_available() {
+        return;
+    }
+    let fixture = fixture_root();
+    append(
+        &fixture.path().join(PYTHON_RUN),
+        "
+fn stray_statistics_helper(dir: &Path) -> Result<(), String> {
+    novomodelo_io::write_simulation_statistics(dir, &[]).map_err(|e| e.to_string())
+}
+",
+    );
+    assert_rejected_naming(
+        &run_script(fixture.path()),
+        &[
+            "crates/novomodelo-python/src/run.rs::stray_statistics_helper",
+            "write_simulation_statistics",
+        ],
+    );
 }
 
 #[test]

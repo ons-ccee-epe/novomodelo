@@ -1123,7 +1123,7 @@ fn make_hydro_write_record(
         diverted_inflow_m3s: None,
         diverted_outflow_m3s: None,
         incremental_inflow_m3s: Some(0.0),
-        inflow_m3s: Some(0.0),
+        total_inflow_m3s: Some(0.0),
         storage_initial_hm3: Some(0.0),
         storage_final_hm3: Some(0.0),
         generation_mw: Some(generation_mw),

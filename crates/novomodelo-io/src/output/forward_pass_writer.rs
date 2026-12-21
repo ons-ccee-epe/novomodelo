@@ -17,7 +17,7 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, Float64Builder, Int32Array, Int32Builder};
 use arrow::record_batch::RecordBatch;
 use novomodelo_core::System;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::atomic::{ensure_parent_dir, write_batch_atomic, write_json_atomic};
 use super::error::OutputError;
@@ -26,6 +26,9 @@ use super::schemas::{
 };
 use super::simulation_writer::{
     ScenarioWritePayload, SimulationBatchCore, remove_dir_if_empty, simulation_family_subpaths,
+};
+use super::statistics::{
+    FamilyStatistics, STATISTICS_FAMILIES, StatisticsTree, TableKind, statistics_table_file,
 };
 
 /// Writes each recorded forward pass as one Parquet file per entity family,
@@ -65,14 +68,12 @@ impl ForwardPassFamilySink {
     ) -> Result<(), OutputError> {
         let iteration_id = int32_value(FORWARD_PASSES_ENTITY, "iteration", iteration)?;
         let forward_pass_id = int32_value(FORWARD_PASSES_ENTITY, "forward_pass", forward_pass)?;
-        let partition = Path::new(&format!("iteration={iteration:04}"))
-            .join(format!("forward_pass={forward_pass:04}"));
-        let root = export_root(&self.output_dir);
 
         self.core
             .for_each_family_batch(payload, forward_pass_id, |subpath, batch| {
                 let projected = project(iteration_id, forward_pass_id, batch)?;
-                let path = root.join(subpath).join(&partition).join("data.parquet");
+                let path =
+                    forward_pass_family_file(&self.output_dir, subpath, iteration, forward_pass);
                 write_batch_atomic(&path, &projected)
             })
     }
@@ -288,9 +289,29 @@ pub fn write_forward_pass_metadata(
             .all(|pair| pair[0] < pair[1]),
         "committed_iterations must be strictly increasing"
     );
-    let path = export_root(output_dir).join("metadata.json");
+    let path = metadata_path(output_dir);
     ensure_parent_dir(&path)?;
     write_json_atomic(&path, metadata, METADATA_ENTITY)
+}
+
+#[derive(Deserialize)]
+struct CommittedIterations {
+    committed_iterations: Vec<u64>,
+}
+
+/// The `committed_iterations` of `training/forward_passes/metadata.json`, in file order.
+///
+/// # Errors
+///
+/// - [`OutputError::IoError`] if the file cannot be read.
+/// - [`OutputError::SerializationError`] if it is not a JSON object with a
+///   `committed_iterations` list of iteration numbers.
+pub(crate) fn read_committed_iterations(output_dir: &Path) -> Result<Vec<u64>, OutputError> {
+    let path = metadata_path(output_dir);
+    let text = std::fs::read_to_string(&path).map_err(|e| OutputError::io(&path, e))?;
+    serde_json::from_str::<CommittedIterations>(&text)
+        .map(|metadata| metadata.committed_iterations)
+        .map_err(|e| OutputError::serialization(METADATA_ENTITY, e.to_string()))
 }
 
 /// The iterations found under `training/forward_passes/`.
@@ -316,7 +337,7 @@ pub fn scan_forward_pass_iterations(
 ) -> Result<ExportedIterationScan, OutputError> {
     let mut scan = ExportedIterationScan::default();
     for subpath in dataset_subpaths() {
-        let dir = export_root(output_dir).join(subpath);
+        let dir = export_root(output_dir).join(&subpath);
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
@@ -345,7 +366,8 @@ pub fn scan_forward_pass_iterations(
 }
 
 /// Deletes the `iteration=NNNN` partition of `iteration` from every
-/// forward-pass dataset, then each dataset directory the removal leaves empty.
+/// forward-pass dataset, then each directory the removal leaves empty, up to the
+/// forward-pass root.
 /// A missing partition is not an error; `metadata.json` and entries outside the
 /// partitions are never touched.
 ///
@@ -357,7 +379,7 @@ pub fn remove_forward_pass_iteration(output_dir: &Path, iteration: u64) -> Resul
     let root = export_root(output_dir);
     let partition = format!("iteration={iteration:04}");
     for subpath in dataset_subpaths() {
-        let dir = root.join(subpath).join(&partition);
+        let dir = root.join(&subpath).join(&partition);
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -365,12 +387,9 @@ pub fn remove_forward_pass_iteration(output_dir: &Path, iteration: u64) -> Resul
         }
     }
     for subpath in dataset_subpaths() {
-        remove_dir_if_empty(&root.join(subpath))?;
-        if let Some(parent) = Path::new(subpath)
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            remove_dir_if_empty(&root.join(parent))?;
+        let dataset_dir = root.join(subpath);
+        for dir in dataset_dir.ancestors().take_while(|dir| *dir != root) {
+            remove_dir_if_empty(dir)?;
         }
     }
     Ok(())
@@ -382,12 +401,41 @@ fn export_root(output_dir: &Path) -> PathBuf {
     output_dir.join("training").join("forward_passes")
 }
 
+fn metadata_path(output_dir: &Path) -> PathBuf {
+    export_root(output_dir).join("metadata.json")
+}
+
 /// Summary first, so an interrupted removal never leaves an iteration that
 /// still looks committed.
-fn dataset_subpaths() -> impl Iterator<Item = &'static str> {
-    [SUMMARY_DATASET, "paths"]
+fn dataset_subpaths() -> impl Iterator<Item = String> {
+    let raw = [SUMMARY_DATASET, "paths"]
         .into_iter()
         .chain(simulation_family_subpaths())
+        .map(str::to_owned);
+    let statistics = STATISTICS_FAMILIES.iter().flat_map(|family| {
+        family
+            .table_kinds()
+            .into_iter()
+            .filter_map(|kind| statistics_dataset_subpath(family, kind))
+    });
+    raw.chain(statistics)
+}
+
+fn statistics_dataset_subpath(family: &FamilyStatistics, kind: TableKind) -> Option<String> {
+    let file = statistics_table_file(
+        Path::new(""),
+        StatisticsTree::ForwardPasses,
+        kind,
+        family.subpath,
+        Some(0),
+    );
+    let dataset_dir = file.parent()?.parent()?;
+    let relative = dataset_dir.strip_prefix(export_root(Path::new(""))).ok()?;
+    let parts = relative
+        .iter()
+        .map(|part| part.to_str())
+        .collect::<Option<Vec<_>>>()?;
+    Some(parts.join("/"))
 }
 
 fn parse_iteration_dir(name: &str) -> Option<u64> {
@@ -406,7 +454,20 @@ fn is_file(path: &Path) -> Result<bool, OutputError> {
     }
 }
 
-fn iteration_table_path(output_dir: &Path, table: &str, iteration: u64) -> PathBuf {
+pub(crate) fn forward_pass_family_file(
+    output_dir: &Path,
+    subpath: &str,
+    iteration: u64,
+    forward_pass: u32,
+) -> PathBuf {
+    export_root(output_dir)
+        .join(subpath)
+        .join(format!("iteration={iteration:04}"))
+        .join(format!("forward_pass={forward_pass:04}"))
+        .join("data.parquet")
+}
+
+pub(crate) fn iteration_table_path(output_dir: &Path, table: &str, iteration: u64) -> PathBuf {
     export_root(output_dir)
         .join(table)
         .join(format!("iteration={iteration:04}"))
@@ -436,7 +497,7 @@ fn int32_value(entity: &str, column: &str, value: impl Into<u64>) -> Result<i32,
     })
 }
 
-fn project(
+pub(crate) fn project(
     iteration: i32,
     forward_pass: i32,
     batch: &RecordBatch,
@@ -805,6 +866,20 @@ mod tests {
     }
 
     #[test]
+    fn committed_iterations_are_read_back_from_the_metadata_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let metadata = ForwardPassExportMetadata {
+            iterations: ExportedIterations::Listed {
+                values: vec![2, 5, 9],
+            },
+            committed_iterations: vec![2, 5],
+        };
+        write_forward_pass_metadata(tmp.path(), &metadata).unwrap();
+
+        assert_eq!(read_committed_iterations(tmp.path()).unwrap(), [2, 5]);
+    }
+
+    #[test]
     fn listed_records_exactly_its_iterations() {
         let listed = ExportedIterations::Listed { values: vec![2, 5] };
         assert!(listed.records(2));
@@ -1046,6 +1121,73 @@ mod tests {
         assert!(!root.join("violations/generic").exists());
     }
 
+    const STATISTICS_FILES: [&str; 5] = [
+        "statistics/hydros/iteration={i}/data.parquet",
+        "statistics/by_bus/thermals/iteration={i}/data.parquet",
+        "statistics/system/hydros/iteration={i}/data.parquet",
+        "statistics/violations/generic/iteration={i}/data.parquet",
+        "statistics/summary/iteration={i}/data.parquet",
+    ];
+
+    fn write_iteration_with_statistics(root: &Path, iteration: &str) {
+        write_iteration(root, iteration);
+        for file in STATISTICS_FILES {
+            touch(root, &file.replace("{i}", iteration));
+        }
+    }
+
+    #[test]
+    fn remove_iteration_deletes_its_statistics_partitions() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_iteration_with_statistics(tmp.path(), "0001");
+        write_iteration_with_statistics(tmp.path(), "0002");
+
+        remove_forward_pass_iteration(tmp.path(), 2).unwrap();
+
+        assert_eq!(
+            partition_dirs(tmp.path(), "iteration=0002"),
+            Vec::<PathBuf>::new()
+        );
+        for file in ITERATION_FILES.iter().chain(&STATISTICS_FILES) {
+            let path = tmp
+                .path()
+                .join("training/forward_passes")
+                .join(file.replace("{i}", "0001"));
+            assert!(path.is_file(), "{} must survive", path.display());
+        }
+    }
+
+    #[test]
+    fn removing_the_last_iteration_leaves_no_empty_statistics_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_iteration_with_statistics(tmp.path(), "0001");
+        remove_forward_pass_iteration(tmp.path(), 1).unwrap();
+        let statistics = tmp.path().join("training/forward_passes/statistics");
+        assert!(!statistics.exists(), "statistics/ must be removed");
+
+        write_iteration_with_statistics(tmp.path(), "0001");
+        touch(tmp.path(), "statistics/_SUCCESS");
+        remove_forward_pass_iteration(tmp.path(), 1).unwrap();
+        assert!(statistics.join("_SUCCESS").is_file());
+        assert_eq!(
+            std::fs::read_dir(&statistics).unwrap().count(),
+            1,
+            "only _SUCCESS stays under statistics/"
+        );
+    }
+
+    #[test]
+    fn a_statistics_only_iteration_is_present_and_not_committed() {
+        let tmp = tempfile::tempdir().unwrap();
+        touch(tmp.path(), "statistics/hydros/iteration=0004/data.parquet");
+        touch(tmp.path(), "statistics/summary/iteration=0004/data.parquet");
+
+        let scan = scan_forward_pass_iterations(tmp.path()).unwrap();
+
+        assert_eq!(scan.present, BTreeSet::from([4]));
+        assert!(scan.committed.is_empty());
+    }
+
     #[test]
     fn dataset_dirs_match_the_registry() {
         let helper: BTreeSet<String> = dataset_subpaths()
@@ -1060,7 +1202,7 @@ mod tests {
             .map(|row| row.path.to_owned())
             .collect();
 
-        assert_eq!(dataset_subpaths().count(), 20);
+        assert_eq!(dataset_subpaths().count(), 46);
         assert_eq!(helper, registry);
     }
 }

@@ -7,7 +7,7 @@
 // Rationale: harvested counts/indices are small non-negative values bounded far below FlatBuffers field widths; narrowing casts are pervasive.
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::NaiveDate;
 use novomodelo_core::commissioning::{commissioning_active, hydro_operating_active};
@@ -319,58 +319,48 @@ pub(crate) fn build_stage_entity_manifest_dated(
     manifest
 }
 
-/// A boundary checkpoint manifest widened with canonical `HydroInflowLag`
-/// slots, each cut's coefficient vector extended to match. The three fields are
-/// mutually consistent: `state_dimension == manifest.len()`, and every
-/// `coefficients` row has that same length.
+/// The canonical `HydroInflowLag` slots reserved in one stage's boundary
+/// checkpoint manifest, so novomodelo — never the caller — owns the lag-block
+/// layout. [`reserve_boundary_inflow_lag_slots`] builds it, [`Self::widen`]
+/// extends each cut's coefficient row in place and [`Self::place_lag`] writes
+/// that cut's keyed lag coefficients into the widened row. Rows are never copied.
 #[derive(Debug)]
-pub struct ReservedInflowLagLayout {
-    /// Widened per-slot manifest: the original leading storage block, then the
-    /// reserved lag block, then the original tail (buckets / commitment-hold).
-    pub manifest: Vec<EntitySlot>,
-    /// One extended coefficient vector per input cut, positionally aligned to
-    /// [`Self::manifest`].
-    pub coefficients: Vec<Vec<f64>>,
-    /// `manifest.len()` — the widened state dimension the writer stamps on the
-    /// pool.
-    pub state_dimension: u32,
+pub struct InflowLagReservation {
+    manifest: Vec<EntitySlot>,
+    base_len: usize,
+    storage_count: usize,
+    depth: usize,
+    storage_positions: HashMap<i32, Vec<usize>>,
 }
 
 /// Reserve the canonical `HydroInflowLag` state slots in a boundary checkpoint
-/// authored outside novomodelo (the DECOMP-bridge bootstrap), so novomodelo — never the
-/// caller — owns the lag-block layout.
+/// authored outside novomodelo (the DECOMP-bridge bootstrap).
 ///
 /// The caller supplies a `manifest` whose leading contiguous block is one
 /// `HydroStorage` slot per hydro (the shape [`build_stage_entity_manifest`]
-/// emits), each cut's storage-aligned `cut_coefficients`, and — separately —
-/// each cut's inflow-lag coefficients keyed by hydro id
-/// (`hydro_id -> [coef_by_depth]`, index `0` = lag depth 1). For
-/// `inflow_lag_depth == N`, this inserts `N` `HydroInflowLag` slots per storage
-/// hydro directly after the storage block, in the SAME lag-major
-/// (`for lag { for hydro }`) order and 1-based `subindex` convention
-/// [`build_stage_entity_manifest`]'s [`StateRegion::Lag`] arm produces, and
-/// extends every cut's coefficient vector at the same positions — each keyed
-/// value at its `(hydro_id, depth)` slot, `0.0` elsewhere. The widened manifest
-/// then self-describes depth `N`, so
+/// emits). For `inflow_lag_depth == N`, the reservation inserts `N`
+/// `HydroInflowLag` slots per storage hydro directly after the storage block, in
+/// the SAME lag-major (`for lag { for hydro }`) order and 1-based `subindex`
+/// convention [`build_stage_entity_manifest`]'s [`StateRegion::Lag`] arm
+/// produces. The widened manifest then self-describes depth `N`, so
 /// [`boundary_policy_required_lag_depth`](crate::boundary_policy_required_lag_depth)
 /// reads `N` and the load path reserves the matching forward lag state. Each
 /// lag slot inherits its owning storage slot's `was_active`, matching the
 /// per-hydro `hydro_operating_active` flag stamped on both families.
 ///
+/// Each cut's row is widened by [`InflowLagReservation::widen`] and its keyed
+/// lag coefficients (`hydro_id -> [coef_by_depth]`, index `0` = lag depth 1) are
+/// placed by [`InflowLagReservation::place_lag`]: each keyed value at its
+/// `(hydro_id, depth)` slot, `0.0` elsewhere.
+///
 /// # Errors
 ///
-/// Returns [`SddpError::Validation`] if `inflow_lag_depth == 0`, the two
-/// per-cut slices differ in length, the manifest's `HydroStorage` slots are not
-/// a non-empty leading contiguous block, a cut's coefficient length does not
-/// equal the manifest length, or a keyed lag coefficient names a hydro with no
-/// storage slot or a depth beyond `N` (an unplaceable term — never silently
-/// dropped, so every source `pi_qafl` term is placed or the write fails).
-pub fn reserve_boundary_inflow_lag_slots<S: std::hash::BuildHasher>(
+/// Returns [`SddpError::Validation`] if `inflow_lag_depth == 0` or the
+/// manifest's `HydroStorage` slots are not a non-empty leading contiguous block.
+pub fn reserve_boundary_inflow_lag_slots(
     manifest: &[EntitySlot],
-    cut_coefficients: &[Vec<f64>],
-    cut_inflow_lag_coefficients: &[HashMap<i32, Vec<f64>, S>],
     inflow_lag_depth: u32,
-) -> Result<ReservedInflowLagLayout, SddpError> {
+) -> Result<InflowLagReservation, SddpError> {
     if inflow_lag_depth == 0 {
         return Err(SddpError::from(ValidationReason::Internal(
             "reserve_boundary_inflow_lag_slots called with inflow_lag_depth == 0; reserve lag \
@@ -378,14 +368,7 @@ pub fn reserve_boundary_inflow_lag_slots<S: std::hash::BuildHasher>(
                 .to_string(),
         )));
     }
-    if cut_coefficients.len() != cut_inflow_lag_coefficients.len() {
-        return Err(SddpError::from(ValidationReason::Internal(format!(
-            "cut coefficient count {} does not match keyed inflow-lag count {}",
-            cut_coefficients.len(),
-            cut_inflow_lag_coefficients.len()
-        ))));
-    }
-    let n = inflow_lag_depth as usize;
+    let depth = inflow_lag_depth as usize;
 
     // The lag block spans exactly the storage hydros and inserts after them, so
     // they must be the non-empty leading contiguous block.
@@ -411,112 +394,115 @@ pub fn reserve_boundary_inflow_lag_slots<S: std::hash::BuildHasher>(
         )));
     }
     let storage_slots = &manifest[..storage_count];
-    let storage_ids: HashSet<i32> = storage_slots.iter().map(|s| s.entity_id).collect();
-
-    // Reject an unplaceable keyed term BEFORE building, so it fails the write
-    // rather than dropping.
-    for (c, keyed) in cut_inflow_lag_coefficients.iter().enumerate() {
-        for (&hydro_id, coeffs) in keyed {
-            if !storage_ids.contains(&hydro_id) {
-                return Err(SddpError::from(ValidationReason::Internal(format!(
-                    "cut {c} carries an inflow-lag coefficient for hydro {hydro_id}, which has no \
-                     HydroStorage slot in the boundary manifest"
-                ))));
-            }
-            if coeffs.len() > n {
-                return Err(SddpError::from(ValidationReason::Internal(format!(
-                    "cut {c} inflow-lag coefficient for hydro {hydro_id} has depth {} exceeding \
-                     the reserved inflow_lag_depth {n}",
-                    coeffs.len()
-                ))));
-            }
-        }
-    }
 
     // Lag-major (`for lag { for hydro }`), matching `build_stage_entity_manifest`'s
-    // `StateRegion::Lag` arm — `reserved_cut_coefficients` below must iterate
-    // identically, or a coefficient lands on the wrong slot.
-    let reserved_slots: Vec<EntitySlot> = (0..n)
-        .flat_map(|lag| {
-            storage_slots.iter().map(move |storage| {
-                EntitySlot::inflow_lag(storage.entity_id, (lag + 1) as u32, storage.was_active)
-            })
+    // `StateRegion::Lag` arm — `place_lag` indexes identically, or a coefficient
+    // lands on the wrong slot.
+    let mut widened = Vec::with_capacity(manifest.len() + depth * storage_count);
+    widened.extend_from_slice(storage_slots);
+    widened.extend((0..depth).flat_map(|lag| {
+        storage_slots.iter().map(move |storage| {
+            EntitySlot::inflow_lag(storage.entity_id, (lag + 1) as u32, storage.was_active)
         })
-        .collect();
+    }));
+    widened.extend_from_slice(&manifest[storage_count..]);
 
-    let reserved_cut_coefficients: Vec<Vec<f64>> = cut_inflow_lag_coefficients
-        .iter()
-        .map(|keyed| {
-            (0..n)
-                .flat_map(|lag| {
-                    storage_slots.iter().map(move |storage| {
-                        keyed
-                            .get(&storage.entity_id)
-                            .and_then(|per_depth| per_depth.get(lag))
-                            .copied()
-                            .unwrap_or(0.0)
-                    })
-                })
-                .collect()
-        })
-        .collect();
+    let mut storage_positions: HashMap<i32, Vec<usize>> = HashMap::new();
+    for (position, storage) in storage_slots.iter().enumerate() {
+        storage_positions
+            .entry(storage.entity_id)
+            .or_default()
+            .push(position);
+    }
 
-    let (manifest, coefficients) = splice_reserved_state_block(
-        manifest,
+    Ok(InflowLagReservation {
+        manifest: widened,
+        base_len: manifest.len(),
         storage_count,
-        &reserved_slots,
-        cut_coefficients,
-        &reserved_cut_coefficients,
-    )?;
-    let state_dimension = manifest.len() as u32;
-    Ok(ReservedInflowLagLayout {
-        manifest,
-        coefficients,
-        state_dimension,
+        depth,
+        storage_positions,
     })
 }
 
-/// Splice a reserved state block into a boundary manifest and every cut's
-/// coefficient vector at `anchor_count` — after the leading anchor block, before
-/// the tail — keeping both positionally aligned. Family-independent: the caller
-/// builds `reserved_slots` and the per-cut `reserved_cut_coefficients` for its own
-/// family, and this owns only the splice and the coefficient-alignment guard, so
-/// a second boundary state family reuses it unchanged.
-///
-/// # Errors
-///
-/// Returns [`SddpError::Validation`] if a cut's coefficient length does not equal
-/// the input manifest length (the two must be positionally aligned before
-/// reserving).
-fn splice_reserved_state_block(
-    manifest: &[EntitySlot],
-    anchor_count: usize,
-    reserved_slots: &[EntitySlot],
-    cut_coefficients: &[Vec<f64>],
-    reserved_cut_coefficients: &[Vec<f64>],
-) -> Result<(Vec<EntitySlot>, Vec<Vec<f64>>), SddpError> {
-    let mut new_manifest = Vec::with_capacity(manifest.len() + reserved_slots.len());
-    new_manifest.extend_from_slice(&manifest[..anchor_count]);
-    new_manifest.extend_from_slice(reserved_slots);
-    new_manifest.extend_from_slice(&manifest[anchor_count..]);
+impl InflowLagReservation {
+    /// The widened per-slot manifest: the original leading storage block, then
+    /// the reserved lag block, then the original tail (buckets / commitment-hold).
+    #[must_use]
+    pub fn manifest(&self) -> &[EntitySlot] {
+        &self.manifest
+    }
 
-    let mut new_coefficients = Vec::with_capacity(cut_coefficients.len());
-    for (coeffs, reserved) in cut_coefficients.iter().zip(reserved_cut_coefficients) {
-        if coeffs.len() != manifest.len() {
+    /// `manifest().len()` — the widened state dimension the writer stamps on the
+    /// pool.
+    #[must_use]
+    pub fn state_dimension(&self) -> u32 {
+        self.manifest.len() as u32
+    }
+
+    /// Extend one cut's coefficient row in place to the widened manifest, with a
+    /// zero lag block after the storage block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SddpError::Validation`] if the row's length does not equal the
+    /// input manifest length (the two must be positionally aligned before
+    /// reserving).
+    pub fn widen(&self, coefficients: &mut Vec<f64>) -> Result<(), SddpError> {
+        if coefficients.len() != self.base_len {
             return Err(SddpError::from(ValidationReason::Internal(format!(
                 "cut has {} coefficients but the boundary manifest has {} slots; the two must be \
                  positionally aligned before reserving state slots",
-                coeffs.len(),
-                manifest.len()
+                coefficients.len(),
+                self.base_len
             ))));
         }
-        let mut extended = Vec::with_capacity(coeffs.len() + reserved_slots.len());
-        extended.extend_from_slice(&coeffs[..anchor_count]);
-        extended.extend_from_slice(reserved);
-        extended.extend_from_slice(&coeffs[anchor_count..]);
-        new_coefficients.push(extended);
+        let lag_len = self.depth * self.storage_count;
+        coefficients.reserve_exact(lag_len);
+        coefficients.splice(
+            self.storage_count..self.storage_count,
+            std::iter::repeat_n(0.0, lag_len),
+        );
+        Ok(())
     }
-    Ok((new_manifest, new_coefficients))
+
+    /// Write one hydro's keyed lag coefficients (index `0` = lag depth 1) into
+    /// `row`, a row [`Self::widen`] produced for cut number `cut`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SddpError::Validation`] if `hydro_id` has no storage slot or
+    /// `lag_coefficients` is deeper than the reserved depth (an unplaceable term —
+    /// never silently dropped, so every source `pi_qafl` term is placed or the
+    /// write fails).
+    pub fn place_lag(
+        &self,
+        cut: usize,
+        row: &mut [f64],
+        hydro_id: i32,
+        lag_coefficients: &[f64],
+    ) -> Result<(), SddpError> {
+        debug_assert_eq!(row.len(), self.manifest.len(), "row was not widened");
+        let Some(positions) = self.storage_positions.get(&hydro_id) else {
+            return Err(SddpError::from(ValidationReason::Internal(format!(
+                "cut {cut} carries an inflow-lag coefficient for hydro {hydro_id}, which has no \
+                 HydroStorage slot in the boundary manifest"
+            ))));
+        };
+        if lag_coefficients.len() > self.depth {
+            return Err(SddpError::from(ValidationReason::Internal(format!(
+                "cut {cut} inflow-lag coefficient for hydro {hydro_id} has depth {} exceeding \
+                 the reserved inflow_lag_depth {}",
+                lag_coefficients.len(),
+                self.depth
+            ))));
+        }
+        for &position in positions {
+            for (lag, &coefficient) in lag_coefficients.iter().enumerate() {
+                row[self.storage_count * (1 + lag) + position] = coefficient;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Whether the cut records of a checkpoint carry their slots' binding counters.
@@ -875,9 +861,8 @@ pub fn build_pool_states_payloads<'a>(
 )]
 mod tests {
     use super::{
-        EntitySlot, HashMap, STAGE_STATES_NODE_ID_SENTINEL, StateFamily,
-        build_stage_entity_manifest, build_stage_entity_manifest_dated,
-        reserve_boundary_inflow_lag_slots,
+        EntitySlot, STAGE_STATES_NODE_ID_SENTINEL, StateFamily, build_stage_entity_manifest,
+        build_stage_entity_manifest_dated, reserve_boundary_inflow_lag_slots,
     };
     use crate::lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime};
     use crate::lp::indexer::{
@@ -3680,42 +3665,31 @@ mod tests {
 
     /// A depth-2 reservation over a 2-storage manifest inserts the lag block in
     /// canonical lag-major / 1-based-subindex order immediately after storage,
-    /// preserving the trailing (anticipated) slots, and places each keyed
-    /// `pi_qafl` at its `(hydro, depth)` position with `0.0` elsewhere.
+    /// preserving the trailing (anticipated) slots, and widens a row and places
+    /// each keyed `pi_qafl` at its `(hydro, depth)` position with `0.0` elsewhere.
     #[test]
-    fn reserve_inserts_canonical_lag_block_after_storage_and_places_coefficients() {
+    fn reserve_widens_a_row_and_places_each_lag_at_its_hydro_and_depth() {
         // storage(h1), storage(h2), anticipated(t9)
         let manifest = vec![
             EntitySlot::storage(1, true),
             EntitySlot::storage(2, false),
             anticipated_slot(9, 0),
         ];
-        // One cut: storage coeffs [s1, s2, a9]; lag coeffs keyed by hydro.
-        let cut_coefficients = vec![vec![10.0, 20.0, 99.0]];
-        let mut keyed: HashMap<i32, Vec<f64>> = HashMap::new();
-        keyed.insert(1, vec![1.1, 1.2]); // hydro 1: depth1=1.1, depth2=1.2
-        keyed.insert(2, vec![2.1]); // hydro 2: depth1=2.1, depth2 defaults 0.0
-        let cut_lag = vec![keyed];
 
-        let out = reserve_boundary_inflow_lag_slots(&manifest, &cut_coefficients, &cut_lag, 2)
-            .expect("reservation succeeds");
+        let reservation =
+            reserve_boundary_inflow_lag_slots(&manifest, 2).expect("reservation succeeds");
 
         // Manifest: 2 storage + (2 hydros × 2 depths) lag + 1 anticipated = 7.
-        assert_eq!(out.state_dimension, 7);
-        assert_eq!(out.manifest.len(), 7);
-        assert_eq!(
-            out.manifest[0].entity_type,
-            StateFamily::HydroStorage.code()
-        );
-        assert_eq!(
-            out.manifest[1].entity_type,
-            StateFamily::HydroStorage.code()
-        );
+        assert_eq!(reservation.state_dimension(), 7);
+        let widened = reservation.manifest();
+        assert_eq!(widened.len(), 7);
+        assert_eq!(widened[0].entity_type, StateFamily::HydroStorage.code());
+        assert_eq!(widened[1].entity_type, StateFamily::HydroStorage.code());
 
         // Lag block, lag-major: (h1,d1),(h2,d1),(h1,d2),(h2,d2); subindex = depth.
         let expected_lag = [(1, 1u32, true), (2, 1, false), (1, 2, true), (2, 2, false)];
         for (i, (id, subindex, active)) in expected_lag.into_iter().enumerate() {
-            let slot = &out.manifest[2 + i];
+            let slot = &widened[2 + i];
             assert_eq!(slot.entity_type, StateFamily::HydroInflowLag.code());
             assert_eq!(slot.entity_id, id, "lag slot {i} hydro id");
             assert_eq!(slot.subindex, subindex, "lag slot {i} 1-based depth");
@@ -3728,18 +3702,53 @@ mod tests {
 
         // Trailing anticipated slot survives unchanged, now at index 6.
         assert_eq!(
-            out.manifest[6].entity_type,
+            widened[6].entity_type,
             StateFamily::AnticipatedThermalState.code()
         );
-        assert_eq!(out.manifest[6].entity_id, 9);
+        assert_eq!(widened[6].entity_id, 9);
 
-        // Coefficients: storage[..2] ++ lag_block ++ tail; lag block in the same
-        // lag-major order: (h1,d1)=1.1,(h2,d1)=2.1,(h1,d2)=1.2,(h2,d2)=0.0.
-        assert_eq!(out.coefficients.len(), 1);
-        assert_eq!(
-            out.coefficients[0],
-            vec![10.0, 20.0, 1.1, 2.1, 1.2, 0.0, 99.0]
-        );
+        // Row: storage[..2] ++ lag_block ++ tail; lag block in the same lag-major
+        // order: (h1,d1)=1.1,(h2,d1)=2.1,(h1,d2)=1.2,(h2,d2)=0.0 — hydro 2 keys
+        // one depth, so its depth 2 stays 0.0.
+        let mut row = vec![10.0, 20.0, 99.0];
+        reservation
+            .widen(&mut row)
+            .expect("row has the manifest's length");
+        reservation
+            .place_lag(0, &mut row, 1, &[1.1, 1.2])
+            .expect("hydro 1 is a storage hydro");
+        reservation
+            .place_lag(0, &mut row, 2, &[2.1])
+            .expect("hydro 2 is a storage hydro");
+        assert_eq!(row, vec![10.0, 20.0, 1.1, 2.1, 1.2, 0.0, 99.0]);
+    }
+
+    /// A hydro listed in two storage slots has its keyed lag written to both at
+    /// every depth, as a per-slot lookup of the keyed values would give.
+    #[test]
+    fn reserve_places_a_lag_on_every_slot_of_a_duplicated_hydro() {
+        // storage(h1), storage(h2), storage(h1)
+        let manifest = vec![
+            EntitySlot::storage(1, true),
+            EntitySlot::storage(2, true),
+            EntitySlot::storage(1, true),
+        ];
+        let reservation =
+            reserve_boundary_inflow_lag_slots(&manifest, 2).expect("reservation succeeds");
+        let mut row = vec![10.0, 20.0, 30.0];
+        reservation
+            .widen(&mut row)
+            .expect("row has the manifest's length");
+
+        reservation
+            .place_lag(0, &mut row, 1, &[1.1, 1.2])
+            .expect("hydro 1 is a storage hydro");
+        reservation
+            .place_lag(0, &mut row, 2, &[2.1])
+            .expect("hydro 2 is a storage hydro");
+
+        // Lag-major: depth 1 over (slot 0, slot 1, slot 2), then depth 2.
+        assert_eq!(row, vec![10.0, 20.0, 30.0, 1.1, 2.1, 1.1, 1.2, 0.0, 1.2]);
     }
 
     /// The written lag slots' `(entity_type, entity_id, subindex)` identity is
@@ -3748,14 +3757,12 @@ mod tests {
     #[test]
     fn reserve_self_describes_the_declared_depth() {
         let manifest = vec![EntitySlot::storage(1, true), EntitySlot::storage(2, true)];
-        let cut_coefficients = vec![vec![1.0, 2.0]];
-        let cut_lag = vec![HashMap::new()];
 
-        let out = reserve_boundary_inflow_lag_slots(&manifest, &cut_coefficients, &cut_lag, 12)
-            .expect("reservation succeeds");
+        let reservation =
+            reserve_boundary_inflow_lag_slots(&manifest, 12).expect("reservation succeeds");
 
-        let max_lag_subindex = out
-            .manifest
+        let max_lag_subindex = reservation
+            .manifest()
             .iter()
             .filter(|s| s.entity_type == StateFamily::HydroInflowLag.code())
             .map(|s| s.subindex)
@@ -3763,7 +3770,12 @@ mod tests {
             .expect("lag slots exist");
         assert_eq!(max_lag_subindex, 12);
         // 2 storage + 2 hydros × 12 depths = 26.
-        assert_eq!(out.state_dimension, 26);
+        assert_eq!(reservation.state_dimension(), 26);
+        let mut row = vec![1.0, 2.0];
+        reservation
+            .widen(&mut row)
+            .expect("row has the manifest's length");
+        assert_eq!(row.len(), 26);
     }
 
     /// A keyed `pi_qafl` for a hydro with no storage slot is unplaceable — the
@@ -3771,12 +3783,16 @@ mod tests {
     #[test]
     fn reserve_rejects_coefficient_for_unknown_hydro() {
         let manifest = vec![EntitySlot::storage(1, true)];
-        let cut_coefficients = vec![vec![1.0]];
-        let mut keyed: HashMap<i32, Vec<f64>> = HashMap::new();
-        keyed.insert(7, vec![0.5]); // hydro 7 has no storage slot
-        let cut_lag = vec![keyed];
+        let reservation =
+            reserve_boundary_inflow_lag_slots(&manifest, 2).expect("reservation succeeds");
+        let mut row = vec![1.0];
+        reservation
+            .widen(&mut row)
+            .expect("row has the manifest's length");
 
-        let err = reserve_boundary_inflow_lag_slots(&manifest, &cut_coefficients, &cut_lag, 2)
+        // hydro 7 has no storage slot
+        let err = reservation
+            .place_lag(0, &mut row, 7, &[0.5])
             .expect_err("unplaceable term must reject");
         assert!(
             format!("{err}").contains("hydro 7"),
@@ -3788,12 +3804,16 @@ mod tests {
     #[test]
     fn reserve_rejects_depth_beyond_declared() {
         let manifest = vec![EntitySlot::storage(1, true)];
-        let cut_coefficients = vec![vec![1.0]];
-        let mut keyed: HashMap<i32, Vec<f64>> = HashMap::new();
-        keyed.insert(1, vec![0.1, 0.2, 0.3]); // depth 3 > N=2
-        let cut_lag = vec![keyed];
+        let reservation =
+            reserve_boundary_inflow_lag_slots(&manifest, 2).expect("reservation succeeds");
+        let mut row = vec![1.0];
+        reservation
+            .widen(&mut row)
+            .expect("row has the manifest's length");
 
-        let err = reserve_boundary_inflow_lag_slots(&manifest, &cut_coefficients, &cut_lag, 2)
+        // depth 3 > N=2
+        let err = reservation
+            .place_lag(0, &mut row, 1, &[0.1, 0.2, 0.3])
             .expect_err("depth beyond N must reject");
         assert!(format!("{err}").contains("exceeding"), "{err}");
     }
@@ -3802,10 +3822,8 @@ mod tests {
     #[test]
     fn reserve_rejects_manifest_without_leading_storage() {
         let manifest = vec![anticipated_slot(9, 0)];
-        let cut_coefficients = vec![vec![1.0]];
-        let cut_lag = vec![HashMap::new()];
 
-        let err = reserve_boundary_inflow_lag_slots(&manifest, &cut_coefficients, &cut_lag, 1)
+        let err = reserve_boundary_inflow_lag_slots(&manifest, 1)
             .expect_err("no leading storage must reject");
         assert!(format!("{err}").contains("HydroStorage"), "{err}");
     }
@@ -3815,12 +3833,15 @@ mod tests {
     #[test]
     fn reserve_rejects_coefficient_manifest_length_mismatch() {
         let manifest = vec![EntitySlot::storage(1, true), EntitySlot::storage(2, true)];
-        let cut_coefficients = vec![vec![1.0]]; // len 1, manifest len 2
-        let cut_lag = vec![HashMap::new()];
+        let reservation =
+            reserve_boundary_inflow_lag_slots(&manifest, 1).expect("reservation succeeds");
+        let mut row = vec![1.0]; // len 1, manifest len 2
 
-        let err = reserve_boundary_inflow_lag_slots(&manifest, &cut_coefficients, &cut_lag, 1)
+        let err = reservation
+            .widen(&mut row)
             .expect_err("length mismatch must reject");
         assert!(format!("{err}").contains("positionally aligned"), "{err}");
+        assert_eq!(row, vec![1.0], "a refused row is left as given");
     }
 
     /// `inflow_lag_depth == 0` is a misuse: the caller reserves only for a
@@ -3828,11 +3849,7 @@ mod tests {
     #[test]
     fn reserve_rejects_zero_depth() {
         let manifest = vec![EntitySlot::storage(1, true)];
-        let cut_coefficients = vec![vec![1.0]];
-        let cut_lag = vec![HashMap::new()];
 
-        assert!(
-            reserve_boundary_inflow_lag_slots(&manifest, &cut_coefficients, &cut_lag, 0).is_err()
-        );
+        assert!(reserve_boundary_inflow_lag_slots(&manifest, 0).is_err());
     }
 }

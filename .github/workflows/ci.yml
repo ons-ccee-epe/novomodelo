@@ -352,9 +352,10 @@ jobs:
         run: python3 scripts/rebrand/rebrand.py check
       - name: Test the rename and CI tools
         run: |
-          python3 -m pip install --quiet pytest pyarrow
+          python3 -m pip install --quiet pytest pyarrow numpy==2.5.5
           python3 -m pytest -q -p no:cacheprovider scripts/rebrand
           python3 -m pytest -q -p no:cacheprovider scripts/ci/test_differential_compare.py
+          python3 -m pytest scripts/gen/test_statistics_oracle.py -q
       - name: Advisory — code-quality hotspot report
         # ADVISORY: always exits 0. Prints a ranked "where to act first" table
         # (churn x size x suppression density x in-body banners) to the job log.

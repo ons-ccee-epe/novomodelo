@@ -18,6 +18,7 @@ use novomodelo_io::config::{
     InflowResidualDistribution, SimulationSelection, StoppingRuleConfig, TrainingSelection,
 };
 use novomodelo_io::test_support::{producer_block_defaults, stage_cuts_payload_defaults};
+use novomodelo_sddp::scenario_result_channel;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::mpsc;
@@ -227,7 +228,7 @@ impl SolverInterface for MockSolver {
 }
 
 #[allow(clippy::cast_possible_wrap)]
-fn make_stochastic_context(n_stages: usize, n_openings: usize) -> StochasticContext {
+fn make_system_with(n_stages: usize, n_openings: usize) -> novomodelo_core::System {
     use novomodelo_core::entities::hydro::{HydroGenerationModel, HydroPenalties};
     use novomodelo_core::scenario::InflowModel;
 
@@ -324,14 +325,18 @@ fn make_stochastic_context(n_stages: usize, n_openings: usize) -> StochasticCont
 
     let correlation = default_correlation_model();
 
-    let system = SystemBuilder::new()
+    SystemBuilder::new()
         .buses(vec![bus])
         .hydros(vec![hydro])
         .stages(stages)
         .inflow_models(inflow_models)
         .correlation(correlation)
         .build()
-        .unwrap();
+        .unwrap()
+}
+
+fn make_stochastic_context(n_stages: usize, n_openings: usize) -> StochasticContext {
+    let system = make_system_with(n_stages, n_openings);
 
     build_stochastic_context(
         &system,
@@ -507,110 +512,7 @@ fn make_config() -> Config {
 }
 
 fn make_system() -> novomodelo_core::System {
-    use novomodelo_core::entities::hydro::{HydroGenerationModel, HydroPenalties};
-    use novomodelo_core::scenario::InflowModel;
-
-    let bus = default_bus();
-    let hydro = make_hydro(
-        EntityId(1),
-        HydroSpec {
-            name: "H1".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId(0),
-            downstream_id: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 100.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 100.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: HydroPenalties {
-                spillage_cost: 0.0,
-                diversion_cost: 0.0,
-                turbined_cost: 0.0,
-                storage_violation_below_cost: 0.0,
-                filling_target_violation_cost: 0.0,
-                turbined_violation_below_cost: 0.0,
-                outflow_violation_below_cost: 0.0,
-                outflow_violation_above_cost: 0.0,
-                generation_violation_below_cost: 0.0,
-                fpha_violation_cost: 0.0,
-                evaporation_violation_cost: 0.0,
-                water_withdrawal_violation_cost: 0.0,
-                water_withdrawal_violation_pos_cost: 0.0,
-                water_withdrawal_violation_neg_cost: 0.0,
-                evaporation_violation_pos_cost: 0.0,
-                evaporation_violation_neg_cost: 0.0,
-                inflow_nonnegativity_cost: 1000.0,
-            },
-            ..Default::default()
-        },
-    );
-
-    let stages: Vec<_> = (0..2usize)
-        .map(|idx| {
-            make_stage(
-                idx,
-                StageSpec {
-                    start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-                    end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-                    season_id: Some(0),
-                    blocks: vec![Block {
-                        index: 0,
-                        name: "S".to_string(),
-                        duration_hours: 744.0,
-                    }],
-                    block_mode: BlockMode::Parallel,
-                    state_config: StageStateConfig {
-                        storage: true,
-                        inflow_lags: false,
-                    },
-                    risk_config: StageRiskConfig::Expectation,
-                    scenario_config: ScenarioSourceConfig {
-                        branching_factor: 1,
-                        noise_method: NoiseMethod::Saa,
-                    },
-                    ..Default::default()
-                },
-            )
-        })
-        .collect();
-
-    let inflow_models: Vec<InflowModel> = (0..2usize)
-        .map(|i| InflowModel {
-            hydro_id: EntityId(1),
-            stage_id: i as i32,
-            mean_m3s: 100.0,
-            std_m3s: 30.0,
-            ar_coefficients: vec![],
-            residual_std_ratio: 1.0,
-            annual: None,
-        })
-        .collect();
-
-    let correlation = default_correlation_model();
-
-    SystemBuilder::new()
-        .buses(vec![bus])
-        .hydros(vec![hydro])
-        .stages(stages)
-        .inflow_models(inflow_models)
-        .correlation(correlation)
-        .build()
-        .unwrap()
+    make_system_with(2, 1)
 }
 
 #[test]
@@ -780,7 +682,7 @@ fn train_simulate_write_cycle() {
 
     let entity_counts = default_single_hydro_entity_counts();
 
-    let (result_tx, result_rx) = mpsc::sync_channel(4);
+    let (result_tx, result_rx) = scenario_result_channel(4);
 
     let io_thread = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -850,7 +752,6 @@ fn train_simulate_write_cycle() {
     let sim_output = SimulationOutput {
         n_scenarios: 2,
         completed: 2,
-        failed: 0,
         total_time_ms: 0,
         cost: None,
         solve_stats: MetadataSimulationSolveStats::default(),
@@ -1299,7 +1200,7 @@ fn simulation_min_outflow_slack_extracted_from_primal() {
     let block_hours_per_stage = vec![vec![total_hours]; n_stages];
     let hydro_productivities_per_stage = vec![vec![1.0]; n_stages];
 
-    let (result_tx, result_rx) = mpsc::sync_channel(4);
+    let (result_tx, result_rx) = scenario_result_channel(4);
 
     let io_thread = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -1504,7 +1405,7 @@ fn enumerated_census_k1_matches_sampled_single_scenario() {
                 &stage_ctx,
                 WorkspaceSizing::default(),
             )];
-            let (result_tx, result_rx) = mpsc::sync_channel(4);
+            let (result_tx, result_rx) = scenario_result_channel(4);
             simulate(
                 &mut sim_workspaces,
                 &stage_ctx,
@@ -1661,7 +1562,7 @@ fn run_census<C: Communicator>(setup: &StudySetup, comm: &C, n_threads: usize) -
         .collect();
 
     let n_scenarios = setup.simulation_config().n_scenarios.max(1) as usize;
-    let (result_tx, result_rx) = mpsc::sync_channel(n_scenarios);
+    let (result_tx, result_rx) = scenario_result_channel(n_scenarios);
     let sim_run_result = setup
         .simulate(&mut pool.workspaces, comm, &result_tx, None, None, &[])
         .expect("census simulate must succeed");
@@ -1763,7 +1664,7 @@ fn run_census_with_bases<C: Communicator>(
         .collect();
 
     let n_scenarios = setup.simulation_config().n_scenarios.max(1) as usize;
-    let (result_tx, result_rx) = mpsc::sync_channel(n_scenarios);
+    let (result_tx, result_rx) = scenario_result_channel(n_scenarios);
     let sim_run_result = setup
         .simulate(
             &mut pool.workspaces,
@@ -2307,8 +2208,7 @@ fn census_output_is_bit_identical_across_thread_counts() {
         ));
     }
 
-    for n_threads in [2usize, 4] {
-        let idx = if n_threads == 2 { 1 } else { 2 };
+    for (idx, n_threads) in [(1, 2), (2, 4)] {
         assert_eq!(
             summaries[idx], summaries[0],
             "mean_cost/std_cost bit patterns must be identical between threads=1 and \
@@ -2408,7 +2308,7 @@ fn warm_4ree_solves_meet_every_row() {
         .create_workspace_pool(&StubComm, 1, ActiveSolver::new)
         .expect("workspace pool");
     let n_scenarios = setup.simulation_config().n_scenarios.max(1) as usize;
-    let (result_tx, result_rx) = mpsc::sync_channel(n_scenarios);
+    let (result_tx, result_rx) = scenario_result_channel(n_scenarios);
     let drain = std::thread::spawn(move || result_rx.into_iter().count());
     let simulation = setup
         .simulate(
@@ -2447,7 +2347,7 @@ fn warm_4ree_solves_meet_every_row() {
 }
 
 mod compact_simulation_outputs {
-    use std::sync::mpsc;
+    use novomodelo_sddp::scenario_result_channel;
 
     use novomodelo_io::Config;
     use novomodelo_io::config::{
@@ -2472,7 +2372,7 @@ mod compact_simulation_outputs {
         let mut pool = setup
             .create_workspace_pool(&StubComm, 1, ActiveSolver::new)
             .expect("workspace pool");
-        let (result_tx, result_rx) = mpsc::sync_channel(NUM_SCENARIOS as usize);
+        let (result_tx, result_rx) = scenario_result_channel(NUM_SCENARIOS as usize);
         setup
             .simulate(&mut pool.workspaces, &StubComm, &result_tx, None, None, &[])
             .expect("simulate must succeed");
@@ -2797,8 +2697,8 @@ mod duals_export {
         PolicyCheckpoint, PolicyCutRecord, StageCutsPayload, parse_fpha_hyperplanes,
         read_policy_checkpoint, write_fpha_hyperplanes, write_policy_checkpoint,
     };
+    use novomodelo_sddp::scenario_result_channel;
     use std::collections::BTreeMap;
-    use std::sync::mpsc;
 
     use novomodelo_sddp::indexer::{BlockIdx, ThermalSys};
     use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadKind, check_full_fcf_load};
@@ -3290,7 +3190,7 @@ mod duals_export {
         let mut pool = setup
             .create_workspace_pool(&StubComm, 1, ActiveSolver::new)
             .expect("workspace pool");
-        let (result_tx, result_rx) = mpsc::sync_channel(1);
+        let (result_tx, result_rx) = scenario_result_channel(1);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(

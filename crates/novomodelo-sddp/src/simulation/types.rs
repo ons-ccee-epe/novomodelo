@@ -133,7 +133,7 @@ pub struct SimulationHydroResult {
     /// Incremental (local) inflow in m³/s: the raw PAR value, which may be negative.
     pub incremental_inflow_m3s: Option<f64>,
     /// Total inflow of the plant in the block in m³/s.
-    pub inflow_m3s: Option<f64>,
+    pub total_inflow_m3s: Option<f64>,
     /// Reservoir storage at the start of the block in hm³.
     pub storage_initial_hm3: Option<f64>,
     /// Reservoir storage at the end of the block in hm³.
@@ -490,8 +490,8 @@ pub struct SimulationTransitSeedResult {
 /// Generic constraint violation for one (stage, block, constraint) tuple.
 ///
 /// Corresponds to one row in the violations/generic output schema
-/// (output-schemas.md SS5.11). Only entries with non-zero slack values
-/// are included.
+/// (output-schemas.md SS5.11). A stage has one record per generic-constraint row, and a
+/// row whose slack is zero, or that has no slack, is included with zero values.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SimulationGenericViolationResult {
     /// Stage index (0-based).
@@ -654,8 +654,7 @@ pub struct SimulationStageResult {
     /// Empty if no travel-time arc is declared (`n_buckets == 0`).
     pub transit_buckets: Vec<SimulationTransitBucketResult>,
     /// Generic constraint violation records for this stage.
-    /// Empty if no generic constraints exist or no violations occurred.
-    /// Only non-zero violations are included.
+    /// Empty if no generic constraints exist.
     pub generic_violations: Vec<SimulationGenericViolationResult>,
     /// Generic constraint activation records for this stage, one per row its solve bounds.
     pub generic_activation: Vec<SimulationGenericActivationResult>,
@@ -696,7 +695,7 @@ pub struct ScenarioCategoryCosts {
 ///
 /// Payload type of the bounded channel connecting simulation threads to the
 /// background I/O thread (SS6.1); at most `channel_capacity` instances exist at
-/// once (SS3.3). Must be `Send` — pinned by the `assert_send` static check below.
+/// once (SS3.3), and the channel also bounds their bytes. Must be `Send` — pinned by the `assert_send` static check below.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(any(test, feature = "test-support"), derive(Clone))]
 pub struct SimulationScenarioResult {
@@ -726,6 +725,45 @@ pub struct SimulationScenarioResult {
     /// input, one entry per declared arc's upstream hydro per emitted window.
     /// Empty when the study declares no travel-time arc.
     pub transit_seed: Vec<SimulationTransitSeedResult>,
+}
+
+impl SimulationScenarioResult {
+    /// Bytes the record holds: the struct plus the allocated capacity of
+    /// `stages`, `transit_seed` and every vector of every stage.
+    pub(crate) fn size_bytes(&self) -> usize {
+        #[allow(clippy::ptr_arg, reason = "the capacity is a property of the Vec")]
+        fn capacity_bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+
+        let stages: usize = self
+            .stages
+            .iter()
+            .map(|s| {
+                capacity_bytes(&s.costs)
+                    + capacity_bytes(&s.hydros)
+                    + capacity_bytes(&s.hydro_bus_generation)
+                    + capacity_bytes(&s.thermals)
+                    + capacity_bytes(&s.exchanges)
+                    + capacity_bytes(&s.buses)
+                    + capacity_bytes(&s.pumping_stations)
+                    + capacity_bytes(&s.contracts)
+                    + capacity_bytes(&s.non_controllables)
+                    + capacity_bytes(&s.inflow_lags)
+                    + capacity_bytes(&s.transit_buckets)
+                    + capacity_bytes(&s.generic_violations)
+                    + capacity_bytes(&s.generic_activation)
+                    + capacity_bytes(&s.fpha_active_planes)
+                    + capacity_bytes(&s.cut_weights)
+                    + capacity_bytes(&s.anticipated_lanes)
+                    + capacity_bytes(&s.anticipated_in_transit)
+            })
+            .sum();
+        size_of::<Self>()
+            + capacity_bytes(&self.stages)
+            + capacity_bytes(&self.transit_seed)
+            + stages
+    }
 }
 
 /// Aggregate simulation statistics computed after all scenarios complete.
@@ -759,6 +797,11 @@ mod tests {
         SimulationNonControllableResult, SimulationPumpingResult, SimulationScenarioResult,
         SimulationStageResult, SimulationSummary, SimulationThermalResult,
         SimulationTransitBucketResult,
+    };
+    use super::{
+        SimulationAnticipatedInTransitResult, SimulationAnticipatedLaneResult,
+        SimulationCutWeightResult, SimulationFphaActivePlaneResult,
+        SimulationGenericActivationResult, SimulationTransitSeedResult,
     };
 
     #[test]
@@ -829,7 +872,7 @@ mod tests {
             diverted_inflow_m3s: None,
             diverted_outflow_m3s: None,
             incremental_inflow_m3s: Some(200.0),
-            inflow_m3s: Some(200.0),
+            total_inflow_m3s: Some(200.0),
             storage_initial_hm3: Some(500.0),
             storage_final_hm3: Some(480.0),
             generation_mw: Some(50.0),
@@ -892,7 +935,7 @@ mod tests {
             diverted_inflow_m3s: Some(10.0),
             diverted_outflow_m3s: Some(8.0),
             incremental_inflow_m3s: Some(300.0),
-            inflow_m3s: Some(310.0),
+            total_inflow_m3s: Some(310.0),
             storage_initial_hm3: Some(600.0),
             storage_final_hm3: Some(590.0),
             generation_mw: Some(65.0),
@@ -1312,6 +1355,68 @@ mod tests {
 
         assert_eq!(result.scenario_id, 42);
         assert_eq!(result.stages.len(), 12);
+    }
+
+    #[test]
+    fn size_bytes_counts_the_struct_and_the_capacity_of_every_vec() {
+        let stage = SimulationStageResult {
+            stage_id: 0,
+            node_id: NodeId(0),
+            costs: Vec::with_capacity(1),
+            hydros: Vec::with_capacity(2),
+            hydro_bus_generation: Vec::with_capacity(3),
+            thermals: Vec::with_capacity(4),
+            exchanges: Vec::with_capacity(5),
+            buses: Vec::with_capacity(6),
+            pumping_stations: Vec::with_capacity(7),
+            contracts: Vec::with_capacity(8),
+            non_controllables: Vec::with_capacity(9),
+            inflow_lags: Vec::with_capacity(10),
+            transit_buckets: Vec::with_capacity(11),
+            generic_violations: Vec::with_capacity(12),
+            generic_activation: Vec::with_capacity(13),
+            fpha_active_planes: Vec::with_capacity(14),
+            cut_weights: Vec::with_capacity(15),
+            anticipated_lanes: Vec::with_capacity(16),
+            anticipated_in_transit: Vec::with_capacity(17),
+        };
+        let mut stages = Vec::with_capacity(3);
+        stages.push(stage);
+        let result = SimulationScenarioResult {
+            scenario_id: 0,
+            total_cost: 0.0,
+            per_category_costs: ScenarioCategoryCosts {
+                resource_cost: 0.0,
+                recourse_cost: 0.0,
+                violation_cost: 0.0,
+                regularization_cost: 0.0,
+                imputed_cost: 0.0,
+            },
+            stages,
+            transit_seed: Vec::with_capacity(2),
+        };
+
+        let expected = size_of::<SimulationScenarioResult>()
+            + 3 * size_of::<SimulationStageResult>()
+            + 2 * size_of::<SimulationTransitSeedResult>()
+            + size_of::<SimulationCostResult>()
+            + 2 * size_of::<SimulationHydroResult>()
+            + 3 * size_of::<SimulationHydroBusResult>()
+            + 4 * size_of::<SimulationThermalResult>()
+            + 5 * size_of::<SimulationExchangeResult>()
+            + 6 * size_of::<SimulationBusResult>()
+            + 7 * size_of::<SimulationPumpingResult>()
+            + 8 * size_of::<SimulationContractResult>()
+            + 9 * size_of::<SimulationNonControllableResult>()
+            + 10 * size_of::<SimulationInflowLagResult>()
+            + 11 * size_of::<SimulationTransitBucketResult>()
+            + 12 * size_of::<SimulationGenericViolationResult>()
+            + 13 * size_of::<SimulationGenericActivationResult>()
+            + 14 * size_of::<SimulationFphaActivePlaneResult>()
+            + 15 * size_of::<SimulationCutWeightResult>()
+            + 16 * size_of::<SimulationAnticipatedLaneResult>()
+            + 17 * size_of::<SimulationAnticipatedInTransitResult>();
+        assert_eq!(result.size_bytes(), expected);
     }
 
     #[test]

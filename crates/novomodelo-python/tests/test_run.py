@@ -109,7 +109,6 @@ def test_run_replay_selection_simulates_each_external_scenario_once(
     assert result["simulation"] == {
         "n_scenarios": library_size,
         "completed": library_size,
-        "failed": 0,
     }
     costs = novomodelo.results.load_simulation(output_dir)["costs"]
     assert {row["scenario_id"] for row in costs} == set(range(library_size))
@@ -261,9 +260,7 @@ def test_run_config_overrides_unsupported_value_raises_value_error(
 def test_run_dict_keys_stable(tmp_path: pathlib.Path) -> None:
     """run() returns exactly the public 11-key dict with the full simulation block.
 
-    Guards the single-execution-path reimplementation: the public surface of
-    novomodelo.run.run (its return-dict key set and the simulation sub-dict) must be
-    byte-for-byte the same as before the collapse onto the Study lifecycle.
+    The simulation block holds the dispatched and completed counts.
     """
     import novomodelo.run
 
@@ -289,7 +286,6 @@ def test_run_dict_keys_stable(tmp_path: pathlib.Path) -> None:
     assert result["simulation"] == {
         "n_scenarios": 100,
         "completed": 100,
-        "failed": 0,
     }, "simulation block must report all 100 scenarios completed"
 
 

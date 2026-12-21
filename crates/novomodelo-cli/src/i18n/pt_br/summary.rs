@@ -455,8 +455,8 @@ impl SummaryText for PtBr {
         format!("({n_scenarios} {scenario_word})")
     }
 
-    fn simulation_completed_failed(&self, completed: u32, failed: u32) -> String {
-        format!("  Concluídos: {completed}  Com falha: {failed}")
+    fn simulation_completed(&self, completed: u32) -> String {
+        format!("  Concluídos: {completed}")
     }
 
     fn simulation_expected_cost(&self, mean: f64, ci95: f64, std_dev: f64) -> String {
@@ -495,6 +495,7 @@ impl SummaryText for PtBr {
     }
 
     const OUTPUT_WRITTEN_LABEL: &'static str = "Saída gravada em";
+    const STATISTICS_WRITTEN_LABEL: &'static str = "Estatísticas gravadas em";
 
     fn output_write_duration(&self, write_secs: f64) -> String {
         format!("({}s)", self.num_fixed(write_secs, 1))

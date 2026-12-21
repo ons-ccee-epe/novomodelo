@@ -1,8 +1,9 @@
 //! Rewrites, in place, a directory holding a copy of
-//! `examples/deterministic/d56-external-authoritative` into a deck whose
-//! external inflow and load libraries hold 3 scenarios per stage against 5
-//! openings, so the external clamp leaves 3 openings per stage, trained with 3
-//! forward passes.
+//! `examples/deterministic/d56-external-authoritative`.
+//! [`write_external_libraries`] writes external inflow and load libraries that
+//! hold 3 scenarios per stage, and [`write_varying_external_deck`] writes them
+//! against 5 openings per stage, so the external clamp leaves 3 openings per
+//! stage, trained with 3 forward passes.
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -31,6 +32,10 @@ pub fn write_varying_external_deck(case: &Path) {
     edit_json(&case.join("config.json"), |config| {
         config["training"]["selection"]["forward_passes"] = json!(3);
     });
+    write_external_libraries(case);
+}
+
+pub fn write_external_libraries(case: &Path) {
     let scenarios = case.join("scenarios");
     write_external_library(
         &scenarios.join("external_inflow_scenarios.parquet"),

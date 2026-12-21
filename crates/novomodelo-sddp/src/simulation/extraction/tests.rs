@@ -306,7 +306,7 @@ fn hydros_hold_each_column_on_its_stage_row_or_block_rows() {
                 "evaporation_violation_neg_m3s" => primal[evap.f_evap_plus_col],
                 "diverted_inflow_m3s" => primal[geom.diversion.start + k + b],
                 "diverted_outflow_m3s" => primal[geom.diversion.start + b],
-                "incremental_inflow_m3s" | "inflow_m3s" => INFLOW,
+                "incremental_inflow_m3s" | "total_inflow_m3s" => INFLOW,
                 "storage_initial_hm3" => storage(true),
                 "storage_final_hm3" => storage(false),
                 "generation_mw" => primal[geom.generation.start + b],
@@ -1342,10 +1342,10 @@ fn hydro_rows_report_the_total_inflow_of_the_term_table() {
             total
         };
         assert_eq!(
-            held(row.inflow_m3s).to_bits(),
+            held(row.total_inflow_m3s).to_bits(),
             total.to_bits(),
-            "hydro {h} block {blk}: inflow_m3s is {}, the term table gives {total}",
-            held(row.inflow_m3s)
+            "hydro {h} block {blk}: total_inflow_m3s is {}, the term table gives {total}",
+            held(row.total_inflow_m3s)
         );
         assert_eq!(
             hydro_stage_value(&result.hydros, h as i32, |r| r.incremental_inflow_m3s).to_bits(),

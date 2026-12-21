@@ -20,8 +20,8 @@
 // seam from `common::builders` — a no-op today, not dead code.
 #![allow(clippy::needless_update)]
 
+use novomodelo_sddp::scenario_result_channel;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::mpsc;
 
 use chrono::NaiveDate;
 use novomodelo_core::{
@@ -517,7 +517,7 @@ fn simulate_fixture(
     fx: &Fixture,
     fcf: &FutureCostFunction,
 ) -> Result<Vec<novomodelo_sddp::SimulationScenarioResult>, novomodelo_sddp::SimulationError> {
-    let (result_tx, result_rx) = mpsc::sync_channel(32);
+    let (result_tx, result_rx) = scenario_result_channel(32);
 
     let collector_thread = std::thread::spawn(move || {
         let mut all_results = Vec::new();
@@ -1793,7 +1793,7 @@ mod water_balance_closure {
                         turbined: column("turbined_m3s", i),
                         spillage: column("spillage_m3s", i),
                         z: column("incremental_inflow_m3s", i),
-                        inflow: column("inflow_m3s", i),
+                        inflow: column("total_inflow_m3s", i),
                         slack: column("inflow_nonnegativity_slack_m3s", i),
                         evaporation: column("evaporation_m3s", i),
                         withdrawal_pos: column("water_withdrawal_violation_pos_m3s", i),
@@ -1838,7 +1838,7 @@ mod water_balance_closure {
                     release: value("turbined_m3s", |r| r.turbined)
                         + value("spillage_m3s", |r| r.spillage),
                     z: value("incremental_inflow_m3s", |r| r.z),
-                    inflow: value("inflow_m3s", |r| r.inflow),
+                    inflow: value("total_inflow_m3s", |r| r.inflow),
                     slack: value("inflow_nonnegativity_slack_m3s", |r| r.slack),
                     evaporation: row
                         .evaporation
@@ -2028,7 +2028,7 @@ mod water_balance_closure {
         );
     }
 
-    /// derived: the balance closes with `inflow_m3s` as its whole inflow side, and under
+    /// derived: the balance closes with `total_inflow_m3s` as its whole inflow side, and under
     /// `truncation` a headwater plant's total inflow is `max(z, 0)`.
     #[test]
     fn the_written_inflow_closes_the_water_balance() {

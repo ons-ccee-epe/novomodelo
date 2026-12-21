@@ -15,7 +15,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use novomodelo_comm::{BackendKind, CommError, Communicator, create_communicator};
+use novomodelo_comm::{BackendKind, Communicator, create_communicator};
 use novomodelo_core::{System, TrainingEvent};
 use novomodelo_io::Config;
 use novomodelo_io::config::{
@@ -496,10 +496,9 @@ fn a_failed_periodic_write_on_the_world_leaves_the_last_whole_checkpoint_and_a_p
         assert!(
             matches!(
                 outcome.error,
-                Some(SddpError::Communication(CommError::CollectiveFailed {
-                    operation: "reconcile_error_flag",
-                    ..
-                }))
+                Some(SddpError::PeerFailed {
+                    operation: "reconcile_error_flag"
+                })
             ),
             "rank {rank}: {:?}",
             outcome.error

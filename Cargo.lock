@@ -1240,6 +1240,7 @@ version = "0.23.2"
 dependencies = [
  "arrow",
  "chrono",
+ "criterion",
  "csv",
  "flatbuffers",
  "gethostname",

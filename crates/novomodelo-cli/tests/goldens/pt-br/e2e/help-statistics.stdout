@@ -1,0 +1,42 @@
+Reconstrói as árvores de estatísticas de um diretório de execução existente, sem resolver
+
+Uso: novomodelo statistics [OPTIONS] <CASE_DIR>
+
+Argumentos:
+  <CASE_DIR>
+          Caminho do diretório do caso a partir do qual a execução foi feita
+
+Opções:
+      --color <COLOR>
+          Controla a saída colorida ANSI no stdout e no stderr.
+          
+          `always` força a ativação da cor (útil com `mpiexec`, que encaminha a saída por um canal que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.
+          
+          Valores possíveis:
+          - auto:   Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)
+          - always: Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY
+          - never:  Nunca emite sequências de escape de cor ANSI
+          
+          [padrão: auto]
+
+      --output <DIR>
+          Diretório da execução cujas árvores de estatísticas são reconstruídas (padrão: `<CASE_DIR>/output/`)
+
+      --quiet
+          Suprime as linhas de fontes ignoradas e as linhas de tempo, de modo que o stdout fica vazio. Os erros continuam indo para o stderr
+
+      --threads <THREADS>
+          Threads de trabalho da etapa de estatísticas. O padrão é 1 quando a opção é omitida
+
+      --comm-backend <COMM_BACKEND>
+          Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado por um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força a execução em processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado por um lançador MPI).
+          
+          Valores possíveis:
+          - auto:  Detecção automática (padrão): o backend MPI quando iniciado por um lançador MPI (`mpiexec`/`mpirun`/`srun`); caso contrário, o backend local
+          - local: Backend local de processo único
+          - mpi:   Backend MPI; requer que o binário tenha sido compilado com a feature `mpi`
+          
+          [padrão: auto]
+
+  -h, --help
+          Imprime a ajuda (veja um resumo com '-h')

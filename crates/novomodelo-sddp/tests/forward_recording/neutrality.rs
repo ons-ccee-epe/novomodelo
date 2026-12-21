@@ -12,6 +12,7 @@ use novomodelo_io::output::ExportedIterations;
 use novomodelo_sddp::SimulationScenarioResult;
 use novomodelo_sddp::StudySetup;
 use novomodelo_sddp::forward::ForwardRecorder;
+use novomodelo_sddp::scenario_result_channel;
 use novomodelo_sddp::test_support::attach_forward_recorder;
 use novomodelo_solver::ActiveSolver;
 
@@ -111,7 +112,7 @@ fn train_and_simulate(mut setup: StudySetup, n_threads: usize, record: bool) -> 
         let mut workspaces = setup
             .create_workspace_pool(&comm, n_threads, ActiveSolver::new)
             .unwrap();
-        let (result_tx, result_rx) = sync_channel(CHANNEL_CAPACITY);
+        let (result_tx, result_rx) = scenario_result_channel(CHANNEL_CAPACITY);
         let collect = thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(

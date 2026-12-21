@@ -96,7 +96,7 @@ pub use lp::builder::StageTemplates;
 pub use novomodelo_io::scenarios::estimation::{
     CorrelationOrigin, EstimationPath, EstimationReport, HistoryEstimate, estimate_from_history,
 };
-pub use policy::policy_export::{ReservedInflowLagLayout, reserve_boundary_inflow_lag_slots};
+pub use policy::policy_export::{InflowLagReservation, reserve_boundary_inflow_lag_slots};
 pub use policy::policy_load::{
     BoundaryInjection, BoundaryLoadRequest, BoundaryReconciliation, FullFcf, PolicyLoadKind,
     PolicyLoadProof, PolicyStageManifest, StoredBasisLoad, StoredBasisMisfit, UnusedStoredBases,
@@ -135,8 +135,10 @@ pub use setup::{
     study_horizon_end, validate_generic_constraint_parameters,
 };
 pub use simulation::{
-    ScenarioCategoryCosts, SimulationError, SimulationHydroResult, SimulationScenarioResult,
-    SimulationStageResult, SimulationSummary, SimulationWeighting, aggregate_simulation, simulate,
+    ScenarioCategoryCosts, ScenarioResultIter, ScenarioResultReceiver, ScenarioResultSender,
+    SimulationError, SimulationHydroResult, SimulationScenarioResult, SimulationStageResult,
+    SimulationSummary, SimulationWeighting, aggregate_simulation, scenario_result_channel,
+    simulate,
 };
 #[cfg(feature = "highs")]
 pub use solve::solver_phase::{BACKWARD_PROFILE, FORWARD_PROFILE, SIMULATION_PROFILE};

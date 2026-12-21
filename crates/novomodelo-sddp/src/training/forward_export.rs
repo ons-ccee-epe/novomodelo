@@ -16,9 +16,9 @@ use novomodelo_io::OutputError;
 use novomodelo_io::output::simulation_writer::ScenarioWritePayload;
 use novomodelo_io::output::{
     ExportedIterations, FORWARD_PASSES_ENTITY, ForwardPassExportMetadata, ForwardPassFamilySink,
-    ForwardPassPathRow, ForwardPassSummaryRow, remove_forward_pass_iteration,
-    scan_forward_pass_iterations, write_forward_pass_dictionary, write_forward_pass_metadata,
-    write_forward_pass_paths, write_forward_pass_summary,
+    ForwardPassPathRow, ForwardPassSummaryRow, prune_forward_pass_statistics,
+    remove_forward_pass_iteration, scan_forward_pass_iterations, write_forward_pass_dictionary,
+    write_forward_pass_metadata, write_forward_pass_paths, write_forward_pass_summary,
 };
 use novomodelo_stochastic::ClassDraws;
 
@@ -404,7 +404,8 @@ fn write_committed(
 /// `start_iteration` would itself have produced, and rewrites the key-on sidecars to match.
 /// Kept are the committed iterations up to `start_iteration` the selection still retains
 /// there; every other iteration, uncommitted ones included, is removed. A fresh start
-/// (`start_iteration` of 0) keeps none.
+/// (`start_iteration` of 0) keeps none. It also prunes the statistics tree derived from
+/// the export to the kept iterations.
 ///
 /// Every rank must call it, before the first iteration; only rank 0 touches the tree and
 /// holds the kept list in `progress.committed`.
@@ -412,7 +413,8 @@ fn write_committed(
 /// # Errors
 ///
 /// [`ForwardPassExportError::WriteFailed`] on rank 0 when the tree cannot be scanned, pruned
-/// or rewritten, and the peer failure from [`reconcile_error_flag`] on every other rank.
+/// or rewritten or the statistics tree cannot be pruned, and the peer failure from
+/// [`reconcile_error_flag`] on every other rank.
 pub(crate) fn prepare_export_tree<C: Communicator>(
     export: &ForwardPassExport,
     progress: &mut ExportProgress,
@@ -443,6 +445,7 @@ fn prune_to_resume_point(
             iteration <= start_iteration && export.iterations().retains(iteration, start_iteration)
         })
         .collect();
+    prune_forward_pass_statistics(output_dir, &kept).map_err(write_failed)?;
     for stale in scan.present.iter().filter(|stale| !kept.contains(stale)) {
         remove_forward_pass_iteration(output_dir, *stale).map_err(write_failed)?;
     }

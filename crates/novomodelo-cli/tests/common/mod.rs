@@ -19,6 +19,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use assert_cmd::prelude::*;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use varying_external_deck::edit_json;
+
 /// Spawns the `novomodelo` binary under test.
 pub fn novomodelo() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("novomodelo"))
@@ -361,4 +367,27 @@ pub fn write_supplied_correlation_case(case: &Path) {
 
     config.as_object_mut().unwrap().remove("exports");
     write_file(case, "config.json", &config.to_string());
+}
+
+/// A copy of the `1dtoy` case that trains two iterations of two forward passes and exports them.
+pub fn statistics_case(extra: impl FnOnce(&mut Value)) -> TempDir {
+    let case = TempDir::new().unwrap();
+    copy_dir_recursive(&case_dir("1dtoy"), case.path());
+    edit_json(&case.path().join("config.json"), |config| {
+        config["training"]["selection"]["forward_passes"] = json!(2);
+        config["training"]["stopping_rules"] = json!([{"type": "iteration_limit", "limit": 2}]);
+        config["simulation"]["selection"]["num_scenarios"] = json!(8);
+        config["exports"]["forward_passes"] =
+            json!({"iterations": {"method": "every", "interval_iterations": 1}});
+        extra(config);
+    });
+    case
+}
+
+pub fn run_case_into(case: &Path, out: &Path) {
+    novomodelo()
+        .args(["run", case.to_str().unwrap()])
+        .args(["--output", out.to_str().unwrap(), "--quiet"])
+        .assert()
+        .success();
 }

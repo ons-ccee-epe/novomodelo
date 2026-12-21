@@ -264,8 +264,8 @@ mod d17_signed_evaporation {
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
-    use std::sync::mpsc;
 
     use novomodelo_core::scenario::ScenarioSource;
     use novomodelo_sddp::{
@@ -348,8 +348,8 @@ mod d17_signed_evaporation {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("simulation workspace pool must build");
 
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         let local_costs = setup
@@ -488,8 +488,8 @@ mod d17_signed_evaporation {
 mod d41_energy_contracts_simulation {
     use novomodelo_io::config::SimulationSelection;
     use novomodelo_io::constraints::ScenarioLayer;
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
-    use std::sync::mpsc;
 
     use novomodelo_core::scenario::ScenarioSource;
     use novomodelo_io::config::SimulationConfig;
@@ -581,8 +581,8 @@ mod d41_energy_contracts_simulation {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
         setup
@@ -748,8 +748,8 @@ mod multi_resolution_integration {
     //! on the D30 case (6 monthly stages followed by 4 quarterly stages).
     use novomodelo_io::constraints::ScenarioLayer;
 
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
-    use std::sync::mpsc;
 
     use novomodelo_core::temporal::SeasonCycleType;
     use novomodelo_sddp::{
@@ -956,8 +956,8 @@ mod multi_resolution_integration {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("D30: workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
         // Drain the channel in a background thread to avoid blocking simulate().
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
@@ -1223,8 +1223,8 @@ mod decomp_integration {
     //! case (5 weekly stages + 1 monthly terminal stage).
     use novomodelo_io::constraints::ScenarioLayer;
 
+    use novomodelo_sddp::scenario_result_channel;
     use std::path::Path;
-    use std::sync::mpsc;
 
     use novomodelo_core::temporal::SeasonCycleType;
     use novomodelo_io::output::policy::write_policy_checkpoint;
@@ -1456,8 +1456,8 @@ mod decomp_integration {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (result_tx, result_rx) = mpsc::sync_channel(io_capacity);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
+        let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
         // Drain the channel in a background thread to avoid blocking simulate().
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());

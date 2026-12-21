@@ -41,9 +41,9 @@ pub fn reconcile_global_ok<C: Communicator>(
 ///
 /// # Errors
 ///
-/// Returns [`SddpError::Communication`] when the `allreduce` transport fails or
-/// when a peer failed while this rank did not; returns this rank's own error when
-/// it was the failing rank.
+/// Returns [`SddpError::Communication`] when the `allreduce` transport fails,
+/// [`SddpError::PeerFailed`] when a peer failed while this rank did not, and this
+/// rank's own error when it was the failing rank.
 pub(crate) fn reconcile_error_flag<C: Communicator>(
     local_ok: Result<(), SddpError>,
     comm: &C,
@@ -59,13 +59,7 @@ pub(crate) fn reconcile_error_flag<C: Communicator>(
 }
 
 fn peer_failure(operation: &'static str) -> SddpError {
-    SddpError::Communication(CommError::CollectiveFailed {
-        operation,
-        mpi_error_code: 0,
-        message: "a peer rank reported a local failure; failing this \
-                  phase on every rank in lockstep"
-            .to_string(),
-    })
+    SddpError::PeerFailed { operation }
 }
 
 /// Reconcile a rank-local `Result<T, SddpError>` across ranks before a lockstep
@@ -101,8 +95,9 @@ pub(crate) fn reconcile_result<T, C: Communicator>(
 ///
 /// # Errors
 ///
-/// Returns this rank's own error when it failed, or [`SddpError::Communication`]
-/// when the `allreduce` transport fails or a peer failed while this rank did not.
+/// Returns this rank's own error when it failed, [`SddpError::Communication`] when
+/// the `allreduce` transport fails, or [`SddpError::PeerFailed`] when a peer failed
+/// while this rank did not.
 pub(crate) fn reconcile_result_with_max<T, C: Communicator>(
     local: Result<T, SddpError>,
     local_max: f64,
@@ -425,7 +420,12 @@ mod tests {
         };
         let mut scratch = [0_i32];
         let out = reconcile_error_flag(Ok(()), &comm, &mut scratch);
-        assert!(matches!(out, Err(SddpError::Communication(_))));
+        assert!(matches!(
+            out,
+            Err(SddpError::PeerFailed {
+                operation: "reconcile_error_flag"
+            })
+        ));
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod tests {
         };
         let mut scratch = [0_i32];
         let rank0 = reconcile_result(Ok(dummy_forward_result()), &healthy, &mut scratch);
-        assert!(matches!(rank0, Err(SddpError::Communication(_))));
+        assert!(matches!(rank0, Err(SddpError::PeerFailed { .. })));
     }
 
     /// Backward-phase deadlock-freedom: both ranks return `Err` before `sync_level_records`' collective (avoiding deadlock).
@@ -535,7 +535,7 @@ mod tests {
         };
         let mut scratch = [0_i32];
         let rank0 = reconcile_result::<usize, _>(Ok(7), &healthy, &mut scratch);
-        assert!(matches!(rank0, Err(SddpError::Communication(_))));
+        assert!(matches!(rank0, Err(SddpError::PeerFailed { .. })));
     }
 
     /// Finalize deadlock-freedom: all ranks skip `broadcast_basis_cache` in lockstep when any rank errors.
@@ -549,7 +549,7 @@ mod tests {
         let mut scratch = [0_i32];
         assert!(matches!(
             reconcile_error_flag(Ok(()), &clean_peer_failed, &mut scratch),
-            Err(SddpError::Communication(_))
+            Err(SddpError::PeerFailed { .. })
         ));
 
         let erroring = ReconcileStub {
@@ -877,9 +877,14 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_with_max_healthy_peer_of_failing_rank_returns_err() {
+    fn the_max_reconcile_gives_a_healthy_peer_the_peer_failure() {
         let out = reconcile_result_with_max(Ok(7_usize), 12.0, &max_vote_peer(true, 30.0));
-        assert!(matches!(out, Err(SddpError::Communication(_))));
+        assert!(matches!(
+            out,
+            Err(SddpError::PeerFailed {
+                operation: "reconcile_result_with_max"
+            })
+        ));
     }
 
     #[test]

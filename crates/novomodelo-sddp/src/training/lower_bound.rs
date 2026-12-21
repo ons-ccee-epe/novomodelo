@@ -382,8 +382,10 @@ fn lb_aggregate_and_broadcast<C: Communicator>(
 /// - [`SddpError::Infeasible`] — a stage-0 opening LP is infeasible (a modelling
 ///   error; stage 0 should always be feasible via the penalty/recourse structure).
 /// - [`SddpError::Solver`] — LP solve failed for another reason.
+/// - [`SddpError::PeerFailed`] — rank 0 failed its stage-0 evaluation; the healthy
+///   ranks return it before the broadcast.
 /// - [`SddpError::Communication`] — the cross-rank reconcile or the broadcast to
-///   non-root ranks failed (a peer rank-0 failure surfaces here on the healthy ranks).
+///   non-root ranks failed.
 ///
 /// # Panics
 ///
@@ -1382,8 +1384,8 @@ mod tests {
             );
         }
 
-        // Rank 1 (non-root): its peer (rank 0) failed; the reconcile returns a
-        // peer-failure Communication error before rank 1 blocks at its broadcast.
+        // Rank 1 (non-root): its peer (rank 0) failed; the reconcile returns the
+        // peer failure before rank 1 blocks at its broadcast.
         {
             let fixture = SimpleLbFixture::new(
                 minimal_template(),
@@ -1424,8 +1426,8 @@ mod tests {
                 &comm,
             );
             assert!(
-                matches!(result, Err(SddpError::Communication(_))),
-                "non-root rank must return a peer-failure Communication error before its broadcast, got {result:?}"
+                matches!(result, Err(SddpError::PeerFailed { .. })),
+                "non-root rank must return the peer failure before its broadcast, got {result:?}"
             );
         }
     }

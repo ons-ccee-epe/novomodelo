@@ -3500,7 +3500,7 @@ mod tests {
         }) else {
             panic!("the rank without trials must return the peer's failure");
         };
-        assert!(matches!(error, SddpError::Communication(_)), "{error}");
+        assert!(matches!(error, SddpError::PeerFailed { .. }), "{error}");
         assert_eq!(
             peer.flags(),
             [0.0],

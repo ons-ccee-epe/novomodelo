@@ -7,8 +7,8 @@ use novomodelo_core::{EntityId, EntityLabel, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::validation::{DataReadKind, EntityLocator};
 use novomodelo_io::{
-    ConstraintReason, JsonSyntaxError, LoadError, OutputError, ParseDetail, SchemaReason,
-    StateFamily,
+    ConstraintReason, JsonSyntaxError, LoadError, NonFiniteColumn, OutputError, ParseDetail,
+    SchemaReason, StateFamily, StatisticsError,
 };
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
@@ -77,11 +77,13 @@ pub(super) fn par_order_detail_per_scheme() -> Vec<(&'static str, ParOrderDetail
     ]
     .into_iter()
     .map(|(name, scheme)| {
-        let detail = ParOrderDetail {
-            scheme,
-            ..par_order_detail_sample()
-        };
-        (name, detail)
+        (
+            name,
+            ParOrderDetail {
+                scheme,
+                ..par_order_detail_sample()
+            },
+        )
     })
     .collect()
 }
@@ -282,6 +284,164 @@ pub(super) fn load_error_samples() -> Vec<(&'static str, LoadError)> {
     ]
 }
 
+#[allow(clippy::too_many_lines)]
+pub(super) fn statistics_error_samples() -> Vec<(&'static str, StatisticsError)> {
+    let non_finite_columns = || {
+        vec![
+            NonFiniteColumn {
+                family: "buses".to_string(),
+                column: "load_mw".to_string(),
+                scenario_ids: vec![2],
+                count: 1,
+            },
+            NonFiniteColumn {
+                family: "hydros".to_string(),
+                column: "turbined_m3s".to_string(),
+                scenario_ids: vec![1, 4, 7],
+                count: 3,
+            },
+        ]
+    };
+    let path = || std::path::PathBuf::from("out/simulation/costs");
+    vec![
+        (
+            "StatisticsError::Io",
+            StatisticsError::Io {
+                path: path(),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
+            },
+        ),
+        (
+            "StatisticsError::Parquet",
+            StatisticsError::Parquet {
+                path: path(),
+                message: "invalid footer".to_string(),
+            },
+        ),
+        (
+            "StatisticsError::Write",
+            StatisticsError::Write(OutputError::io(
+                "out/statistics/costs.parquet",
+                std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
+            )),
+        ),
+        (
+            "StatisticsError::NonFiniteValues::Simulation",
+            StatisticsError::NonFiniteValues {
+                tree: std::path::PathBuf::from("out/simulation"),
+                iteration: None,
+                columns: non_finite_columns(),
+            },
+        ),
+        (
+            "StatisticsError::NonFiniteValues::ForwardIteration",
+            StatisticsError::NonFiniteValues {
+                tree: std::path::PathBuf::from("out/training/forward_passes"),
+                iteration: Some(2),
+                columns: non_finite_columns(),
+            },
+        ),
+        (
+            "StatisticsError::MixedWeights",
+            StatisticsError::MixedWeights { path: path() },
+        ),
+        (
+            "StatisticsError::CensusWeightSum",
+            StatisticsError::CensusWeightSum {
+                path: path(),
+                sum: 0.9,
+            },
+        ),
+        (
+            "StatisticsError::MissingScenarioFile::OneScenario",
+            StatisticsError::MissingScenarioFile {
+                iteration: None,
+                family: "costs".to_string(),
+                scenario_ids: vec![3],
+            },
+        ),
+        (
+            "StatisticsError::MissingScenarioFile::Scenarios",
+            StatisticsError::MissingScenarioFile {
+                iteration: None,
+                family: "costs".to_string(),
+                scenario_ids: vec![1, 3],
+            },
+        ),
+        (
+            "StatisticsError::MissingScenarioFile::OneForwardPass",
+            StatisticsError::MissingScenarioFile {
+                iteration: Some(2),
+                family: "costs".to_string(),
+                scenario_ids: vec![1],
+            },
+        ),
+        (
+            "StatisticsError::MissingScenarioFile::ForwardPasses",
+            StatisticsError::MissingScenarioFile {
+                iteration: Some(2),
+                family: "costs".to_string(),
+                scenario_ids: vec![1, 3],
+            },
+        ),
+        (
+            "StatisticsError::NoScenarioLeft",
+            StatisticsError::NoScenarioLeft { path: path() },
+        ),
+        (
+            "StatisticsError::DuplicateScenarioId",
+            StatisticsError::DuplicateScenarioId {
+                path: path(),
+                scenario_id: 3,
+            },
+        ),
+        (
+            "StatisticsError::NegativeScenarioId",
+            StatisticsError::NegativeScenarioId {
+                path: path(),
+                scenario_id: -1,
+            },
+        ),
+        (
+            "StatisticsError::UnexpectedSchema",
+            StatisticsError::UnexpectedSchema {
+                path: path(),
+                message: "column total_cost has type Utf8".to_string(),
+            },
+        ),
+        (
+            "StatisticsError::RowCountMismatch",
+            StatisticsError::RowCountMismatch {
+                path: path(),
+                expected: 12,
+                found: 11,
+            },
+        ),
+        (
+            "StatisticsError::ColumnMismatch",
+            StatisticsError::ColumnMismatch {
+                path: path(),
+                column: "stage_id".to_string(),
+                row: 4,
+            },
+        ),
+        (
+            "StatisticsError::UnknownBlock",
+            StatisticsError::UnknownBlock {
+                stage_id: 2,
+                block_id: 5,
+            },
+        ),
+        (
+            "StatisticsError::UnknownOwningBus",
+            StatisticsError::UnknownOwningBus {
+                family: "thermals".to_string(),
+                entity_id: 7,
+            },
+        ),
+    ]
+}
+
 pub(super) fn output_error_samples() -> Vec<(&'static str, OutputError)> {
     vec![
         (
@@ -411,6 +571,11 @@ fn hand_written_registries_cover_every_variant() {
         include_str!("../../../novomodelo-io/src/output/error.rs"),
         "OutputError",
         &output_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../../novomodelo-io/src/output/statistics/error.rs"),
+        "StatisticsError",
+        &statistics_error_samples(),
     );
     assert_samples_cover(
         include_str!("../../../novomodelo-io/src/parse_detail.rs"),
@@ -560,6 +725,12 @@ pub(super) fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
                 stage_id: 7,
                 dimension: "row index",
                 value: 2_147_483_648,
+            },
+        ),
+        (
+            "SddpError::PeerFailed",
+            SddpError::PeerFailed {
+                operation: "reconcile_error_flag",
             },
         ),
         (

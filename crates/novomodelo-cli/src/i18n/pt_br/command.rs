@@ -100,6 +100,9 @@ impl CommandText for PtBr {
         "Gravando os arquivos de saída do treinamento...";
     const WRITING_SIMULATION_OUTPUTS: &'static str =
         "Gravando os arquivos de saída da simulação...";
+    const WRITING_SIMULATION_STATISTICS: &'static str = "Gravando as estatísticas da simulação...";
+    const WRITING_FORWARD_PASS_STATISTICS: &'static str =
+        "Gravando as estatísticas das simulações forward...";
 
     fn training_failed_partial_outputs(
         &self,
@@ -150,6 +153,16 @@ impl CommandText for PtBr {
 
     fn loading_case(&self, path: impl Display) -> String {
         format!("Carregando o caso: {path}")
+    }
+
+    fn no_statistics_source(&self, output_dir: impl Display) -> String {
+        format!(
+            "nenhuma simulação ou treinamento concluído com exportação das simulações forward em {output_dir}"
+        )
+    }
+
+    fn statistics_source_skipped(&self, tree: impl Display) -> String {
+        format!("{tree} não encontrado: ignorado")
     }
 
     fn boundary_inflow_lag_depth(&self, depth: u32) -> String {

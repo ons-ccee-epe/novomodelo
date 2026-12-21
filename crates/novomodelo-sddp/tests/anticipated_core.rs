@@ -4882,7 +4882,7 @@ mod a1b_value_cut_identity_anchor {
     use novomodelo_sddp::{SimulationScenarioResult, StudySetup};
     use novomodelo_solver::ActiveSolver;
 
-    use std::sync::mpsc;
+    use novomodelo_sddp::scenario_result_channel;
 
     use super::common::StubComm;
     use super::common::build_setup_in_code;
@@ -5082,8 +5082,8 @@ mod a1b_value_cut_identity_anchor {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("create_workspace_pool");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
-        let (tx, rx) = mpsc::sync_channel(io_capacity);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
+        let (tx, rx) = scenario_result_channel(io_capacity);
         let drain = std::thread::spawn(move || rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(

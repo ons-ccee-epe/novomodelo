@@ -34,6 +34,7 @@ pub(crate) mod schemas;
 pub mod simulation_writer;
 pub mod software;
 pub mod solver_stats_writer;
+pub(crate) mod statistics;
 pub mod stochastic;
 pub mod training_writer;
 
@@ -76,6 +77,12 @@ pub use simulation_writer::{
 };
 pub use software::{SOFTWARE_NAME, SOFTWARE_VERSION, SoftwareIdentity, policy_checkpoint_remedy};
 pub use solver_stats_writer::{SolverStatsRow, write_simulation_solver_stats, write_solver_stats};
+pub use statistics::{
+    NonFiniteColumn, StatisticsContext, StatisticsError, StatisticsErrorClass, StatisticsOutcome,
+    StatisticsSources, prune_forward_pass_statistics, statistics_sources,
+    write_forward_pass_statistics, write_simulation_statistics,
+};
+use statistics::{StatisticsTree, statistics_root};
 pub use stochastic::{
     FittingReductionEntry, FittingReport, HydroFittingEntry, write_correlation_json,
     write_fitting_report, write_inflow_annual_component, write_inflow_ar_coefficients,
@@ -105,6 +112,14 @@ pub(crate) enum Clearing {
 pub(crate) fn cleared_output_dirs() -> Vec<(PathBuf, Clearing)> {
     let family_trees = simulation_family_subpaths()
         .map(|subpath| (Path::new("simulation").join(subpath), Clearing::WholeTree));
+    let statistics_tree = [(
+        statistics_root(Path::new(""), StatisticsTree::Simulation),
+        Clearing::WholeTree,
+    )];
+    let forward_statistics_tree = [(
+        statistics_root(Path::new(""), StatisticsTree::ForwardPasses),
+        Clearing::WholeTree,
+    )];
     let solver_dirs = [SIMULATION_SOLVER_DIR, TRAINING_SOLVER_DIR]
         .into_iter()
         .map(|dir| (PathBuf::from(dir), Clearing::NamedFiles));
@@ -123,7 +138,12 @@ pub(crate) fn cleared_output_dirs() -> Vec<(PathBuf, Clearing)> {
     .map(|dir| (dir.to_path_buf(), Clearing::NamedFiles));
 
     let mut cleared: Vec<(PathBuf, Clearing)> = Vec::new();
-    for (dir, clearing) in family_trees.chain(solver_dirs).chain(named_file_dirs) {
+    for (dir, clearing) in family_trees
+        .chain(statistics_tree)
+        .chain(solver_dirs)
+        .chain(named_file_dirs)
+        .chain(forward_statistics_tree)
+    {
         if cleared.iter().all(|(listed, _)| *listed != dir) {
             cleared.push((dir, clearing));
         }
@@ -443,9 +463,6 @@ pub struct SimulationOutput {
     /// Number of scenarios that completed without error.
     pub completed: u32,
 
-    /// Number of scenarios that failed during simulation.
-    pub failed: u32,
-
     /// Total elapsed wall-clock time for the simulation run (ms).
     pub total_time_ms: u64,
 
@@ -471,7 +488,6 @@ impl SimulationOutput {
     /// Merge rules:
     /// - `n_scenarios`: sum across all outputs.
     /// - `completed`: sum across all outputs.
-    /// - `failed`: sum across all outputs.
     /// - `total_time_ms`: max across all outputs (wall-clock = slowest rank).
     /// - `cost`: first present value in slice order. The producer must supply
     ///   the authoritative aggregate first (the distributed pipeline computes it
@@ -487,20 +503,8 @@ impl SimulationOutput {
     /// input slice is empty.
     #[must_use]
     pub fn merge(outputs: &[Self]) -> Self {
-        if outputs.is_empty() {
-            return Self {
-                n_scenarios: 0,
-                completed: 0,
-                failed: 0,
-                total_time_ms: 0,
-                cost: None,
-                solve_stats: MetadataSimulationSolveStats::default(),
-            };
-        }
-
         let n_scenarios = outputs.iter().map(|o| o.n_scenarios).sum();
         let completed = outputs.iter().map(|o| o.completed).sum();
-        let failed = outputs.iter().map(|o| o.failed).sum();
         let total_time_ms = outputs.iter().map(|o| o.total_time_ms).max().unwrap_or(0);
 
         let cost = outputs.iter().find_map(|o| o.cost.clone());
@@ -510,7 +514,6 @@ impl SimulationOutput {
         Self {
             n_scenarios,
             completed,
-            failed,
             total_time_ms,
             cost,
             solve_stats,
@@ -598,6 +601,10 @@ mod tests {
             .collect();
         let family_trees: Vec<PathBuf> = simulation_family_subpaths()
             .map(|subpath| Path::new("simulation").join(subpath))
+            .chain([
+                PathBuf::from("simulation/statistics"),
+                PathBuf::from("training/forward_passes/statistics"),
+            ])
             .collect();
         assert_eq!(whole_trees, family_trees);
 
@@ -758,7 +765,6 @@ mod tests {
         let output = SimulationOutput {
             n_scenarios: 100,
             completed: 100,
-            failed: 0,
             total_time_ms: 3_200,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -766,7 +772,6 @@ mod tests {
 
         assert_eq!(output.n_scenarios, 100);
         assert_eq!(output.completed, 100);
-        assert_eq!(output.failed, 0);
         assert_eq!(output.total_time_ms, 3_200);
     }
 
@@ -825,7 +830,6 @@ mod tests {
         let merged = SimulationOutput::merge(&[]);
         assert_eq!(merged.n_scenarios, 0);
         assert_eq!(merged.completed, 0);
-        assert_eq!(merged.failed, 0);
         assert_eq!(merged.total_time_ms, 0);
     }
 
@@ -834,7 +838,6 @@ mod tests {
         let output = SimulationOutput {
             n_scenarios: 5,
             completed: 4,
-            failed: 1,
             total_time_ms: 1000,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -842,7 +845,6 @@ mod tests {
         let merged = SimulationOutput::merge(std::slice::from_ref(&output));
         assert_eq!(merged.n_scenarios, 5);
         assert_eq!(merged.completed, 4);
-        assert_eq!(merged.failed, 1);
         assert_eq!(merged.total_time_ms, 1000);
     }
 
@@ -851,7 +853,6 @@ mod tests {
         let a = SimulationOutput {
             n_scenarios: 3,
             completed: 3,
-            failed: 0,
             total_time_ms: 500,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -859,7 +860,6 @@ mod tests {
         let b = SimulationOutput {
             n_scenarios: 2,
             completed: 1,
-            failed: 1,
             total_time_ms: 800,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),
@@ -867,7 +867,6 @@ mod tests {
         let merged = SimulationOutput::merge(&[a, b]);
         assert_eq!(merged.n_scenarios, 5);
         assert_eq!(merged.completed, 4);
-        assert_eq!(merged.failed, 1);
         // total_time_ms uses max, not sum
         assert_eq!(merged.total_time_ms, 800);
     }
@@ -877,7 +876,6 @@ mod tests {
         let a = SimulationOutput {
             n_scenarios: 2,
             completed: 2,
-            failed: 0,
             total_time_ms: 500,
             cost: Some(MetadataCost {
                 mean_cost: 100.0,
@@ -895,7 +893,6 @@ mod tests {
         let b = SimulationOutput {
             n_scenarios: 3,
             completed: 3,
-            failed: 0,
             total_time_ms: 800,
             cost: Some(MetadataCost {
                 mean_cost: 200.0,
@@ -958,7 +955,6 @@ mod tests {
         let a = SimulationOutput {
             n_scenarios: 1,
             completed: 1,
-            failed: 0,
             total_time_ms: 100,
             cost: None,
             solve_stats: MetadataSimulationSolveStats::default(),

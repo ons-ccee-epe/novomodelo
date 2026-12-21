@@ -111,6 +111,22 @@ def write_policy_checkpoint(
     """
     ...
 
+def write_statistics(
+    case_dir: str | Path,
+    output_dir: str | Path | None = None,
+    *,
+    threads: int | None = None,
+) -> None:
+    """Rebuild `simulation/statistics/` and `training/forward_passes/statistics/` of an
+    existing run directory without solving. A tree is rebuilt when its source is
+    complete (`simulation/_SUCCESS`; `training/_SUCCESS` with at least one committed
+    forward-pass iteration) and skipped with a log line otherwise. Raises
+    `CaseIoError` when the directory has neither source. A Ctrl-C during the step
+    stops it at its next tile: the tree being written gets no `_SUCCESS`, and the
+    call raises `KeyboardInterrupt`.
+    """
+    ...
+
 class Study:
     def __init__(
         self,

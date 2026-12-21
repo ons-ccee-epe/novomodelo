@@ -31,6 +31,8 @@ CLOCK_JSON_POINTERS: dict[str, tuple[str, ...]] = {
         "duration_seconds",
         "solve_stats/solve_seconds",
     ),
+    "simulation/statistics/metadata.json": ("source_completed_at",),
+    "training/forward_passes/statistics/metadata.json": ("source_completed_at",),
     "training/hydro_models.json": (),
     "training/model_provenance.json": (),
     "training/dictionaries/codes.json": ("generated_at",),

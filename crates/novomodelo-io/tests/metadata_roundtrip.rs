@@ -168,7 +168,6 @@ fn fully_populated_simulation_metadata() -> SimulationMetadata {
         scenarios: MetadataScenarios {
             total: 100,
             completed: 100,
-            failed: 0,
         },
         cost: Some(MetadataCost {
             mean_cost: 12_345.6,

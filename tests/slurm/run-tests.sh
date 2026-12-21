@@ -73,6 +73,20 @@
 # S3: sbatch, 2 nodes x 1 rank
 # S4: sbatch, 2 nodes x 2 ranks  (--threads 1)
 #
+# The W case runs the S cases' simulation on two ranks, each rank under a
+# wrapper that creates early.<rank> in the output directory when
+# simulation/statistics/_SUCCESS is not there as its rank exits. W1 fails on
+# any such file: no rank may exit before rank 0's statistics step ends.
+#
+# W1: mpiexec -n 2 --threads 2   (each rank checks simulation/statistics/_SUCCESS when it exits)
+#
+# The C case runs `novomodelo statistics` on two ranks over a copy of W1's
+# output directory from which simulation/statistics is deleted. C1 fails unless
+# the rebuilt tree has the bytes of W1's and stdout holds the line skipping
+# training/forward_passes/, which a simulation-only run does not write.
+#
+# C1: mpiexec -n 2 novomodelo statistics   (rebuilds the simulation statistics of W1)
+#
 # The U cases train and simulate a copy of the case whose forward-pass and
 # simulation-scenario counts do not divide evenly by 2 or 4 ranks, so the ranks
 # hold different numbers of trajectories. Each U run is compared against U1.
@@ -83,12 +97,22 @@
 # U2: mpiexec -n 2 --threads 2
 # U3: sbatch -N 2 -n 4           (mpiexec -n 4 --threads 2)
 #
+# The P cases launch two ranks, one per node, with srun --mpi=pmi2 and
+# --wait=SRUN_WAIT, which ends the remaining ranks SRUN_WAIT seconds after the
+# first one exits. Each rank's wrapper writes its exit code to rank-exit.<rank>
+# and, when the case names a marker, creates early.<rank> if the marker is not
+# there as the rank exits.
+#
+# P1: srun, 2 nodes x 1 rank    (W1's simulation: exit 0, no rank exits early)
+# P2: srun, 2 nodes x 1 rank    (a forward statistics failure on rank 0: exit 4 on every rank)
+# P3: srun, 2 nodes x 1 rank    (a forward-pass export write failure on rank 0: exit 2 on every rank)
+#
 # Usage:
 #   /shared/run-tests.sh [--mode reduced|full]
 #
-#   reduced   T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1 and U2 only (mpiexec,
-#             no sbatch / SLURM cluster required).
-#   full      every T, L, R, F, S and U case (default — preserves prior behavior).
+#   reduced   T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, W1, C1, U1 and U2
+#             only (mpiexec, no sbatch / SLURM cluster required).
+#   full      every T, L, R, F, S, W, C, U and P case (default — preserves prior behavior).
 #
 # Prerequisites (satisfied by the Docker image):
 #   - /shared/novomodelo-mpi   (novomodelo binary built with --features mpi)
@@ -107,6 +131,8 @@ readonly TIMEOUT=120
 # Training's graceful-stop handler swallows SIGTERM, so a deadlocked job
 # outlives TIMEOUT; KILL_AFTER escalates to SIGKILL (exit 137).
 readonly KILL_AFTER=10
+# srun's --wait in seconds: 0 would mean no limit.
+readonly SRUN_WAIT=1
 readonly WORK_DIR="/shared/work"
 # Iteration whose final checkpoint the R cases resume.
 readonly RESUME_AT=128
@@ -132,10 +158,10 @@ usage() {
     cat <<'USAGE'
 Usage: run-tests.sh [--mode reduced|full]
 
-  reduced   Run T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1 and U2 (mpiexec
-            only); no sbatch.
+  reduced   Run T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, W1, C1, U1 and
+            U2 (mpiexec only); no sbatch.
   full      Run T1 through T5, L1 through L3, R0 through R3, F1 through F5,
-            S1 through S4 and U1 through U3 (default).
+            S1 through S4, W1, C1, U1 through U3 and P1 through P3 (default).
 
   The L cases train a copy of the case with cut selection added to its
   config.json (level1, check_frequency 2, max_active_per_stage 100).
@@ -1711,6 +1737,121 @@ PYEOF
 }
 
 # ---------------------------------------------------------------------------
+# prepare_statistics_failure_run <src_case> <case_dir> <output_dir>
+#
+# Copies <src_case> to <case_dir> with 2 forward passes, an iteration limit of
+# 2, 8 simulation scenarios, the forward-pass export and a checkpoint every
+# iteration, and trains it on two ranks into a fresh <output_dir>. Then deletes
+# a hydros and a costs file of iteration 1's forward passes and
+# training/forward_passes/statistics/_SUCCESS, and makes <case_dir> resume to
+# iteration 3, whose forward statistics step fails on the missing files. Exits
+# 1 when the training run fails.
+# ---------------------------------------------------------------------------
+prepare_statistics_failure_run() {
+    local src_case="$1"
+    local case_dir="$2"
+    local output_dir="$3"
+    mkdir -p "${case_dir}"
+    cp -R "${src_case}/." "${case_dir}/"
+    python3 - "${case_dir}" <<'PYEOF'
+import json
+import os
+import sys
+
+FORWARD_PASSES = 2
+ITERATION_LIMIT = 2
+SIMULATION_SCENARIOS = 8
+
+config_path = os.path.join(sys.argv[1], "config.json")
+with open(config_path) as f:
+    config = json.load(f)
+training = config["training"]
+training["selection"]["forward_passes"] = FORWARD_PASSES
+training["stopping_rules"] = [{"type": "iteration_limit", "limit": ITERATION_LIMIT}]
+config["simulation"]["selection"]["num_scenarios"] = SIMULATION_SCENARIOS
+config.setdefault("exports", {})["forward_passes"] = {
+    "iterations": {"method": "every", "interval_iterations": 1}
+}
+config["policy"] = {"checkpointing": {"enabled": True, "interval_iterations": 1}}
+with open(config_path, "w") as f:
+    json.dump(config, f, indent=2)
+    f.write("\n")
+PYEOF
+
+    rm -rf "${output_dir:?}"
+    local exit_code=0
+    timeout --kill-after="${KILL_AFTER}" "${TIMEOUT}" mpiexec -n 2 \
+        "${NOVOMODELO_BIN}" run "${case_dir}" --output "${output_dir}" --quiet || exit_code=$?
+    if [[ "${exit_code}" -ne 0 ]]; then
+        echo "ERROR: the setup run of ${case_dir} into ${output_dir} exited with code ${exit_code}"
+        exit 1
+    fi
+    rm "${output_dir}/training/forward_passes/hydros/iteration=0001/forward_pass=0000/data.parquet" \
+        "${output_dir}/training/forward_passes/costs/iteration=0001/forward_pass=0001/data.parquet" \
+        "${output_dir}/training/forward_passes/statistics/_SUCCESS"
+
+    python3 - "${case_dir}" <<'PYEOF'
+import json
+import os
+import sys
+
+ITERATION_LIMIT = 3
+
+config_path = os.path.join(sys.argv[1], "config.json")
+with open(config_path) as f:
+    config = json.load(f)
+config["training"]["stopping_rules"] = [{"type": "iteration_limit", "limit": ITERATION_LIMIT}]
+config["policy"]["mode"] = "resume"
+with open(config_path, "w") as f:
+    json.dump(config, f, indent=2)
+    f.write("\n")
+PYEOF
+}
+
+# ---------------------------------------------------------------------------
+# prepare_export_failure_run <src_case> <case_dir> <output_dir>
+#
+# Copies <src_case> to <case_dir> with 2 forward passes, an iteration limit of
+# 3, simulation disabled and the forward-pass export every iteration, and
+# replaces <output_dir> with one holding a regular file at
+# training/forward_passes/paths/iteration=0002, where the export of iteration 2
+# writes a directory.
+# ---------------------------------------------------------------------------
+prepare_export_failure_run() {
+    local src_case="$1"
+    local case_dir="$2"
+    local output_dir="$3"
+    mkdir -p "${case_dir}"
+    cp -R "${src_case}/." "${case_dir}/"
+    python3 - "${case_dir}" <<'PYEOF'
+import json
+import os
+import sys
+
+FORWARD_PASSES = 2
+ITERATION_LIMIT = 3
+
+config_path = os.path.join(sys.argv[1], "config.json")
+with open(config_path) as f:
+    config = json.load(f)
+training = config["training"]
+training["selection"]["forward_passes"] = FORWARD_PASSES
+training["stopping_rules"] = [{"type": "iteration_limit", "limit": ITERATION_LIMIT}]
+config["simulation"]["enabled"] = False
+config.setdefault("exports", {})["forward_passes"] = {
+    "iterations": {"method": "every", "interval_iterations": 1}
+}
+with open(config_path, "w") as f:
+    json.dump(config, f, indent=2)
+    f.write("\n")
+PYEOF
+
+    rm -rf "${output_dir:?}"
+    mkdir -p "${output_dir}/training/forward_passes/paths"
+    : >"${output_dir}/training/forward_passes/paths/iteration=0002"
+}
+
+# ---------------------------------------------------------------------------
 # seed_policy <policy_dir> <output_dir>
 #
 # Copies <policy_dir> into <output_dir>/policy, where a simulation-only run
@@ -1860,6 +2001,143 @@ run_mpiexec_test() {
 }
 
 # ---------------------------------------------------------------------------
+# run_rank_wait_test <test_name> <case_dir> <policy_src> <n_ranks> <extra_args...>
+#
+# Seeds $WORK_DIR/<test_name_lower> with <policy_src>, removes any early.* file
+# there, then runs: timeout -k $KILL_AFTER $TIMEOUT mpiexec -n <n_ranks> sh -c
+#   <wrapper> with $NOVOMODELO_BIN, <case_dir>, the output directory and
+#   [extra_args]
+# Each rank's wrapper runs $NOVOMODELO_BIN run <case_dir> --output <dir> --quiet
+# [extra_args] and, when simulation/statistics/_SUCCESS is not a file as its
+# binary exits, creates early.<PMI_RANK> in the output directory; mpiexec
+# returns only after the last rank, when the marker exists anyway. Calls
+# check_outputs with that marker and no baseline, fails on any early.* file and
+# updates RESULTS.
+# ---------------------------------------------------------------------------
+run_rank_wait_test() {
+    local test_name="$1"
+    local case_dir="$2"
+    local policy_src="$3"
+    local n_ranks="$4"
+    shift 4
+    local extra_args=("$@")
+
+    local tag
+    tag="$(echo "${test_name}" | tr '[:upper:]' '[:lower:]')"
+    local output_dir="${WORK_DIR}/${tag}"
+    local marker="simulation/statistics/_SUCCESS"
+
+    echo ""
+    echo "=== ${test_name}: mpiexec -n ${n_ranks} (each rank checks ${marker} when it exits) ==="
+
+    seed_policy "${policy_src}" "${output_dir}"
+    rm -f "${output_dir}"/early.*
+
+    local exit_code=0
+    # shellcheck disable=SC2016 # expanded by each rank, not here
+    timeout --kill-after="${KILL_AFTER}" "${TIMEOUT}" mpiexec -n "${n_ranks}" sh -c '
+            bin=$1 case_dir=$2 output_dir=$3
+            shift 3
+            "$bin" run "$case_dir" --output "$output_dir" --quiet "$@"
+            status=$?
+            if [ ! -f "$output_dir/simulation/statistics/_SUCCESS" ]; then
+                : >"$output_dir/early.${PMI_RANK:-unknown}"
+            fi
+            exit "$status"
+        ' rank-wait "${NOVOMODELO_BIN}" "${case_dir}" "${output_dir}" \
+        "${extra_args[@]+"${extra_args[@]}"}" || exit_code=$?
+
+    local passed=1
+    if ! check_outputs "${test_name}" "${exit_code}" "${output_dir}" "" "${marker}" \
+        "${policy_src}"; then
+        passed=0
+    fi
+
+    local early_files=()
+    local early
+    for early in "${output_dir}"/early.*; do
+        if [[ -e "${early}" ]]; then
+            early_files+=("$(basename "${early}")")
+        fi
+    done
+    if [[ "${#early_files[@]}" -gt 0 ]]; then
+        echo "[${test_name}] FAIL: ranks exited before ${marker} existed: ${early_files[*]} (in ${output_dir})"
+        passed=0
+    fi
+
+    if [[ "${passed}" -eq 1 ]]; then
+        echo "[${test_name}] PASS"
+        RESULTS["${test_name}"]="PASS"
+    else
+        RESULTS["${test_name}"]="FAIL"
+        print_summary
+        exit 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# run_statistics_command_test <test_name> <case_dir> <source_dir> <n_ranks>
+#
+# Replaces $WORK_DIR/<test_name_lower> with a copy of <source_dir>, deletes
+# simulation/statistics from the copy, then runs: timeout -k $KILL_AFTER
+#   $TIMEOUT mpiexec -n <n_ranks> $NOVOMODELO_BIN statistics <case_dir>
+#   --output $WORK_DIR/<test_name_lower>
+# without --quiet, keeping its stdout. Calls check_outputs with
+# simulation/statistics/_SUCCESS and no baseline, fails when diff -r finds the
+# rebuilt simulation/statistics different from the one of <source_dir> or
+# stdout lacks the line "training/forward_passes/ not found: skipped", and
+# updates RESULTS.
+# ---------------------------------------------------------------------------
+run_statistics_command_test() {
+    local test_name="$1"
+    local case_dir="$2"
+    local source_dir="$3"
+    local n_ranks="$4"
+
+    local tag
+    tag="$(echo "${test_name}" | tr '[:upper:]' '[:lower:]')"
+    local output_dir="${WORK_DIR}/${tag}"
+    local tree="simulation/statistics"
+    local skip_line="training/forward_passes/ not found: skipped"
+
+    echo ""
+    echo "=== ${test_name}: mpiexec -n ${n_ranks} novomodelo statistics (rebuilds ${tree} of ${source_dir}) ==="
+
+    rm -rf "${output_dir:?}"
+    mkdir -p "${output_dir}"
+    cp -R "${source_dir}/." "${output_dir}/"
+    rm -rf "${output_dir:?}/${tree}"
+
+    local exit_code=0
+    local stdout
+    stdout="$(timeout --kill-after="${KILL_AFTER}" "${TIMEOUT}" mpiexec -n "${n_ranks}" \
+        "${NOVOMODELO_BIN}" statistics "${case_dir}" --output "${output_dir}")" || exit_code=$?
+    echo "--- ${test_name} stdout ---"
+    echo "${stdout}"
+
+    local passed=1
+    if ! check_outputs "${test_name}" "${exit_code}" "${output_dir}" "" "${tree}/_SUCCESS" ""; then
+        passed=0
+    elif ! diff -r "${source_dir}/${tree}" "${output_dir}/${tree}"; then
+        echo "[${test_name}] FAIL: the rebuilt ${tree} differs from ${source_dir}/${tree} (diff -r above)"
+        passed=0
+    fi
+    if ! grep -qxF "${skip_line}" <<<"${stdout}"; then
+        echo "[${test_name}] FAIL: stdout lacks the line \"${skip_line}\""
+        passed=0
+    fi
+
+    if [[ "${passed}" -eq 1 ]]; then
+        echo "[${test_name}] PASS"
+        RESULTS["${test_name}"]="PASS"
+    else
+        RESULTS["${test_name}"]="FAIL"
+        print_summary
+        exit 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # run_sbatch_test <test_name> <case_dir> <baseline_tag> <marker> <policy_src>
 #                 <comparator> <nodes> <ranks_per_node> <extra_args...>
 #
@@ -1970,12 +2248,148 @@ SBEOF
 }
 
 # ---------------------------------------------------------------------------
+# run_srun_test <test_name> <case_dir> <policy_src> <expected_code> <marker>
+#               <absent> <extra_args...>
+#
+# Seeds $WORK_DIR/<test_name_lower> with <policy_src> when it is non-empty,
+# removes its early.* and rank-exit.* files, then runs: timeout -k $KILL_AFTER
+#   $TIMEOUT srun --mpi=pmi2 --nodes=2 --ntasks=2 --ntasks-per-node=1
+#   --wait=$SRUN_WAIT sh -c <wrapper> with $NOVOMODELO_BIN, <case_dir>, the
+#   output directory, <marker> and [extra_args]
+# Each rank's wrapper runs $NOVOMODELO_BIN run <case_dir> --output <dir> --quiet
+# [extra_args], writes the binary's exit code to rank-exit.<SLURM_PROCID> and,
+# when <marker> is non-empty and not a file as the binary exits, creates
+# early.<SLURM_PROCID>. The case fails unless srun exits with <expected_code>
+# and every rank-exit.* file holds it. With <expected_code> 0, check_outputs
+# checks the exit code, policy/manifest.bin and <marker>. With a <marker>,
+# rank-exit.0 and rank-exit.1 must exist, <marker> must be a file and no
+# early.* file may exist. With an <absent>, that path must not exist. Updates
+# RESULTS.
+# ---------------------------------------------------------------------------
+run_srun_test() {
+    local test_name="$1"
+    local case_dir="$2"
+    local policy_src="$3"
+    local expected_code="$4"
+    local marker="$5"
+    local absent="$6"
+    shift 6
+    local extra_args=("$@")
+
+    local tag
+    tag="$(echo "${test_name}" | tr '[:upper:]' '[:lower:]')"
+    local output_dir="${WORK_DIR}/${tag}"
+
+    echo ""
+    echo "=== ${test_name}: srun --mpi=pmi2 --nodes=2 --ntasks-per-node=1 --wait=${SRUN_WAIT}" \
+        "(expects exit ${expected_code} on every rank) ==="
+
+    if [[ -n "${policy_src}" ]]; then
+        seed_policy "${policy_src}" "${output_dir}"
+    fi
+    rm -f "${output_dir}"/early.* "${output_dir}"/rank-exit.*
+
+    local exit_code=0
+    # shellcheck disable=SC2016 # expanded by each rank, not here
+    timeout --kill-after="${KILL_AFTER}" "${TIMEOUT}" srun --mpi=pmi2 --nodes=2 --ntasks=2 \
+        --ntasks-per-node=1 --wait="${SRUN_WAIT}" sh -c '
+            bin=$1 case_dir=$2 output_dir=$3 marker=$4
+            shift 4
+            "$bin" run "$case_dir" --output "$output_dir" --quiet "$@"
+            status=$?
+            echo "$status" >"$output_dir/rank-exit.${SLURM_PROCID:-unknown}"
+            if [ -n "$marker" ] && [ ! -f "$output_dir/$marker" ]; then
+                : >"$output_dir/early.${SLURM_PROCID:-unknown}"
+            fi
+            exit "$status"
+        ' srun-leg "${NOVOMODELO_BIN}" "${case_dir}" "${output_dir}" "${marker}" \
+        "${extra_args[@]+"${extra_args[@]}"}" || exit_code=$?
+
+    local passed=1
+    if [[ "${expected_code}" -eq 0 ]]; then
+        if ! check_outputs "${test_name}" "${exit_code}" "${output_dir}" "" "${marker}" \
+            "${policy_src}"; then
+            passed=0
+        fi
+    else
+        if [[ "${exit_code}" -ne "${expected_code}" ]]; then
+            case "${exit_code}" in
+                124) echo "[${test_name}] FAIL: timed out after ${TIMEOUT}s (exit 124)" ;;
+                137) echo "[${test_name}] FAIL: still running ${KILL_AFTER}s after the ${TIMEOUT}s timeout; killed (exit 137)" ;;
+                *) echo "[${test_name}] FAIL: srun exited with code ${exit_code}, expected ${expected_code}" ;;
+            esac
+            passed=0
+        fi
+        if [[ -n "${marker}" && ! -f "${output_dir}/${marker}" ]]; then
+            echo "[${test_name}] FAIL: ${marker} missing"
+            passed=0
+        fi
+    fi
+
+    if [[ -n "${marker}" ]]; then
+        local missing=()
+        local rank
+        for rank in 0 1; do
+            if [[ ! -f "${output_dir}/rank-exit.${rank}" ]]; then
+                missing+=("rank-exit.${rank}")
+            fi
+        done
+        if [[ "${#missing[@]}" -gt 0 ]]; then
+            echo "[${test_name}] FAIL: ${missing[*]} missing (in ${output_dir})"
+            passed=0
+        fi
+
+        local early_files=()
+        local early
+        for early in "${output_dir}"/early.*; do
+            if [[ -e "${early}" ]]; then
+                early_files+=("$(basename "${early}")")
+            fi
+        done
+        if [[ "${#early_files[@]}" -gt 0 ]]; then
+            echo "[${test_name}] FAIL: ranks exited before ${marker} existed: ${early_files[*]} (in ${output_dir})"
+            passed=0
+        fi
+    fi
+
+    local wrong_codes=()
+    local rank_exit
+    local code
+    for rank_exit in "${output_dir}"/rank-exit.*; do
+        if [[ -e "${rank_exit}" ]]; then
+            code="$(<"${rank_exit}")"
+            if [[ "${code}" != "${expected_code}" ]]; then
+                wrong_codes+=("$(basename "${rank_exit}")=${code}")
+            fi
+        fi
+    done
+    if [[ "${#wrong_codes[@]}" -gt 0 ]]; then
+        echo "[${test_name}] FAIL: ranks exited with codes other than ${expected_code}: ${wrong_codes[*]} (in ${output_dir})"
+        passed=0
+    fi
+
+    if [[ -n "${absent}" && -e "${output_dir}/${absent}" ]]; then
+        echo "[${test_name}] FAIL: ${absent} exists (in ${output_dir})"
+        passed=0
+    fi
+
+    if [[ "${passed}" -eq 1 ]]; then
+        echo "[${test_name}] PASS"
+        RESULTS["${test_name}"]="PASS"
+    else
+        RESULTS["${test_name}"]="FAIL"
+        print_summary
+        exit 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # print_summary
 #
 # Prints a pass/fail table of the tests attempted for the active MODE
-# (T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1 and U2 for "reduced", every
-# case for "full") so a "reduced" run is not marked FAILED merely for never
-# attempting the sbatch cases.
+# (T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, W1, C1, U1 and U2 for "reduced",
+# every case for "full") so a "reduced" run is not marked FAILED merely for
+# never attempting the sbatch cases.
 # ---------------------------------------------------------------------------
 print_summary() {
     local tests_to_check=("T1" "T2")
@@ -1994,13 +2408,13 @@ print_summary() {
     if [[ "${MODE}" == "full" ]]; then
         tests_to_check+=("F4" "F5")
     fi
-    tests_to_check+=("S1" "S2")
+    tests_to_check+=("S1" "S2" "W1" "C1")
     if [[ "${MODE}" == "full" ]]; then
         tests_to_check+=("S3" "S4")
     fi
     tests_to_check+=(U1 U2)
     if [[ "${MODE}" == "full" ]]; then
-        tests_to_check+=(U3)
+        tests_to_check+=(U3 P1 P2 P3)
     fi
 
     echo ""
@@ -2152,6 +2566,12 @@ main() {
     # S2: mpiexec multi-rank single machine
     run_mpiexec_test "S2" "${simulation_run[@]}" 2 --threads 2
 
+    # W1: two ranks, each checking the statistics marker when it exits
+    run_rank_wait_test "W1" "${WORK_DIR}/4ree-partial-misfit" "${WORK_DIR}/t1/policy" 2 --threads 2
+
+    # C1: two ranks rebuild W1's simulation statistics in a copy of its output
+    run_statistics_command_test "C1" "${WORK_DIR}/4ree-partial-misfit" "${WORK_DIR}/w1" 2
+
     if [[ "${MODE}" == "full" ]]; then
         # S3: sbatch, 2 nodes x 1 rank
         run_sbatch_test "S3" "${simulation_run[@]}" 2 1
@@ -2171,6 +2591,20 @@ main() {
     if [[ "${MODE}" == "full" ]]; then
         # U3: sbatch, 2 nodes x 2 ranks holding 3, 2, 2 and 2 forward passes
         run_sbatch_test "U3" "${uneven_run[@]}" 2 2 --threads 2
+
+        # P1: srun, 2 nodes x 1 rank, each rank checking the statistics marker when it exits
+        run_srun_test "P1" "${WORK_DIR}/4ree-partial-misfit" "${WORK_DIR}/t1/policy" 0 \
+            simulation/statistics/_SUCCESS "" --threads 2
+
+        # P2: srun, 2 nodes x 1 rank, resuming into a forward statistics failure on rank 0
+        prepare_statistics_failure_run "${CASE_DIR}" "${WORK_DIR}/4ree-statistics-failure" \
+            "${WORK_DIR}/p2"
+        run_srun_test "P2" "${WORK_DIR}/4ree-statistics-failure" "" 4 \
+            simulation/statistics/_SUCCESS training/forward_passes/statistics/_SUCCESS
+
+        # P3: srun, 2 nodes x 1 rank, training into a forward-pass export failure on rank 0
+        prepare_export_failure_run "${CASE_DIR}" "${WORK_DIR}/4ree-export-failure" "${WORK_DIR}/p3"
+        run_srun_test "P3" "${WORK_DIR}/4ree-export-failure" "" 2 training/_SUCCESS ""
     fi
 
     print_summary

@@ -7,7 +7,7 @@ use crate::i18n::{ErrorText, PayloadText};
 use super::registries::{
     backend_error_samples, comm_error_samples, load_error_samples, output_error_samples,
     policy_load_error_samples, sddp_error_samples, simulation_error_samples,
-    stochastic_error_samples, validation_reason_sample,
+    statistics_error_samples, stochastic_error_samples, validation_reason_sample,
 };
 use super::{Case, assert_area_golden, registry_cases};
 
@@ -27,6 +27,14 @@ pub(super) fn library_error_sample_blocks() -> Vec<(String, Vec<Case>)> {
                 output_error_samples(),
                 |e| En.output_error(e),
                 |e| PtBr.output_error(e),
+            ),
+        ),
+        (
+            "statistics-error".to_owned(),
+            registry_cases(
+                statistics_error_samples(),
+                |e| En.statistics_error(e),
+                |e| PtBr.statistics_error(e),
             ),
         ),
         (
