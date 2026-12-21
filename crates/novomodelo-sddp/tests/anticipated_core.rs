@@ -5082,7 +5082,7 @@ mod a1b_value_cut_identity_anchor {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("create_workspace_pool");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (tx, rx) = scenario_result_channel(io_capacity);
         let drain = std::thread::spawn(move || rx.into_iter().collect::<Vec<_>>());
         setup

@@ -848,7 +848,7 @@ pub fn simulate_policy(
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("workspace pool error: create_workspace_pool must succeed");
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 

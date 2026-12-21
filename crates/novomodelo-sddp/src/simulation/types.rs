@@ -803,7 +803,6 @@ mod tests {
         SimulationCutWeightResult, SimulationFphaActivePlaneResult,
         SimulationGenericActivationResult, SimulationTransitSeedResult,
     };
-    use std::mem::size_of;
 
     #[test]
     fn cost_result_construction_all_fields() {

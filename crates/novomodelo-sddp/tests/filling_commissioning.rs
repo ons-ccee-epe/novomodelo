@@ -317,7 +317,7 @@ mod d38_dead_volume_filling_simulation {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -845,7 +845,7 @@ mod d40_filling_cascade_simulation {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -1226,7 +1226,7 @@ mod prefilling_spillage_frozen {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -1970,7 +1970,7 @@ mod d35_pumping_commissioning_simulation {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -2149,7 +2149,7 @@ mod d36_thermal_line_commissioning_simulation {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -2478,7 +2478,7 @@ mod d42_nonfilling_hydro_commissioning {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 

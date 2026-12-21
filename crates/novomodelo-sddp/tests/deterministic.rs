@@ -215,7 +215,7 @@ fn run_with_simulation(
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("simulation workspace pool must build");
 
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
@@ -1613,7 +1613,7 @@ fn d12_checkpoint_round_trip() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("simulation workspace pool must build");
 
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
@@ -4055,7 +4055,7 @@ fn d29_weekly_par_noise_sharing() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("simulation workspace pool must build");
 
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
@@ -4230,7 +4230,7 @@ fn frozen_vs_fallback_simulation_costs_are_identical() {
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("simulation workspace pool must build");
 
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (tx_frozen, rx_frozen) = scenario_result_channel(io_capacity);
     let drain_frozen = std::thread::spawn(move || rx_frozen.into_iter().collect::<Vec<_>>());
 
@@ -4532,7 +4532,7 @@ fn d44_travel_time_substage_transit_bucket_dual() {
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D44: simulation workspace pool must build");
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
@@ -4723,7 +4723,7 @@ fn d45_travel_time_mixed_calendar_conservation() {
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D45: simulation workspace pool must build");
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
@@ -4886,7 +4886,7 @@ fn d47_travel_time_confluence_aggregation() {
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D47: simulation workspace pool must build");
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
@@ -5105,7 +5105,7 @@ fn d48_travel_time_ic_seed_windowed_defluence_cost() {
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D48: simulation workspace pool must build");
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
@@ -5368,7 +5368,7 @@ fn d49_travel_time_chronological_arrival_density() {
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D49: simulation workspace pool must build");
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
@@ -5648,7 +5648,7 @@ fn d50_travel_time_plain_tributary_confluence_arrival_density() {
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("D50: simulation workspace pool must build");
-    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let io_capacity = setup.simulation_config.io_channel_capacity;
     let (result_tx, result_rx) = scenario_result_channel(io_capacity);
     let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
     let _local_costs = setup
@@ -8948,7 +8948,7 @@ mod chronological_telescoping {
         let mut pool = setup2
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("simulation workspace pool must build");
-        let io_capacity = setup2.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup2.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -11071,7 +11071,7 @@ mod k_fan_branching_sampled_coverage {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("simulation workspace pool must build");
 
-        let io_capacity = fixture.setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = fixture.setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -12025,8 +12025,7 @@ mod enumerated_external {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("create_workspace_pool must succeed");
-        let (result_tx, result_rx) =
-            scenario_result_channel(usize::try_from(n_sim.max(1)).unwrap());
+        let (result_tx, result_rx) = scenario_result_channel(usize::try_from(n_sim).unwrap());
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(

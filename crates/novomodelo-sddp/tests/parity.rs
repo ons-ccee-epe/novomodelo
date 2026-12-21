@@ -88,7 +88,7 @@ fn train_and_simulate_with_threads(
             .create_workspace_pool(&comm, n_threads, ActiveSolver::new)
             .expect("create_workspace_pool must succeed");
         let (result_tx, result_rx) =
-            scenario_result_channel(setup.simulation_config().io_channel_capacity.max(1));
+            scenario_result_channel(setup.simulation_config().io_channel_capacity);
         let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
         setup
             .simulate(
@@ -543,7 +543,7 @@ mod self_reproducibility_regression {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("simulation workspace pool must build");
 
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -778,7 +778,7 @@ mod b6a_hydro_inflow_parity {
             .create_workspace_pool(&comm, 1, make_solver)
             .expect("simulation workspace pool must build");
 
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 

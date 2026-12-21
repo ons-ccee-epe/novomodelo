@@ -478,7 +478,7 @@ def test_load_stochastic_opening_tree_bad_stage_raises(
 def test_load_stochastic_opening_tree_takes_stage_id_by_keyword(
     stochastic_output: pathlib.Path,
 ) -> None:
-    """opening_tree accepts stage_id by keyword and refuses the old keyword stage."""
+    """opening_tree accepts stage_id by keyword and rejects ``stage``."""
     numpy = pytest.importorskip("numpy")
     import novomodelo.results
 

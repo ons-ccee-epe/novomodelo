@@ -348,7 +348,7 @@ mod d17_signed_evaporation {
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("simulation workspace pool must build");
 
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -581,7 +581,7 @@ mod d41_energy_contracts_simulation {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
         let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
 
@@ -956,7 +956,7 @@ mod multi_resolution_integration {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("D30: workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
         // Drain the channel in a background thread to avoid blocking simulate().
@@ -1456,7 +1456,7 @@ mod decomp_integration {
         let mut pool = setup
             .create_workspace_pool(&comm, 1, ActiveSolver::new)
             .expect("workspace pool must build");
-        let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+        let io_capacity = setup.simulation_config.io_channel_capacity;
         let (result_tx, result_rx) = scenario_result_channel(io_capacity);
 
         // Drain the channel in a background thread to avoid blocking simulate().

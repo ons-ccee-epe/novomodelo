@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{RecvError, SendError};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::simulation::types::SimulationScenarioResult;
 
@@ -24,7 +24,7 @@ struct State {
 // Waits on `.1` are for room, waits on `.2` are for a record.
 type Shared = Arc<(Mutex<State>, Condvar, Condvar)>;
 
-fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, State> {
+fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -266,20 +266,7 @@ mod tests {
         let (tx, rx) = scenario_result_channel(0);
         let (sent_tx, sent_rx) = mpsc::channel();
         let sender = thread::spawn(move || {
-            tx.send(SimulationScenarioResult {
-                scenario_id: 7,
-                total_cost: 0.0,
-                per_category_costs: ScenarioCategoryCosts {
-                    resource_cost: 0.0,
-                    recourse_cost: 0.0,
-                    violation_cost: 0.0,
-                    regularization_cost: 0.0,
-                    imputed_cost: 0.0,
-                },
-                stages: vec![],
-                transit_seed: vec![],
-            })
-            .unwrap();
+            tx.send(record(7)).unwrap();
             sent_tx.send(()).unwrap();
         });
 
