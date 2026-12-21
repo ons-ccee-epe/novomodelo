@@ -2994,6 +2994,7 @@ mod mpi {
                 &[
                     ("raw_scenarios", WarningValue::UInt(3)),
                     ("branching_factor", WarningValue::UInt(5)),
+                    ("stage_id", WarningValue::Int(0)),
                 ],
             )
             .unwrap_or_else(|| {
@@ -3341,7 +3342,7 @@ mod mpi {
                 let programs: Vec<(&Path, &Path)> =
                     cases.into_iter().map(|case| (case, out.path())).collect();
                 let run = run_mpmd_under_mpiexec(&programs);
-                assert_eq!(run.status.code(), Some(4), "launcher code\n{run}");
+                assert_eq!(run.status.code(), Some(1), "launcher code\n{run}");
                 assert!(run.requested.is_empty(), "no rank aborts\n{run}");
                 assert_rank_prefixes(&run);
                 assert!(

@@ -363,11 +363,8 @@ pub(super) fn broadcast_and_build_setup(
         } else {
             // Deviation-points opt-in is `false` regardless of the run-level export
             // flag: non-root ranks never reach the write site (only rank 0 writes).
-            prepare_hydro_models(&system, &args.case_dir, false).map_err(|e| {
-                CliError::Internal {
-                    message: T.non_root_hydro_preprocessing_error(T.sddp_error(&e)),
-                }
-            })?
+            prepare_hydro_models(&system, &args.case_dir, false)
+                .map_err(CliError::for_non_root_hydro_preprocessing)?
         };
         build_study_setup(
             &system,
