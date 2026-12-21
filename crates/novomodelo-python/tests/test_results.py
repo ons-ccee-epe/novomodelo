@@ -488,7 +488,7 @@ def test_load_stochastic_opening_tree_takes_stage_id_by_keyword(
         stoch.opening_tree(stage_id=0), stoch.opening_tree(0)
     )
     with pytest.raises(TypeError):
-        stoch.opening_tree(stage=0)
+        stoch.opening_tree(stage=0)  # ty: ignore[missing-argument, unknown-argument]
 
 
 @pytest.mark.parametrize("stage_id", [-1, 4, 2**40])
