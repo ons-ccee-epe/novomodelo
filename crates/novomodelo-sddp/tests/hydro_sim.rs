@@ -275,7 +275,7 @@ mod d17_signed_evaporation {
     };
     use novomodelo_solver::ActiveSolver;
 
-    use super::common::StubComm;
+    use super::common::{StubComm, row_layout};
 
     #[test]
     #[cfg_attr(
@@ -396,34 +396,40 @@ mod d17_signed_evaporation {
         let (min_storage_hm3, max_storage_hm3) = (hydro.min_storage_hm3, hydro.max_storage_hm3);
 
         for stage in &scenario.stages {
+            let rows = &stage.hydros;
+            let hydro_id = hydro.id.0;
             assert_eq!(
-                stage.hydros.len(),
+                row_layout::hydro_block_rows(rows, hydro_id).count(),
                 1,
-                "stage {} should have exactly one hydro record",
+                "stage {} should have exactly one hydro block record",
                 stage.stage_id
             );
-            let h = &stage.hydros[0];
-            let evap = h
-                .evaporation_m3s
-                .expect("evaporation must be modeled for D17");
+            let evap = row_layout::hydro_stage_value(rows, hydro_id, |h| h.evaporation_m3s);
+            let storage_initial_hm3 =
+                row_layout::hydro_stage_value(rows, hydro_id, |h| h.storage_initial_hm3);
+            let storage_final_hm3 =
+                row_layout::hydro_stage_value(rows, hydro_id, |h| h.storage_final_hm3);
+            let violation_pos_m3s =
+                row_layout::hydro_stage_value(rows, hydro_id, |h| h.evaporation_violation_pos_m3s);
+            let violation_neg_m3s =
+                row_layout::hydro_stage_value(rows, hydro_id, |h| h.evaporation_violation_neg_m3s);
 
             let stage_idx = usize::try_from(stage.stage_id).expect("stage ids are non-negative");
             let c = &coefficients[stage_idx];
             let target =
                 |storage_hm3: f64| c.intercept_m3s + c.volume_slope_m3s_per_hm3 * storage_hm3;
-            let tau = target(0.5 * (h.storage_initial_hm3 + h.storage_final_hm3));
+            let tau = target(0.5 * (storage_initial_hm3 + storage_final_hm3));
             let (at_min, at_max) = (target(min_storage_hm3), target(max_storage_hm3));
             let (t_lo, t_hi) = (at_min.min(at_max), at_min.max(at_max));
 
             assert!(
-                (evap - h.evaporation_violation_pos_m3s + h.evaporation_violation_neg_m3s - tau)
-                    .abs()
+                (evap - violation_pos_m3s + violation_neg_m3s - tau).abs()
                     <= 1e-6 * (1.0 + tau.abs()),
                 "stage {}: e - f_minus + f_plus must equal the target {tau}, got e={evap}, \
                  f_minus={}, f_plus={}",
                 stage.stage_id,
-                h.evaporation_violation_pos_m3s,
-                h.evaporation_violation_neg_m3s
+                violation_pos_m3s,
+                violation_neg_m3s
             );
             match c.coefficient_sign {
                 EvaporationCoefficientSign::Positive => assert!(
@@ -438,10 +444,10 @@ mod d17_signed_evaporation {
                         stage.stage_id
                     );
                     assert!(
-                        h.evaporation_violation_neg_m3s <= t_hi.max(0.0) + 1e-9,
+                        violation_neg_m3s <= t_hi.max(0.0) + 1e-9,
                         "stage {}: under-evaporation {} above the highest reachable target",
                         stage.stage_id,
-                        h.evaporation_violation_neg_m3s
+                        violation_neg_m3s
                     );
                 }
                 EvaporationCoefficientSign::Zero => assert!(
@@ -466,14 +472,14 @@ mod d17_signed_evaporation {
             }
 
             assert_eq!(
-                h.evaporation_violation_pos_m3s, 0.0,
+                violation_pos_m3s, 0.0,
                 "stage {}: positive evaporation slack must not fire, got {}",
-                stage.stage_id, h.evaporation_violation_pos_m3s
+                stage.stage_id, violation_pos_m3s
             );
             assert_eq!(
-                h.evaporation_violation_neg_m3s, 0.0,
+                violation_neg_m3s, 0.0,
                 "stage {}: negative evaporation slack must not fire, got {}",
-                stage.stage_id, h.evaporation_violation_neg_m3s
+                stage.stage_id, violation_neg_m3s
             );
         }
     }
@@ -2480,7 +2486,7 @@ mod diversion_outflow_bounds {
     use super::common::builders::{
         BusSpec, HydroSpec, StageSpec, make_bus, make_hydro, make_stage,
     };
-    use super::common::{build_setup_in_code, run_simulation};
+    use super::common::{build_setup_in_code, row_layout, run_simulation};
 
     const SOURCE_ID: i32 = 1;
     const TARGET_ID: i32 = 2;
@@ -2733,8 +2739,7 @@ mod diversion_outflow_bounds {
         let source_blocks: Vec<_> = scenario
             .stages
             .iter()
-            .flat_map(|s| &s.hydros)
-            .filter(|h| h.hydro_id == SOURCE_ID)
+            .flat_map(|s| row_layout::hydro_block_rows(&s.hydros, SOURCE_ID))
             .collect();
         assert!(
             !source_blocks.is_empty(),
@@ -2742,25 +2747,23 @@ mod diversion_outflow_bounds {
         );
 
         for h in source_blocks {
-            let non_diverted = h.turbined_m3s + h.spillage_m3s;
+            let turbined = row_layout::held(h.turbined_m3s);
+            let slack_below = row_layout::held(h.outflow_slack_below_m3s);
+            let non_diverted = turbined + row_layout::held(h.spillage_m3s);
             assert!(
                 non_diverted >= MIN_OUTFLOW_M3S - 1e-3,
                 "non-diverted outflow (q + s = {non_diverted}) must meet the {MIN_OUTFLOW_M3S} \
                  floor; including diversion in the floor would let it drop to \
-                 turbined={} with zero slack",
-                h.turbined_m3s
+                 turbined={turbined} with zero slack"
             );
             assert!(
-                h.outflow_slack_below_m3s < 1e-3,
-                "the floor is met without a below-violation, got slack {}",
-                h.outflow_slack_below_m3s
+                slack_below < 1e-3,
+                "the floor is met without a below-violation, got slack {slack_below}"
             );
             // Non-vacuous: the plant genuinely diverts, so the floor is satisfied
             // by `q + s` DESPITE water leaving through the canal — not because no
             // diversion occurs.
-            let diverted = h
-                .diverted_outflow_m3s
-                .expect("a diverting plant reports its diverted outflow");
+            let diverted = row_layout::held(h.diverted_outflow_m3s);
             assert!(
                 diverted > 1e-3,
                 "the source must actively divert (else the test is vacuous), got {diverted}"
@@ -2785,8 +2788,7 @@ mod diversion_outflow_bounds {
         let source_blocks: Vec<_> = scenario
             .stages
             .iter()
-            .flat_map(|s| &s.hydros)
-            .filter(|h| h.hydro_id == SOURCE_ID)
+            .flat_map(|s| row_layout::hydro_block_rows(&s.hydros, SOURCE_ID))
             .collect();
         assert!(
             !source_blocks.is_empty(),
@@ -2794,22 +2796,20 @@ mod diversion_outflow_bounds {
         );
 
         for h in source_blocks {
-            let non_diverted = h.turbined_m3s + h.spillage_m3s;
+            let non_diverted = row_layout::held(h.turbined_m3s) + row_layout::held(h.spillage_m3s);
+            let slack_above = row_layout::held(h.outflow_slack_above_m3s);
             assert!(
                 non_diverted <= MAX_OUTFLOW_M3S + 1e-3,
                 "non-diverted outflow (q + s = {non_diverted}) must honor the {MAX_OUTFLOW_M3S} \
                  cap on the natural channel"
             );
             assert!(
-                h.outflow_slack_above_m3s < 1e-3,
-                "the cap is met without an above-violation, got slack {}; including diversion \
-                 in the maximum would force it to {} on this run-of-river balance",
-                h.outflow_slack_above_m3s,
+                slack_above < 1e-3,
+                "the cap is met without an above-violation, got slack {slack_above}; including \
+                 diversion in the maximum would force it to {} on this run-of-river balance",
                 INFLOW_M3S - MAX_OUTFLOW_M3S
             );
-            let diverted = h
-                .diverted_outflow_m3s
-                .expect("a diverting plant reports its diverted outflow");
+            let diverted = row_layout::held(h.diverted_outflow_m3s);
             // Non-vacuous: the canal carries the surplus past the cap, so total
             // release exceeds MAX_OUTFLOW even though `q + s` honors it — which is
             // impossible if `d` counts toward the maximum.
@@ -2836,23 +2836,18 @@ mod diversion_outflow_bounds {
             .stages
             .iter()
             .flat_map(|stage| {
-                let source = stage
-                    .hydros
-                    .iter()
-                    .find(|h| h.hydro_id == SOURCE_ID)
-                    .expect("source in output");
-                let target = stage
-                    .hydros
-                    .iter()
-                    .find(|h| h.hydro_id == TARGET_ID)
-                    .expect("target in output");
-                [(
-                    source
-                        .diverted_outflow_m3s
-                        .expect("a diverting plant reports its diverted outflow"),
-                    target.turbined_m3s + target.spillage_m3s,
-                    source.outflow_slack_above_m3s,
-                )]
+                row_layout::hydro_block_rows(&stage.hydros, SOURCE_ID)
+                    .map(|source| {
+                        let block = source.block_id.expect("a block row has a block id");
+                        let target = row_layout::hydro_block_row(&stage.hydros, TARGET_ID, block);
+                        (
+                            row_layout::held(source.diverted_outflow_m3s),
+                            row_layout::held(target.turbined_m3s)
+                                + row_layout::held(target.spillage_m3s),
+                            row_layout::held(source.outflow_slack_above_m3s),
+                        )
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect()
     }

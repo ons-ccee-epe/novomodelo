@@ -1068,6 +1068,7 @@ mod anticipated_pre_horizon_seed_delivery {
     //! and that the observed cost stays under a per-K analytical upper bound. Each
     //! K's derivation and cost bound live on its test function.
 
+    use crate::common::row_layout;
     use novomodelo_core::HorizonGraph;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
@@ -1419,18 +1420,18 @@ mod anticipated_pre_horizon_seed_delivery {
 
         let anticipated_thermal_id: i32 = 31;
         let decision_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_decision_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_decision_mw,
+            )
         };
         let committed_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_committed_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_committed_mw,
+            )
         };
 
         let c0 = committed_at(0).expect(
@@ -1591,18 +1592,18 @@ mod anticipated_pre_horizon_seed_delivery {
 
         let anticipated_thermal_id: i32 = 42;
         let decision_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_decision_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_decision_mw,
+            )
         };
         let committed_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_committed_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_committed_mw,
+            )
         };
 
         let c0 = committed_at(0).expect(
@@ -1794,18 +1795,18 @@ mod anticipated_pre_horizon_seed_delivery {
 
         let anticipated_thermal_id: i32 = 52;
         let decision_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_decision_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_decision_mw,
+            )
         };
         let committed_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_committed_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_committed_mw,
+            )
         };
 
         let c0 = committed_at(0).expect(
@@ -1930,6 +1931,7 @@ mod anticipated_d_t_saturation {
     //! commitment-hold delivery `committed_at(t) ≈ decision_at(t − K)`. Each K's
     //! economic-reasoning derivation lives on its test function.
 
+    use crate::common::row_layout;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
     };
@@ -2258,11 +2260,11 @@ mod anticipated_d_t_saturation {
         // The anticipated thermal has entity id=2 (see FIXTURE_K2).
         let anticipated_thermal_id: i32 = 2;
         let decision_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_decision_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_decision_mw,
+            )
         };
 
         let load_mw = 150.0_f64;
@@ -2348,18 +2350,18 @@ mod anticipated_d_t_saturation {
         // The anticipated thermal has entity id=3 (see FIXTURE_K3).
         let anticipated_thermal_id: i32 = 3;
         let decision_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_decision_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_decision_mw,
+            )
         };
         let committed_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_committed_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_committed_mw,
+            )
         };
 
         let load_mw = 150.0_f64;
@@ -4066,6 +4068,7 @@ mod anticipated_bridge_st_cruz_nova_k1 {
     //! The 60-series entity IDs are distinct from the other anticipated tests so
     //! combined nextest runs give unambiguous per-entity failure attribution.
 
+    use crate::common::row_layout;
     use novomodelo_core::HorizonGraph;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
@@ -4350,18 +4353,18 @@ mod anticipated_bridge_st_cruz_nova_k1 {
 
         let anticipated_thermal_id: i32 = 61;
         let decision_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_decision_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_decision_mw,
+            )
         };
         let committed_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_committed_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_committed_mw,
+            )
         };
 
         let c0 = committed_at(0).expect(
@@ -4865,6 +4868,7 @@ mod a1b_value_cut_identity_anchor {
     //! anticipated-ring cuts. This module pins that equivalence end-to-end
     //! (train + simulate) as the A-1(b) value/cut-identity anchor.
 
+    use crate::common::row_layout;
     use novomodelo_core::HorizonGraph;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
@@ -5117,31 +5121,23 @@ mod a1b_value_cut_identity_anchor {
     }
 
     fn committed_mw(scenario: &SimulationScenarioResult, t: usize) -> f64 {
-        scenario.stages[t]
-            .thermals
-            .iter()
-            .find(|th| th.thermal_id == ANT_ID.0)
-            .and_then(|th| th.anticipated_committed_mw)
-            .unwrap_or_else(|| panic!("committed_mw missing at stage {t}"))
+        row_layout::thermal_stage_value(&scenario.stages[t].thermals, ANT_ID.0, |th| {
+            th.anticipated_committed_mw
+        })
+        .unwrap_or_else(|| panic!("committed_mw missing at stage {t}"))
     }
 
     fn decision_mw(scenario: &SimulationScenarioResult, t: usize) -> Option<f64> {
-        scenario.stages[t]
-            .thermals
-            .iter()
-            .find(|th| th.thermal_id == ANT_ID.0)
-            .and_then(|th| th.anticipated_decision_mw)
+        row_layout::thermal_stage_value(&scenario.stages[t].thermals, ANT_ID.0, |th| {
+            th.anticipated_decision_mw
+        })
     }
 
     fn backup_mw(scenario: &SimulationScenarioResult, t: usize) -> f64 {
-        scenario.stages[t]
-            .thermals
-            .iter()
-            .find(|th| th.thermal_id == BACKUP_ID.0)
-            .map_or_else(
-                || panic!("backup generation missing at stage {t}"),
-                |th| th.generation_mw,
-            )
+        let backup = row_layout::thermal_block_rows(&scenario.stages[t].thermals, BACKUP_ID.0)
+            .next()
+            .unwrap_or_else(|| panic!("backup generation missing at stage {t}"));
+        row_layout::held(backup.generation_mw)
     }
 
     /// `LeadTime(744h) == LeadStages(1)` on a uniform 3x744h calendar: the two modes
@@ -5694,6 +5690,7 @@ mod anticipated_ring_axis_regressions {
     //!   Sizing from `occupancy` alone leaves the last pre-study seed aliased
     //!   onto an earlier slot when few post-study deliveries recycle the ring.
 
+    use crate::common::row_layout;
     use chrono::NaiveDate;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
@@ -5865,11 +5862,11 @@ mod anticipated_ring_axis_regressions {
     /// Read the anticipated plant's fished commitment (MW) at study stage `t`
     /// from the one-scenario simulation result.
     fn committed_at(scenario: &novomodelo_sddp::SimulationScenarioResult, t: usize) -> Option<f64> {
-        scenario.stages[t]
-            .thermals
-            .iter()
-            .find(|th| th.thermal_id == ANTICIPATED_THERMAL_ID)
-            .and_then(|th| th.anticipated_committed_mw)
+        row_layout::thermal_stage_value(
+            &scenario.stages[t].thermals,
+            ANTICIPATED_THERMAL_ID,
+            |th| th.anticipated_committed_mw,
+        )
     }
 
     /// The reference-deck collision fixture. Four in-study seeds (deliveries
@@ -6165,12 +6162,12 @@ mod anticipated_ring_axis_regressions {
         // Energy cross-check: stage 3 delivers its own 400 MW seed over its
         // 648 h block. The aliased pre-change value would report 100 * 648.
         let stage3 = &scenario.stages[N_STUDY_STAGES - 1];
-        let gen_mw = stage3
-            .thermals
-            .iter()
-            .find(|th| th.thermal_id == ANTICIPATED_THERMAL_ID)
-            .map(|th| th.generation_mw)
-            .expect("anticipated thermal must appear in the stage-3 result");
+        let gen_mw = row_layout::held(
+            row_layout::thermal_block_rows(&stage3.thermals, ANTICIPATED_THERMAL_ID)
+                .next()
+                .expect("anticipated thermal must appear in the stage-3 result")
+                .generation_mw,
+        );
         let gen_mwh = gen_mw * STUDY_DURS[N_STUDY_STAGES - 1];
         let expected_mwh = 400.0 * 648.0;
         assert!(

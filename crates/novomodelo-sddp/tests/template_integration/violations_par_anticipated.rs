@@ -3,7 +3,7 @@
 use super::*;
 
 use super::common::in_code_studies::{discounted_anticipated_study, mixed_lead_anticipated_study};
-use super::common::{build_setup_in_code, run_simulation};
+use super::common::{build_setup_in_code, row_layout, run_simulation};
 use novomodelo_core::scenario::{AnnualComponent, InflowModel};
 use novomodelo_io::Config;
 use novomodelo_io::config::{SimulationConfig as IoSimulationConfig, SimulationSelection};
@@ -1935,7 +1935,9 @@ fn discounted_anticipated_simulation_books_present_value_at_delivery() {
         let Some(thermal) = stage.thermals.iter().find(|th| th.is_anticipated) else {
             continue;
         };
-        let Some(x) = thermal.anticipated_decision_mw else {
+        let Some(x) = row_layout::thermal_stage_value(&stage.thermals, thermal.thermal_id, |th| {
+            th.anticipated_decision_mw
+        }) else {
             continue;
         };
         let cost = &stage.costs[0];

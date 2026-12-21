@@ -46,6 +46,7 @@ use novomodelo_solver::StageTemplate;
 mod common;
 
 use common::builders::{BusSpec, HydroSpec, StageSpec, make_bus, make_hydro, make_stage};
+use common::row_layout::{held, hydro_block_row, hydro_stage_value};
 use common::{build_setup_in_code, build_setup_in_code_with_models, run_simulation};
 
 const BUS_ID: i32 = 1;
@@ -1540,17 +1541,11 @@ fn simulated_hydros(system: System) -> Vec<Vec<SimulationHydroResult>> {
         .collect()
 }
 
-fn block_row(rows: &[SimulationHydroResult], hydro_id: i32, blk: usize) -> &SimulationHydroResult {
-    rows.iter()
-        .find(|r| r.hydro_id == hydro_id && r.block_id.is_some_and(|b| b as usize == blk))
-        .unwrap_or_else(|| panic!("hydro {hydro_id} has a row for block {blk}"))
-}
-
 /// Hydro 1's total outflow \[m³/s\] per block, checked against the floor that forces it.
 fn upstream_outflow(stage: usize, rows: &[SimulationHydroResult]) -> [f64; 2] {
     let outflow = [0, 1].map(|blk| {
-        let row = block_row(rows, UPSTREAM_ID, blk);
-        row.turbined_m3s + row.spillage_m3s
+        let row = hydro_block_row(rows, UPSTREAM_ID, blk);
+        held(row.turbined_m3s) + held(row.spillage_m3s)
     });
     for (blk, q) in outflow.iter().enumerate() {
         assert!(
@@ -1620,19 +1615,18 @@ fn simulated_inflow_matches_the_closed_form_in_both_block_modes() {
                         chronological_arrival(&releases, block_starts[b], BLOCK_HOURS[b])
                     }
                 };
-                let row = block_row(rows, DOWNSTREAM_ID, b);
+                let inflow = held(hydro_block_row(rows, DOWNSTREAM_ID, b as u32).inflow_m3s);
                 assert!(
-                    (row.inflow_m3s - expected).abs() <= 1e-9 * expected.abs().max(1.0),
-                    "{mode:?} stage {t} block {b}: inflow_m3s={} but the upstream \
-                     releases give {expected}",
-                    row.inflow_m3s
-                );
-                assert!(
-                    row.incremental_inflow_m3s == 0.0,
-                    "{mode:?} stage {t} block {b}: the downstream plant has no inflow of its own"
+                    (inflow - expected).abs() <= 1e-9 * expected.abs().max(1.0),
+                    "{mode:?} stage {t} block {b}: inflow_m3s={inflow} but the upstream \
+                     releases give {expected}"
                 );
                 largest_upstream_term = largest_upstream_term.max(expected);
             }
+            assert!(
+                hydro_stage_value(rows, DOWNSTREAM_ID, |r| r.incremental_inflow_m3s) == 0.0,
+                "{mode:?} stage {t}: the downstream plant has no inflow of its own"
+            );
             previous = Some(outflow);
         }
         assert!(
@@ -1662,12 +1656,11 @@ fn simulated_inflow_counts_a_prefilling_upstream_plants_water() {
         for (t, rows) in stages.iter().enumerate() {
             for (b, q) in upstream_outflow(t, rows).into_iter().enumerate() {
                 let expected = FORCED_RELEASE_M3S + q + DIVERTED_M3S;
-                let row = block_row(rows, DOWNSTREAM_ID, b);
+                let inflow = held(hydro_block_row(rows, DOWNSTREAM_ID, b as u32).inflow_m3s);
                 assert!(
-                    (row.inflow_m3s - expected).abs() <= 1e-9 * expected,
-                    "{mode:?} stage {t} block {b}: inflow_m3s={} but the water passed \
-                     through gives {expected}",
-                    row.inflow_m3s
+                    (inflow - expected).abs() <= 1e-9 * expected,
+                    "{mode:?} stage {t} block {b}: inflow_m3s={inflow} but the water passed \
+                     through gives {expected}"
                 );
             }
         }

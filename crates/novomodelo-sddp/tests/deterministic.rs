@@ -33,22 +33,39 @@ use novomodelo_io::{
     write_policy_checkpoint,
 };
 use novomodelo_sddp::{
-    FrozenTurbiningHydro, SimulationWeighting, StudySetup, aggregate_simulation,
+    FrozenTurbiningHydro, SimulationHydroResult, SimulationWeighting, StudySetup,
+    aggregate_simulation,
     hydro_models::prepare_hydro_models,
     indexer::{BlockIdx, HydroSys},
     lead_time::resolve_spread,
     setup::prepare_stochastic,
+    simulation::SimulationThermalResult,
 };
 use novomodelo_solver::{ActiveSolver, SolverInterface};
 use novomodelo_stochastic::par::HydroEstimationEntry;
 
 mod common;
 use common::constraint_oracle_cases::{cells, write_generic};
+use common::row_layout::{
+    held, hydro_block_row, hydro_block_rows, hydro_stage_value, thermal_block_rows,
+};
 use common::selection_fingerprint::SelectionFingerprint;
 use common::{
     D03_EXPECTED_COST, StubComm, build_setup_for_case, d51_with_dead_bus1_group, edit_json,
     fresh_setup_with, fresh_system_and_setup_with,
 };
+
+fn all_hydro_block_rows(
+    rows: &[SimulationHydroResult],
+) -> impl Iterator<Item = &SimulationHydroResult> {
+    rows.iter().filter(|row| row.block_id.is_some())
+}
+
+fn all_thermal_block_rows(
+    rows: &[SimulationThermalResult],
+) -> impl Iterator<Item = &SimulationThermalResult> {
+    rows.iter().filter(|row| row.block_id.is_some())
+}
 
 /// Train a case (`StubComm`, `ActiveSolver`, seed 42, 1 thread) and return the
 /// setup, the canonicalized system, the training result, and the live solver.
@@ -848,82 +865,95 @@ fn d_case_energy_outputs() {
         for stage_result in &scenario.stages {
             let stage = stage_result.stage_id as usize;
             assert_eq!(
-                stage_result.hydros.len(),
+                all_hydro_block_rows(&stage_result.hydros).count(),
                 1,
                 "D02 stage {stage}: expected 1 hydro result"
             );
-            let h = &stage_result.hydros[0];
+            let equivalent_productivity_mw_per_m3s =
+                hydro_stage_value(&stage_result.hydros, 0, |h| {
+                    h.equivalent_productivity_mw_per_m3s
+                });
+            let accumulated_productivity_mw_per_m3s =
+                hydro_stage_value(&stage_result.hydros, 0, |h| {
+                    h.accumulated_productivity_mw_per_m3s
+                });
+            let incremental_inflow_m3s =
+                hydro_stage_value(&stage_result.hydros, 0, |h| h.incremental_inflow_m3s);
+            let incremental_inflow_energy_mw =
+                hydro_stage_value(&stage_result.hydros, 0, |h| h.incremental_inflow_energy_mw);
+            let storage_initial_hm3 =
+                hydro_stage_value(&stage_result.hydros, 0, |h| h.storage_initial_hm3);
+            let integrated_accumulated_productivity_mw_per_m3s =
+                hydro_stage_value(&stage_result.hydros, 0, |h| {
+                    h.integrated_accumulated_productivity_mw_per_m3s
+                });
+            let stored_energy_initial_mwh =
+                hydro_stage_value(&stage_result.hydros, 0, |h| h.stored_energy_initial_mwh);
 
-            let diff_rho_eq = (h.equivalent_productivity_mw_per_m3s - D02_RHO_EQ).abs();
+            let diff_rho_eq = (equivalent_productivity_mw_per_m3s - D02_RHO_EQ).abs();
             assert!(
                 diff_rho_eq <= TOL,
-                "D02 stage {stage} H0: equivalent_productivity_mw_per_m3s = {} (expected {D02_RHO_EQ}, diff = {diff_rho_eq})",
-                h.equivalent_productivity_mw_per_m3s,
+                "D02 stage {stage} H0: equivalent_productivity_mw_per_m3s = {equivalent_productivity_mw_per_m3s} (expected {D02_RHO_EQ}, diff = {diff_rho_eq})",
             );
 
-            let diff_rho_acum = (h.accumulated_productivity_mw_per_m3s - D02_RHO_ACUM).abs();
+            let diff_rho_acum = (accumulated_productivity_mw_per_m3s - D02_RHO_ACUM).abs();
             assert!(
                 diff_rho_acum <= TOL,
-                "D02 stage {stage} H0: accumulated_productivity_mw_per_m3s = {} (expected {D02_RHO_ACUM}, diff = {diff_rho_acum})",
-                h.accumulated_productivity_mw_per_m3s,
+                "D02 stage {stage} H0: accumulated_productivity_mw_per_m3s = {accumulated_productivity_mw_per_m3s} (expected {D02_RHO_ACUM}, diff = {diff_rho_acum})",
             );
 
-            let expected_energy = h.accumulated_productivity_mw_per_m3s * h.incremental_inflow_m3s;
-            let diff_energy = (h.incremental_inflow_energy_mw - expected_energy).abs();
+            let expected_energy = accumulated_productivity_mw_per_m3s * incremental_inflow_m3s;
+            let diff_energy = (incremental_inflow_energy_mw - expected_energy).abs();
             assert!(
                 diff_energy <= TOL,
-                "D02 stage {stage} H0: incremental_inflow_energy_mw = {} (ρ_acum × inflow = {expected_energy}, diff = {diff_energy})",
-                h.incremental_inflow_energy_mw,
+                "D02 stage {stage} H0: incremental_inflow_energy_mw = {incremental_inflow_energy_mw} (ρ_acum × inflow = {expected_energy}, diff = {diff_energy})",
             );
 
-            let expected_earm = (h.storage_initial_hm3 - V_MIN)
-                * h.integrated_accumulated_productivity_mw_per_m3s
+            let expected_earm = (storage_initial_hm3 - V_MIN)
+                * integrated_accumulated_productivity_mw_per_m3s
                 * ENERGY_FACTOR;
-            let diff_earm = (h.stored_energy_initial_mwh - expected_earm).abs();
+            let diff_earm = (stored_energy_initial_mwh - expected_earm).abs();
             assert!(
                 diff_earm <= TOL,
-                "D02 stage {stage} H0: stored_energy_initial_mwh = {} (expected {expected_earm}, diff = {diff_earm})",
-                h.stored_energy_initial_mwh,
+                "D02 stage {stage} H0: stored_energy_initial_mwh = {stored_energy_initial_mwh} (expected {expected_earm}, diff = {diff_earm})",
             );
         }
 
         // Stage 0 against hand-fixed constants (deterministic from inputs),
         // not just field-consistency.
-        let h0_stage0 = scenario.stages[0]
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 0)
-            .expect("D02: H0 missing from stage 0");
+        let hydros_stage0 = &scenario.stages[0].hydros;
 
         let diff_inflow0 =
-            (h0_stage0.incremental_inflow_energy_mw - D02_RHO_ACUM * D02_H0_STAGE0_INFLOW).abs();
+            (hydro_stage_value(hydros_stage0, 0, |h| h.incremental_inflow_energy_mw)
+                - D02_RHO_ACUM * D02_H0_STAGE0_INFLOW)
+                .abs();
         assert!(
             diff_inflow0 <= TOL,
             "D02 stage 0 H0: incremental_inflow_energy_mw = {} (expected {}, diff = {diff_inflow0})",
-            h0_stage0.incremental_inflow_energy_mw,
+            hydro_stage_value(hydros_stage0, 0, |h| h.incremental_inflow_energy_mw),
             D02_RHO_ACUM * D02_H0_STAGE0_INFLOW,
         );
 
         let expected_earm0 = (D02_H0_V_INIT - V_MIN) * D02_RHO_ACUM * ENERGY_FACTOR;
-        let diff_earm0 = (h0_stage0.stored_energy_initial_mwh - expected_earm0).abs();
+        let diff_earm0 = (hydro_stage_value(hydros_stage0, 0, |h| h.stored_energy_initial_mwh)
+            - expected_earm0)
+            .abs();
         assert!(
             diff_earm0 <= TOL,
             "D02 stage 0 H0: stored_energy_initial_mwh = {} (expected {expected_earm0}, diff = {diff_earm0})",
-            h0_stage0.stored_energy_initial_mwh,
+            hydro_stage_value(hydros_stage0, 0, |h| h.stored_energy_initial_mwh),
         );
 
-        let h0_stage1 = scenario.stages[1]
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 0)
-            .expect("D02: H0 missing from stage 1");
+        let hydros_stage1 = &scenario.stages[1].hydros;
 
         let diff_inflow1 =
-            (h0_stage1.incremental_inflow_energy_mw - D02_RHO_ACUM * D02_H0_STAGE1_INFLOW).abs();
+            (hydro_stage_value(hydros_stage1, 0, |h| h.incremental_inflow_energy_mw)
+                - D02_RHO_ACUM * D02_H0_STAGE1_INFLOW)
+                .abs();
         assert!(
             diff_inflow1 <= TOL,
             "D02 stage 1 H0: incremental_inflow_energy_mw = {} (expected {}, diff = {diff_inflow1})",
-            h0_stage1.incremental_inflow_energy_mw,
+            hydro_stage_value(hydros_stage1, 0, |h| h.incremental_inflow_energy_mw),
             D02_RHO_ACUM * D02_H0_STAGE1_INFLOW,
         );
     }
@@ -940,84 +970,93 @@ fn d_case_energy_outputs() {
         for stage_result in &scenario.stages {
             let stage = stage_result.stage_id as usize;
             assert_eq!(
-                stage_result.hydros.len(),
+                all_hydro_block_rows(&stage_result.hydros).count(),
                 2,
                 "D03 stage {stage}: expected 2 hydro results"
             );
 
-            for h in &stage_result.hydros {
-                let (expected_rho_eq, expected_rho_acum) = if h.hydro_id == 0 {
+            for hydro_id in [0, 1] {
+                let equivalent_productivity_mw_per_m3s =
+                    hydro_stage_value(&stage_result.hydros, hydro_id, |h| {
+                        h.equivalent_productivity_mw_per_m3s
+                    });
+                let accumulated_productivity_mw_per_m3s =
+                    hydro_stage_value(&stage_result.hydros, hydro_id, |h| {
+                        h.accumulated_productivity_mw_per_m3s
+                    });
+                let incremental_inflow_m3s =
+                    hydro_stage_value(&stage_result.hydros, hydro_id, |h| h.incremental_inflow_m3s);
+                let incremental_inflow_energy_mw =
+                    hydro_stage_value(&stage_result.hydros, hydro_id, |h| {
+                        h.incremental_inflow_energy_mw
+                    });
+                let storage_initial_hm3 =
+                    hydro_stage_value(&stage_result.hydros, hydro_id, |h| h.storage_initial_hm3);
+                let integrated_accumulated_productivity_mw_per_m3s =
+                    hydro_stage_value(&stage_result.hydros, hydro_id, |h| {
+                        h.integrated_accumulated_productivity_mw_per_m3s
+                    });
+                let stored_energy_initial_mwh =
+                    hydro_stage_value(&stage_result.hydros, hydro_id, |h| {
+                        h.stored_energy_initial_mwh
+                    });
+                let (expected_rho_eq, expected_rho_acum) = if hydro_id == 0 {
                     (D03_H0_RHO_EQ, D03_H0_RHO_ACUM)
                 } else {
                     (D03_H1_RHO_EQ, D03_H1_RHO_ACUM)
                 };
 
-                let diff_rho_eq = (h.equivalent_productivity_mw_per_m3s - expected_rho_eq).abs();
+                let diff_rho_eq = (equivalent_productivity_mw_per_m3s - expected_rho_eq).abs();
                 assert!(
                     diff_rho_eq <= TOL,
-                    "D03 stage {stage} H{}: equivalent_productivity_mw_per_m3s = {} (expected {expected_rho_eq}, diff = {diff_rho_eq})",
-                    h.hydro_id,
-                    h.equivalent_productivity_mw_per_m3s,
+                    "D03 stage {stage} H{hydro_id}: equivalent_productivity_mw_per_m3s = {equivalent_productivity_mw_per_m3s} (expected {expected_rho_eq}, diff = {diff_rho_eq})",
                 );
 
-                let diff_rho_acum =
-                    (h.accumulated_productivity_mw_per_m3s - expected_rho_acum).abs();
+                let diff_rho_acum = (accumulated_productivity_mw_per_m3s - expected_rho_acum).abs();
                 assert!(
                     diff_rho_acum <= TOL,
-                    "D03 stage {stage} H{}: accumulated_productivity_mw_per_m3s = {} (expected {expected_rho_acum}, diff = {diff_rho_acum})",
-                    h.hydro_id,
-                    h.accumulated_productivity_mw_per_m3s,
+                    "D03 stage {stage} H{hydro_id}: accumulated_productivity_mw_per_m3s = {accumulated_productivity_mw_per_m3s} (expected {expected_rho_acum}, diff = {diff_rho_acum})",
                 );
 
-                let expected_energy =
-                    h.accumulated_productivity_mw_per_m3s * h.incremental_inflow_m3s;
-                let diff_energy = (h.incremental_inflow_energy_mw - expected_energy).abs();
+                let expected_energy = accumulated_productivity_mw_per_m3s * incremental_inflow_m3s;
+                let diff_energy = (incremental_inflow_energy_mw - expected_energy).abs();
                 assert!(
                     diff_energy <= TOL,
-                    "D03 stage {stage} H{}: incremental_inflow_energy_mw = {} (ρ_acum × inflow = {expected_energy}, diff = {diff_energy})",
-                    h.hydro_id,
-                    h.incremental_inflow_energy_mw,
+                    "D03 stage {stage} H{hydro_id}: incremental_inflow_energy_mw = {incremental_inflow_energy_mw} (ρ_acum × inflow = {expected_energy}, diff = {diff_energy})",
                 );
 
-                let expected_earm = (h.storage_initial_hm3 - V_MIN)
-                    * h.integrated_accumulated_productivity_mw_per_m3s
+                let expected_earm = (storage_initial_hm3 - V_MIN)
+                    * integrated_accumulated_productivity_mw_per_m3s
                     * ENERGY_FACTOR;
-                let diff_earm = (h.stored_energy_initial_mwh - expected_earm).abs();
+                let diff_earm = (stored_energy_initial_mwh - expected_earm).abs();
                 assert!(
                     diff_earm <= TOL,
-                    "D03 stage {stage} H{}: stored_energy_initial_mwh = {} (expected {expected_earm}, diff = {diff_earm})",
-                    h.hydro_id,
-                    h.stored_energy_initial_mwh,
+                    "D03 stage {stage} H{hydro_id}: stored_energy_initial_mwh = {stored_energy_initial_mwh} (expected {expected_earm}, diff = {diff_earm})",
                 );
             }
         }
 
         // Stage 0 against hand-fixed constants (deterministic from initial conditions).
-        let h0_s0 = scenario.stages[0]
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 0)
-            .expect("D03: H0 missing from stage 0");
-        let h1_s0 = scenario.stages[0]
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 1)
-            .expect("D03: H1 missing from stage 0");
+        let hydros_stage0 = &scenario.stages[0].hydros;
 
         let expected_earm_h0 = (D03_H0_V_INIT - V_MIN) * D03_H0_RHO_ACUM * ENERGY_FACTOR;
-        let diff_earm_h0 = (h0_s0.stored_energy_initial_mwh - expected_earm_h0).abs();
+        let diff_earm_h0 = (hydro_stage_value(hydros_stage0, 0, |h| h.stored_energy_initial_mwh)
+            - expected_earm_h0)
+            .abs();
         assert!(
             diff_earm_h0 <= TOL,
             "D03 stage 0 H0: stored_energy_initial_mwh = {} (expected {expected_earm_h0}, diff = {diff_earm_h0})",
-            h0_s0.stored_energy_initial_mwh,
+            hydro_stage_value(hydros_stage0, 0, |h| h.stored_energy_initial_mwh),
         );
 
         let expected_earm_h1 = (D03_H1_V_INIT - V_MIN) * D03_H1_RHO_ACUM * ENERGY_FACTOR;
-        let diff_earm_h1 = (h1_s0.stored_energy_initial_mwh - expected_earm_h1).abs();
+        let diff_earm_h1 = (hydro_stage_value(hydros_stage0, 1, |h| h.stored_energy_initial_mwh)
+            - expected_earm_h1)
+            .abs();
         assert!(
             diff_earm_h1 <= TOL,
             "D03 stage 0 H1: stored_energy_initial_mwh = {} (expected {expected_earm_h1}, diff = {diff_earm_h1})",
-            h1_s0.stored_energy_initial_mwh,
+            hydro_stage_value(hydros_stage0, 1, |h| h.stored_energy_initial_mwh),
         );
     }
 }
@@ -1936,17 +1975,17 @@ fn an_active_when_gate_caps_only_the_block_it_opens() {
         for stage in &scenario.stages {
             for (block, expected) in dispatch.into_iter().enumerate() {
                 let generation = |thermal_id| {
-                    stage
-                        .thermals
-                        .iter()
-                        .find(|t| t.thermal_id == thermal_id && t.block_id == Some(block as u32))
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "{label}: no T{thermal_id} result at stage {} block {block}",
-                                stage.stage_id
-                            )
-                        })
-                        .generation_mw
+                    held(
+                        thermal_block_rows(&stage.thermals, thermal_id)
+                            .find(|t| t.block_id == Some(block as u32))
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "{label}: no T{thermal_id} result at stage {} block {block}",
+                                    stage.stage_id
+                                )
+                            })
+                            .generation_mw,
+                    )
                 };
                 let actual = (generation(0), generation(1));
                 assert!(
@@ -2200,7 +2239,9 @@ fn d15_zero_curtailment_cost() {
             .iter()
             .map(|n| n.curtailment_mw)
             .sum();
-        let thermal: f64 = stage.thermals.iter().map(|t| t.generation_mw).sum();
+        let thermal: f64 = all_thermal_block_rows(&stage.thermals)
+            .map(|t| held(t.generation_mw))
+            .sum();
         let excess: f64 = stage.buses.iter().map(|b| b.excess_mw).sum();
         assert!(
             (generation - 40.0).abs() < TOL,
@@ -2847,13 +2888,13 @@ fn d20_operational_violations() {
     let found_outflow_below = scenario
         .stages
         .iter()
-        .flat_map(|s| &s.hydros)
-        .any(|h| h.outflow_slack_below_m3s > 1e-10);
+        .flat_map(|s| all_hydro_block_rows(&s.hydros))
+        .any(|h| held(h.outflow_slack_below_m3s) > 1e-10);
     let found_turbine_below = scenario
         .stages
         .iter()
-        .flat_map(|s| &s.hydros)
-        .any(|h| h.turbined_slack_m3s > 1e-10);
+        .flat_map(|s| all_hydro_block_rows(&s.hydros))
+        .any(|h| held(h.turbined_slack_m3s) > 1e-10);
     assert!(
         found_outflow_below,
         "D20: expected non-zero outflow_slack_below_m3s"
@@ -2938,8 +2979,8 @@ fn d21_min_outflow_regression() {
     let found_outflow_below = scenario
         .stages
         .iter()
-        .flat_map(|s| &s.hydros)
-        .any(|h| h.outflow_slack_below_m3s > 1e-10);
+        .flat_map(|s| all_hydro_block_rows(&s.hydros))
+        .any(|h| held(h.outflow_slack_below_m3s) > 1e-10);
     assert!(
         found_outflow_below,
         "D21: expected non-zero outflow_slack_below_m3s"
@@ -2951,9 +2992,9 @@ fn d21_min_outflow_regression() {
 
     let mut total_hydro_violation_cost = 0.0;
     for (s, stage_result) in scenario.stages.iter().enumerate() {
-        assert_eq!(stage_result.hydros.len(), 1);
+        assert_eq!(all_hydro_block_rows(&stage_result.hydros).count(), 1);
         assert_eq!(stage_result.costs.len(), 1);
-        let slack_m3s = stage_result.hydros[0].outflow_slack_below_m3s;
+        let slack_m3s = held(hydro_block_row(&stage_result.hydros, 0, 0).outflow_slack_below_m3s);
         let stage_violation_cost = stage_result.costs[0].hydro_violation_cost;
         total_hydro_violation_cost += stage_violation_cost;
 
@@ -3023,7 +3064,7 @@ fn d21_min_outflow_regression() {
             cost.fpha_violation_cost
         );
 
-        let slack_m3s = stage_result.hydros[0].outflow_slack_below_m3s;
+        let slack_m3s = held(hydro_block_row(&stage_result.hydros, 0, 0).outflow_slack_below_m3s);
         if slack_m3s > 1e-10 {
             let expected_below_cost = slack_m3s * penalty * hours;
             assert!(
@@ -3119,17 +3160,17 @@ fn d22_per_block_min_outflow() {
     for (s, stage_result) in scenario.stages.iter().enumerate() {
         // 1 hydro × 3 blocks = 3 rows.
         assert_eq!(
-            stage_result.hydros.len(),
+            all_hydro_block_rows(&stage_result.hydros).count(),
             3,
             "D22 stage {s}: expected 3 per-block hydro rows"
         );
 
-        for (b, hr) in stage_result.hydros.iter().enumerate() {
+        for (b, hr) in hydro_block_rows(&stage_result.hydros, 0).enumerate() {
             // inflow=10 < min_outflow=30, so every block violates.
             assert!(
-                hr.outflow_slack_below_m3s > 1e-6,
+                held(hr.outflow_slack_below_m3s) > 1e-6,
                 "D22 stage {s} block {b}: outflow_slack_below_m3s should be > 0, got {}",
-                hr.outflow_slack_below_m3s
+                held(hr.outflow_slack_below_m3s)
             );
         }
 
@@ -3137,11 +3178,9 @@ fn d22_per_block_min_outflow() {
         // concentrates outflow into the longer (more expensive) blocks.
         assert_eq!(stage_result.costs.len(), 1);
         let total_violation_cost = stage_result.costs[0].hydro_violation_cost;
-        let expected_total: f64 = stage_result
-            .hydros
-            .iter()
+        let expected_total: f64 = hydro_block_rows(&stage_result.hydros, 0)
             .enumerate()
-            .map(|(b, hr)| hr.outflow_slack_below_m3s * penalty * block_hours[b])
+            .map(|(b, hr)| held(hr.outflow_slack_below_m3s) * penalty * block_hours[b])
             .sum();
         assert!(
             (total_violation_cost - expected_total).abs() < 1e-2,
@@ -3267,17 +3306,20 @@ fn d23_bidirectional_withdrawal() {
 
     let mut found_ww_pos = false;
     for stage_result in &scenario.stages {
-        for hydro_result in &stage_result.hydros {
-            if hydro_result.water_withdrawal_violation_pos_m3s > 1e-10 {
-                found_ww_pos = true;
-            }
-            // Under-withdrawal must not activate: its neg cost is high.
-            assert!(
-                hydro_result.water_withdrawal_violation_neg_m3s < 1e-10,
-                "D23: unexpected under-withdrawal violation: {}",
-                hydro_result.water_withdrawal_violation_neg_m3s
-            );
+        let withdrawal_pos = hydro_stage_value(&stage_result.hydros, 0, |h| {
+            h.water_withdrawal_violation_pos_m3s
+        });
+        let withdrawal_neg = hydro_stage_value(&stage_result.hydros, 0, |h| {
+            h.water_withdrawal_violation_neg_m3s
+        });
+        if withdrawal_pos > 1e-10 {
+            found_ww_pos = true;
         }
+        // Under-withdrawal must not activate: its neg cost is high.
+        assert!(
+            withdrawal_neg < 1e-10,
+            "D23: unexpected under-withdrawal violation: {withdrawal_neg}"
+        );
     }
     assert!(
         found_ww_pos,
@@ -3291,19 +3333,26 @@ fn d23_bidirectional_withdrawal() {
     let inflow = 50.0;
 
     for (s, stage_result) in scenario.stages.iter().enumerate() {
-        assert_eq!(stage_result.hydros.len(), 1);
-        let h = &stage_result.hydros[0];
+        assert_eq!(all_hydro_block_rows(&stage_result.hydros).count(), 1);
+        let h = hydro_block_row(&stage_result.hydros, 0, 0);
+        let withdrawal_neg = hydro_stage_value(&stage_result.hydros, 0, |h| {
+            h.water_withdrawal_violation_neg_m3s
+        });
+        let withdrawal_pos = hydro_stage_value(&stage_result.hydros, 0, |h| {
+            h.water_withdrawal_violation_pos_m3s
+        });
+        let storage_initial = hydro_stage_value(&stage_result.hydros, 0, |h| h.storage_initial_hm3);
+        let storage_final = hydro_stage_value(&stage_result.hydros, 0, |h| h.storage_final_hm3);
 
-        let net_flow = inflow - ww_target + h.water_withdrawal_violation_neg_m3s
-            - h.water_withdrawal_violation_pos_m3s
-            - h.turbined_m3s
-            - h.spillage_m3s;
-        let expected_v_out = h.storage_initial_hm3 + kappa * net_flow;
-        let diff = (h.storage_final_hm3 - expected_v_out).abs();
+        let net_flow = inflow - ww_target + withdrawal_neg
+            - withdrawal_pos
+            - held(h.turbined_m3s)
+            - held(h.spillage_m3s);
+        let expected_v_out = storage_initial + kappa * net_flow;
+        let diff = (storage_final - expected_v_out).abs();
         assert!(
             diff < 1e-6,
-            "D23 stage {s}: water balance mismatch: V_out={}, expected={expected_v_out}, diff={diff}",
-            h.storage_final_hm3
+            "D23 stage {s}: water balance mismatch: V_out={storage_final}, expected={expected_v_out}, diff={diff}"
         );
     }
 }
@@ -3327,13 +3376,13 @@ fn assert_bus_balance(stage: &novomodelo_sddp::SimulationStageResult, tolerance:
             .hydros
             .iter()
             .filter(|h| h.block_id == Some(block_id))
-            .map(|h| h.generation_mw)
+            .map(|h| held(h.generation_mw))
             .sum();
         let thermal_gen: f64 = stage
             .thermals
             .iter()
             .filter(|t| t.block_id == Some(block_id))
-            .map(|t| t.generation_mw)
+            .map(|t| held(t.generation_mw))
             .sum();
         let ncs_gen: f64 = stage
             .non_controllables
@@ -4504,13 +4553,12 @@ fn d44_travel_time_substage_transit_bucket_dual() {
     assert_eq!(scenario.stages.len(), 2, "D44: exactly two stages");
 
     let thermal_mwh = |stage_id: usize| -> f64 {
-        scenario.stages[stage_id]
-            .thermals
-            .iter()
-            .find(|t| t.thermal_id == 0)
-            .unwrap_or_else(|| panic!("D44: T0 missing from stage {stage_id}"))
-            .generation_mw
-            * HOURS_PER_STAGE
+        held(
+            thermal_block_rows(&scenario.stages[stage_id].thermals, 0)
+                .next()
+                .unwrap_or_else(|| panic!("D44: T0 missing from stage {stage_id}"))
+                .generation_mw,
+        ) * HOURS_PER_STAGE
     };
     assert!(
         (thermal_mwh(0) - 50.0).abs() < TOL,
@@ -4526,12 +4574,8 @@ fn d44_travel_time_substage_transit_bucket_dual() {
     // Delivery split: stage 0's same-stage k_0 share arrives as J's own
     // turbined volume (no bucket record for a same-stage deposit); stage 1's
     // k_1 share is the bucket's maturing delivery (`delayed_arrival_hm3`).
-    let j_stage0 = scenario.stages[0]
-        .hydros
-        .iter()
-        .find(|h| h.hydro_id == 1)
-        .expect("D44: J missing from stage 0");
-    let j_stage0_volume_hm3 = j_stage0.turbined_m3s * M3S_TO_HM3 * HOURS_PER_STAGE;
+    let j_stage0 = hydro_block_row(&scenario.stages[0].hydros, 1, 0);
+    let j_stage0_volume_hm3 = held(j_stage0.turbined_m3s) * M3S_TO_HM3 * HOURS_PER_STAGE;
     assert!(
         (j_stage0_volume_hm3 - 50.0).abs() < TOL,
         "D44: J must receive 50 hm3 at stage 0 (same-stage k_0), got {j_stage0_volume_hm3}"
@@ -4703,22 +4747,14 @@ fn d45_travel_time_mixed_calendar_conservation() {
     let mut delivered_hm3 = 0.0_f64;
     for stage_result in &scenario.stages {
         let hours = stage_hours[stage_result.stage_id as usize];
-        let u = stage_result
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 0)
-            .unwrap_or_else(|| panic!("D45: U missing from stage {}", stage_result.stage_id));
-        let j = stage_result
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 1)
-            .unwrap_or_else(|| panic!("D45: J missing from stage {}", stage_result.stage_id));
-        released_hm3 += (u.turbined_m3s + u.spillage_m3s) * M3S_TO_HM3 * hours;
+        let u = hydro_block_row(&stage_result.hydros, 0, 0);
+        let j = hydro_block_row(&stage_result.hydros, 1, 0);
+        released_hm3 += (held(u.turbined_m3s) + held(u.spillage_m3s)) * M3S_TO_HM3 * hours;
         // J has zero storage, so its own release equals its total inflow that
         // stage: the same-stage k_0 share plus any bucket maturity (both
         // enter J's water-balance row; there is no separate output field for
         // the same-stage share alone).
-        delivered_hm3 += (j.turbined_m3s + j.spillage_m3s) * M3S_TO_HM3 * hours;
+        delivered_hm3 += (held(j.turbined_m3s) + held(j.spillage_m3s)) * M3S_TO_HM3 * hours;
     }
 
     let terminal_stage = scenario.stages.last().expect("D45: at least one stage");
@@ -4875,32 +4911,23 @@ fn d47_travel_time_confluence_aggregation() {
     let mut delivered_hm3 = 0.0_f64;
     for stage_result in &scenario.stages {
         let stage_id = stage_result.stage_id as usize;
-        let u1_hydro = stage_result
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 0)
-            .unwrap_or_else(|| panic!("D47: U1 missing from stage {stage_id}"));
-        let u2_hydro = stage_result
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 1)
-            .unwrap_or_else(|| panic!("D47: U2 missing from stage {stage_id}"));
-        let j_hydro = stage_result
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == 2)
-            .unwrap_or_else(|| panic!("D47: J missing from stage {stage_id}"));
+        let u1_hydro = hydro_block_row(&stage_result.hydros, 0, 0);
+        let u2_hydro = hydro_block_row(&stage_result.hydros, 1, 0);
+        let j_hydro = hydro_block_row(&stage_result.hydros, 2, 0);
 
-        released_hm3 +=
-            (u1_hydro.turbined_m3s + u1_hydro.spillage_m3s) * M3S_TO_HM3 * HOURS_PER_STAGE;
-        released_hm3 +=
-            (u2_hydro.turbined_m3s + u2_hydro.spillage_m3s) * M3S_TO_HM3 * HOURS_PER_STAGE;
+        released_hm3 += (held(u1_hydro.turbined_m3s) + held(u1_hydro.spillage_m3s))
+            * M3S_TO_HM3
+            * HOURS_PER_STAGE;
+        released_hm3 += (held(u2_hydro.turbined_m3s) + held(u2_hydro.spillage_m3s))
+            * M3S_TO_HM3
+            * HOURS_PER_STAGE;
 
         // J has zero storage, so its own release equals its total arrival that
         // stage: the summed same-stage shares plus the summed bucket maturities
         // from BOTH arcs (there is no separate output field splitting them).
-        let j_arrival_hm3 =
-            (j_hydro.turbined_m3s + j_hydro.spillage_m3s) * M3S_TO_HM3 * HOURS_PER_STAGE;
+        let j_arrival_hm3 = (held(j_hydro.turbined_m3s) + held(j_hydro.spillage_m3s))
+            * M3S_TO_HM3
+            * HOURS_PER_STAGE;
         delivered_hm3 += j_arrival_hm3;
         assert!(
             (j_arrival_hm3 - expected_arrivals_hm3[stage_id]).abs() < TOL,
@@ -5126,25 +5153,20 @@ fn d48_travel_time_ic_seed_windowed_defluence_cost() {
         // J turbines every hm3 it receives (zero storage), and 1 hm3 -> 1 MWh,
         // so its generation MUST equal the arrival — the water actually offsets
         // thermal, not merely arrives on paper.
-        let j_hydro = stage_result
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == j_id)
-            .unwrap_or_else(|| panic!("D48: J missing from stage {stage_id}"));
-        let j_turbined_hm3 = j_hydro.turbined_m3s * M3S_TO_HM3 * HOURS_PER_STAGE;
+        let j_hydro = hydro_block_row(&stage_result.hydros, j_id, 0);
+        let j_turbined_hm3 = held(j_hydro.turbined_m3s) * M3S_TO_HM3 * HOURS_PER_STAGE;
         assert!(
             (j_turbined_hm3 - expected_arrivals_hm3[stage_id]).abs() < TOL,
             "D48: stage {stage_id} J must turbine the {} hm3 it receives, got {j_turbined_hm3}",
             expected_arrivals_hm3[stage_id]
         );
 
-        let thermal_mwh = stage_result
-            .thermals
-            .iter()
-            .find(|t| t.thermal_id == 0)
-            .unwrap_or_else(|| panic!("D48: T0 missing from stage {stage_id}"))
-            .generation_mw
-            * HOURS_PER_STAGE;
+        let thermal_mwh = held(
+            thermal_block_rows(&stage_result.thermals, 0)
+                .next()
+                .unwrap_or_else(|| panic!("D48: T0 missing from stage {stage_id}"))
+                .generation_mw,
+        ) * HOURS_PER_STAGE;
         assert!(
             (thermal_mwh - expected_thermal_mwh[stage_id]).abs() < TOL,
             "D48: stage {stage_id} thermal must be {} MWh, got {thermal_mwh}",
@@ -5375,15 +5397,12 @@ fn d49_travel_time_chronological_arrival_density() {
     // U must release nothing same-stage at the arrival stage: only then is J's
     // per-block arrival purely the maturing bucket, so the split reads the
     // arrival density and not a fresh same-stage deposit.
-    let u_release_hm3: f64 = arrival_stage
-        .hydros
-        .iter()
-        .filter(|h| h.hydro_id == 0)
+    let u_release_hm3: f64 = hydro_block_rows(&arrival_stage.hydros, 0)
         .map(|h| {
             let b = h
                 .block_id
                 .expect("D49: chronological records carry a block id") as usize;
-            (h.turbined_m3s + h.spillage_m3s) * M3S_TO_HM3 * arrival_blocks[b]
+            (held(h.turbined_m3s) + held(h.spillage_m3s)) * M3S_TO_HM3 * arrival_blocks[b]
         })
         .sum();
     assert!(
@@ -5395,11 +5414,12 @@ fn d49_travel_time_chronological_arrival_density() {
     // J is run-of-river, so its per-block output (turbined + spilled) equals its
     // per-block arrival — here the maturing bucket split by arrival_density.
     let mut delivered_by_block = [0.0_f64; 3];
-    for h in arrival_stage.hydros.iter().filter(|h| h.hydro_id == 1) {
+    for h in hydro_block_rows(&arrival_stage.hydros, 1) {
         let b = h
             .block_id
             .expect("D49: chronological records carry a block id") as usize;
-        delivered_by_block[b] += (h.turbined_m3s + h.spillage_m3s) * M3S_TO_HM3 * arrival_blocks[b];
+        delivered_by_block[b] +=
+            (held(h.turbined_m3s) + held(h.spillage_m3s)) * M3S_TO_HM3 * arrival_blocks[b];
     }
     let delivered_total: f64 = delivered_by_block.iter().sum();
     assert!(
@@ -5657,15 +5677,12 @@ fn d50_travel_time_plain_tributary_confluence_arrival_density() {
     // The plain tributary V carries zero water, so it releases nothing at the
     // arrival stage — its presence in the confluence is purely topological and
     // must not add a same-stage deposit onto J's arrival split.
-    let v_release_hm3: f64 = arrival_stage
-        .hydros
-        .iter()
-        .filter(|h| h.hydro_id == V_ID)
+    let v_release_hm3: f64 = hydro_block_rows(&arrival_stage.hydros, V_ID)
         .map(|h| {
             let b = h
                 .block_id
                 .expect("D50: chronological records carry a block id") as usize;
-            (h.turbined_m3s + h.spillage_m3s) * M3S_TO_HM3 * arrival_blocks[b]
+            (held(h.turbined_m3s) + held(h.spillage_m3s)) * M3S_TO_HM3 * arrival_blocks[b]
         })
         .sum();
     assert!(
@@ -5676,15 +5693,12 @@ fn d50_travel_time_plain_tributary_confluence_arrival_density() {
     // U must release nothing same-stage at the arrival stage: only then is J's
     // per-block arrival purely the maturing bucket, so the split reads the
     // arrival density and not a fresh same-stage deposit.
-    let u_release_hm3: f64 = arrival_stage
-        .hydros
-        .iter()
-        .filter(|h| h.hydro_id == U_ID)
+    let u_release_hm3: f64 = hydro_block_rows(&arrival_stage.hydros, U_ID)
         .map(|h| {
             let b = h
                 .block_id
                 .expect("D50: chronological records carry a block id") as usize;
-            (h.turbined_m3s + h.spillage_m3s) * M3S_TO_HM3 * arrival_blocks[b]
+            (held(h.turbined_m3s) + held(h.spillage_m3s)) * M3S_TO_HM3 * arrival_blocks[b]
         })
         .sum();
     assert!(
@@ -5696,11 +5710,12 @@ fn d50_travel_time_plain_tributary_confluence_arrival_density() {
     // J is run-of-river, so its per-block output (turbined + spilled) equals its
     // per-block arrival — here the maturing bucket split by arrival_density.
     let mut delivered_by_block = [0.0_f64; 3];
-    for h in arrival_stage.hydros.iter().filter(|h| h.hydro_id == J_ID) {
+    for h in hydro_block_rows(&arrival_stage.hydros, J_ID) {
         let b = h
             .block_id
             .expect("D50: chronological records carry a block id") as usize;
-        delivered_by_block[b] += (h.turbined_m3s + h.spillage_m3s) * M3S_TO_HM3 * arrival_blocks[b];
+        delivered_by_block[b] +=
+            (held(h.turbined_m3s) + held(h.spillage_m3s)) * M3S_TO_HM3 * arrival_blocks[b];
     }
     let delivered_total: f64 = delivered_by_block.iter().sum();
     assert!(
@@ -5935,11 +5950,8 @@ fn d39_upstream_outflow_slack_below(
         .iter()
         .zip(D39_BLOCKS_PER_STAGE)
         .map(|(stage, n_blocks)| {
-            let slacks: Vec<f64> = stage
-                .hydros
-                .iter()
-                .filter(|row| row.hydro_id == D39_UPSTREAM_ID)
-                .map(|row| row.outflow_slack_below_m3s)
+            let slacks: Vec<f64> = hydro_block_rows(&stage.hydros, D39_UPSTREAM_ID)
+                .map(|row| held(row.outflow_slack_below_m3s))
                 .collect();
             assert_eq!(slacks.len(), n_blocks, "stage {}", stage.stage_id);
             (stage.stage_id, slacks)
@@ -6082,16 +6094,17 @@ fn d51_split_plant_two_bus_converges_to_known_optimum() {
         .find(|stage| stage.stage_id == 0)
         .expect("D51: stage 0 is simulated");
     let mut reaches_the_envelope = false;
-    for plant_row in &stage_0.hydros {
+    for plant_row in all_hydro_block_rows(&stage_0.hydros) {
         assert!(
-            plant_row.turbined_m3s <= 32.0 + 1e-6 && plant_row.generation_mw <= 28.0 + 1e-6,
+            held(plant_row.turbined_m3s) <= 32.0 + 1e-6
+                && held(plant_row.generation_mw) <= 28.0 + 1e-6,
             "D51 block {:?}: plant total {} m3/s / {} MW exceeds the lowered envelope",
             plant_row.block_id,
-            plant_row.turbined_m3s,
-            plant_row.generation_mw
+            held(plant_row.turbined_m3s),
+            held(plant_row.generation_mw)
         );
-        reaches_the_envelope |=
-            plant_row.turbined_m3s >= 32.0 - 1e-6 || plant_row.generation_mw >= 28.0 - 1e-6;
+        reaches_the_envelope |= held(plant_row.turbined_m3s) >= 32.0 - 1e-6
+            || held(plant_row.generation_mw) >= 28.0 - 1e-6;
     }
     assert!(
         reaches_the_envelope,
@@ -6235,8 +6248,7 @@ fn h0_rows(
     results
         .iter()
         .flat_map(|scenario| &scenario.stages)
-        .flat_map(|stage| &stage.hydros)
-        .filter(|row| row.hydro_id == 0)
+        .flat_map(|stage| hydro_block_rows(&stage.hydros, 0))
         .collect()
 }
 
@@ -6310,14 +6322,24 @@ fn entity_spillage_ceiling_caps_spillage_and_hydro_bounds_row_replaces_it() {
     let baseline_rows = h0_rows(&baseline_results);
     let floor = baseline_rows
         .iter()
-        .map(|row| (row.inflow_m3s - h0_turbine_limit).max(0.0))
+        .map(|row| (held(row.inflow_m3s) - h0_turbine_limit).max(0.0))
         .fold(0.0, f64::max);
     let peak_row = baseline_rows
         .iter()
-        .max_by(|a, b| a.spillage_m3s.total_cmp(&b.spillage_m3s))
+        .max_by(|a, b| held(a.spillage_m3s).total_cmp(&held(b.spillage_m3s)))
         .expect("baseline simulates H0");
-    let peak = peak_row.spillage_m3s;
+    let peak = held(peak_row.spillage_m3s);
     let s_star = peak_row.stage_id;
+    let s_star_storage_final_hm3 = hydro_stage_value(
+        &baseline_results
+            .iter()
+            .flat_map(|scenario| &scenario.stages)
+            .find(|stage| stage.stage_id == s_star)
+            .expect("baseline simulates stage s_star")
+            .hydros,
+        0,
+        |row| row.storage_final_hm3,
+    );
 
     assert!(
         peak > floor + 1e-3,
@@ -6325,10 +6347,9 @@ fn entity_spillage_ceiling_caps_spillage_and_hydro_bounds_row_replaces_it() {
          (peak {peak}, floor {floor}, s_star {s_star})"
     );
     assert!(
-        peak_row.storage_final_hm3 < h0_max_storage - 1e-6,
+        s_star_storage_final_hm3 < h0_max_storage - 1e-6,
         "ceiling-twin precondition violated: P2 H0 reservoir full at s_star \
-         (storage_final_hm3 {}, max {h0_max_storage}, s_star {s_star}, peak {peak})",
-        peak_row.storage_final_hm3
+         (storage_final_hm3 {s_star_storage_final_hm3}, max {h0_max_storage}, s_star {s_star}, peak {peak})"
     );
     assert!(
         h0_initial_storage <= h0_max_storage,
@@ -6350,10 +6371,10 @@ fn entity_spillage_ceiling_caps_spillage_and_hydro_bounds_row_replaces_it() {
     let (_result, ceiling_results, _summary) = run_with_simulation(ceiling_twin.path());
     for row in h0_rows(&ceiling_results) {
         assert!(
-            row.spillage_m3s <= c + 1e-6,
+            held(row.spillage_m3s) <= c + 1e-6,
             "ceiling twin stage {}: H0 spillage {} exceeds the entity ceiling {c}",
             row.stage_id,
-            row.spillage_m3s
+            held(row.spillage_m3s)
         );
     }
 
@@ -6385,10 +6406,10 @@ fn entity_spillage_ceiling_caps_spillage_and_hydro_bounds_row_replaces_it() {
     for row in h0_rows(&override_results) {
         let ceiling = if row.stage_id == s_star { peak } else { c };
         assert!(
-            row.spillage_m3s <= ceiling + 1e-6,
+            held(row.spillage_m3s) <= ceiling + 1e-6,
             "override twin stage {}: H0 spillage {} exceeds its ceiling {ceiling}",
             row.stage_id,
-            row.spillage_m3s
+            held(row.spillage_m3s)
         );
     }
 }
@@ -6418,18 +6439,18 @@ fn prefilling_pin_outranks_entity_spillage_floor() {
     );
     for row in dormant {
         assert!(
-            row.spillage_m3s.abs() <= 1e-9,
+            held(row.spillage_m3s).abs() <= 1e-9,
             "stage {}: dormant H_new spillage {} is not frozen at zero",
             row.stage_id,
-            row.spillage_m3s
+            held(row.spillage_m3s)
         );
     }
     for row in active {
         assert!(
-            row.spillage_m3s >= FLOOR_M3S - 1e-6,
+            held(row.spillage_m3s) >= FLOOR_M3S - 1e-6,
             "stage {}: H_new spillage {} is below the entity floor {FLOOR_M3S}",
             row.stage_id,
-            row.spillage_m3s
+            held(row.spillage_m3s)
         );
     }
 }
@@ -6463,11 +6484,11 @@ fn d51_hydro_bus_generation_sums_bit_exactly_to_plant_rows() {
     for stage in &scenario.stages {
         assert_eq!(
             stage.hydro_bus_generation.len(),
-            2 * stage.hydros.len(),
+            2 * all_hydro_block_rows(&stage.hydros).count(),
             "D51 stage {}: 2 bus rows per plant row (one per cell)",
             stage.stage_id
         );
-        for plant_row in &stage.hydros {
+        for plant_row in all_hydro_block_rows(&stage.hydros) {
             let bus_sum_turbined: f64 = stage
                 .hydro_bus_generation
                 .iter()
@@ -6483,22 +6504,22 @@ fn d51_hydro_bus_generation_sums_bit_exactly_to_plant_rows() {
 
             assert_eq!(
                 bus_sum_turbined.to_bits(),
-                plant_row.turbined_m3s.to_bits(),
+                held(plant_row.turbined_m3s).to_bits(),
                 "D51 stage {} block {:?}: bus-row turbined_m3s sum ({bus_sum_turbined}) must \
                  equal the plant row's turbined_m3s ({}) bit-for-bit",
                 stage.stage_id,
                 plant_row.block_id,
-                plant_row.turbined_m3s
+                held(plant_row.turbined_m3s)
             );
             assert_eq!(
                 bus_sum_generation.to_bits(),
-                plant_row.generation_mw.to_bits(),
+                held(plant_row.generation_mw).to_bits(),
                 "D51 stage {} block {:?}: bus-row generation_mw sum ({bus_sum_generation}) must \
                  equal the plant row's generation_mw ({}) bit-for-bit (FPHA/single-cell \
                  property, see this test's doc comment)",
                 stage.stage_id,
                 plant_row.block_id,
-                plant_row.generation_mw
+                held(plant_row.generation_mw)
             );
             checked_blocks += 1;
         }
@@ -6574,15 +6595,19 @@ fn d51_dead_cell_turbines_nothing_and_pays_no_plane_slack() {
 
     let scenario = &scenario_results[0];
     assert_bus1_cell_idle(scenario);
-    let plant_rows: Vec<_> = scenario.stages.iter().flat_map(|s| &s.hydros).collect();
+    let plant_rows: Vec<_> = scenario
+        .stages
+        .iter()
+        .flat_map(|s| all_hydro_block_rows(&s.hydros))
+        .collect();
     assert_eq!(plant_rows.len(), 3, "one plant row per (stage, block)");
     for row in plant_rows {
         assert!(
-            row.fpha_violation_mw.abs() <= 1e-9,
+            held(row.fpha_violation_mw).abs() <= 1e-9,
             "stage {} block {:?}: the plant pays {} MW of plane slack",
             row.stage_id,
             row.block_id,
-            row.fpha_violation_mw
+            held(row.fpha_violation_mw)
         );
     }
 }
@@ -6670,43 +6695,47 @@ fn d51_dead_cell_pays_no_plane_slack_below_zero_planes() {
     );
 
     let scenario = &scenario_results[0];
-    let plant_rows: Vec<_> = scenario.stages.iter().flat_map(|s| &s.hydros).collect();
+    let plant_rows: Vec<_> = scenario
+        .stages
+        .iter()
+        .flat_map(|s| all_hydro_block_rows(&s.hydros))
+        .collect();
     assert_eq!(plant_rows.len(), 3, "one plant row per (stage, block)");
     let (both_dead, live): (Vec<_>, Vec<_>) = plant_rows
         .into_iter()
         .partition(|row| (row.stage_id, row.block_id) == (0, Some(0)));
     for row in both_dead {
         assert!(
-            row.fpha_violation_mw.abs() <= 1e-9
-                && row.turbined_m3s.abs() <= 1e-9
-                && row.generation_mw.abs() <= 1e-9,
+            held(row.fpha_violation_mw).abs() <= 1e-9
+                && held(row.turbined_m3s).abs() <= 1e-9
+                && held(row.generation_mw).abs() <= 1e-9,
             "stage 0 block 0, both cells dead: the plant pays {} MW of plane slack, turbines {} \
              m3/s and generates {} MW",
-            row.fpha_violation_mw,
-            row.turbined_m3s,
-            row.generation_mw
+            held(row.fpha_violation_mw),
+            held(row.turbined_m3s),
+            held(row.generation_mw)
         );
     }
     assert_bus1_cell_idle(scenario);
     assert_eq!(live.len(), 2, "two (stage, block)s keep cell 0 live");
     for row in live {
         assert!(
-            row.generation_mw + LIVE_CELL_SHARE * MARGIN_MW
-                <= MAX_GAMMA_Q * row.turbined_m3s + row.fpha_violation_mw + 1e-6,
+            held(row.generation_mw) + LIVE_CELL_SHARE * MARGIN_MW
+                <= MAX_GAMMA_Q * held(row.turbined_m3s) + held(row.fpha_violation_mw) + 1e-6,
             "stage {} block {:?}: {} MW from {} m3/s with {} MW of slack escapes the live cell's \
              rows at its share",
             row.stage_id,
             row.block_id,
-            row.generation_mw,
-            row.turbined_m3s,
-            row.fpha_violation_mw
+            held(row.generation_mw),
+            held(row.turbined_m3s),
+            held(row.fpha_violation_mw)
         );
         assert!(
-            row.fpha_violation_mw <= 1e-9,
+            held(row.fpha_violation_mw) <= 1e-9,
             "stage {} block {:?}: the live cell pays {} MW of plane slack",
             row.stage_id,
             row.block_id,
-            row.fpha_violation_mw
+            held(row.fpha_violation_mw)
         );
     }
 }
@@ -6736,41 +6765,35 @@ fn d52_per_block_cap_binds_in_peak_block() {
     let stage0 = &scenario_results[0].stages[0];
     assert_eq!(stage0.stage_id, 0, "D52: first stage result is stage 0");
 
-    let peak_cheap = stage0
-        .thermals
-        .iter()
+    let peak_cheap = all_thermal_block_rows(&stage0.thermals)
         .find(|t| t.thermal_id == 0 && t.block_id == Some(0))
         .expect("D52: T-CHEAP row at (stage 0, block 0 = PEAK) must exist");
     assert!(
-        (peak_cheap.generation_mw - 100.0).abs() < 1e-6,
+        (held(peak_cheap.generation_mw) - 100.0).abs() < 1e-6,
         "D52: PEAK-block T-CHEAP generation must equal its own block's cap \
          (100.0 MW), got {} — a stage-level or off-peak bound would read \
          150.0 (load) or 500.0 (the other block's cap)",
-        peak_cheap.generation_mw
+        held(peak_cheap.generation_mw)
     );
 
-    let offpeak_cheap = stage0
-        .thermals
-        .iter()
+    let offpeak_cheap = all_thermal_block_rows(&stage0.thermals)
         .find(|t| t.thermal_id == 0 && t.block_id == Some(1))
         .expect("D52: T-CHEAP row at (stage 0, block 1 = OFFPEAK) must exist");
     assert!(
-        (offpeak_cheap.generation_mw - 150.0).abs() < 1e-6,
+        (held(offpeak_cheap.generation_mw) - 150.0).abs() < 1e-6,
         "D52: OFFPEAK-block T-CHEAP generation must equal full load \
          (150.0 MW, under its own 500.0 MW cap), got {}",
-        offpeak_cheap.generation_mw
+        held(offpeak_cheap.generation_mw)
     );
 
-    let peak_sub = stage0
-        .thermals
-        .iter()
+    let peak_sub = all_thermal_block_rows(&stage0.thermals)
         .find(|t| t.thermal_id == 1 && t.block_id == Some(0))
         .expect("D52: T-SUB row at (stage 0, block 0 = PEAK) must exist");
     assert!(
-        (peak_sub.generation_mw - 50.0).abs() < 1e-6,
+        (held(peak_sub.generation_mw) - 50.0).abs() < 1e-6,
         "D52: T-SUB must cover the 50.0 MW PEAK-block shortfall \
          (load 150.0 - cap 100.0), got {}",
-        peak_sub.generation_mw
+        held(peak_sub.generation_mw)
     );
 }
 
@@ -7016,9 +7039,7 @@ fn d61_per_block_cost_dispatch_and_fold_delta_match_hand_derivation() {
     );
     for stage in stages {
         let generation_mw = |thermal_id: i32, block_id: u32| {
-            stage
-                .thermals
-                .iter()
+            held(all_thermal_block_rows(&stage.thermals)
                 .find(|t| t.thermal_id == thermal_id && t.block_id == Some(block_id))
                 .unwrap_or_else(|| {
                     panic!(
@@ -7026,7 +7047,7 @@ fn d61_per_block_cost_dispatch_and_fold_delta_match_hand_derivation() {
                         stage.stage_id
                     )
                 })
-                .generation_mw
+                .generation_mw)
         };
         for (label, thermal_id, block_id, expected_mw) in [
             ("PEAK T-A", 0, 0, 0.0),
@@ -7194,17 +7215,17 @@ fn d61_null_block_cost_falls_through_to_the_stage_cost() {
     );
     for stage in stages {
         for (label, thermal_id, expected_mw) in [("T-A", 0, D61_LOAD_MW), ("T-B", 1, 0.0)] {
-            let actual_mw = stage
-                .thermals
-                .iter()
-                .find(|t| t.thermal_id == thermal_id && t.block_id == Some(1))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "D61: thermal {thermal_id} row at (stage {}, block 1) must exist",
-                        stage.stage_id
-                    )
-                })
-                .generation_mw;
+            let actual_mw = held(
+                all_thermal_block_rows(&stage.thermals)
+                    .find(|t| t.thermal_id == thermal_id && t.block_id == Some(1))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "D61: thermal {thermal_id} row at (stage {}, block 1) must exist",
+                            stage.stage_id
+                        )
+                    })
+                    .generation_mw,
+            );
             assert!(
                 (actual_mw - expected_mw).abs() < 1e-6,
                 "D61 stage {}: OFFPEAK {label} generation must be {expected_mw} MW, got \
@@ -7272,9 +7293,7 @@ fn d61_block_cost_and_block_cap_interact_in_peak() {
     );
     for stage in stages {
         let peak_row = |thermal_id: i32| {
-            stage
-                .thermals
-                .iter()
+            all_thermal_block_rows(&stage.thermals)
                 .find(|t| t.thermal_id == thermal_id && t.block_id == Some(0))
                 .unwrap_or_else(|| {
                     panic!(
@@ -7285,20 +7304,20 @@ fn d61_block_cost_and_block_cap_interact_in_peak() {
         };
         let (peak_a, peak_b) = (peak_row(0), peak_row(1));
         assert!(
-            (peak_a.generation_mw - D61_INTERACTION_PEAK_CAP_MW).abs() < 1e-6,
+            (held(peak_a.generation_mw) - D61_INTERACTION_PEAK_CAP_MW).abs() < 1e-6,
             "D61 stage {}: PEAK T-A must run at its cap ({} MW), got {}",
             stage.stage_id,
             D61_INTERACTION_PEAK_CAP_MW,
-            peak_a.generation_mw
+            held(peak_a.generation_mw)
         );
         assert!(
-            (peak_b.generation_mw - (D61_LOAD_MW - D61_INTERACTION_PEAK_CAP_MW)).abs() < 1e-6,
+            (held(peak_b.generation_mw) - (D61_LOAD_MW - D61_INTERACTION_PEAK_CAP_MW)).abs() < 1e-6,
             "D61 stage {}: PEAK T-B must cover the {} MW remainder, got {}",
             stage.stage_id,
             D61_LOAD_MW - D61_INTERACTION_PEAK_CAP_MW,
-            peak_b.generation_mw
+            held(peak_b.generation_mw)
         );
-        let reported_peak_cost = peak_a.generation_cost + peak_b.generation_cost;
+        let reported_peak_cost = held(peak_a.generation_cost) + held(peak_b.generation_cost);
         assert!(
             (reported_peak_cost - peak_cost).abs() < 1e-6,
             "D61 stage {}: reported PEAK generation cost {reported_peak_cost} must equal the \
@@ -7762,7 +7781,7 @@ fn d53_hydro_cell_min_floor_binds_under_water_starvation() {
         );
         let mut expected_turbined_violation_cost = 0.0_f64;
 
-        for h in &stage.hydros {
+        for h in all_hydro_block_rows(&stage.hydros) {
             assert_eq!(h.hydro_id, 0, "D53: the only hydro is H0");
             let hours = match (stage.stage_id, h.block_id) {
                 (0, Some(0)) => PEAK_HOURS,
@@ -7776,39 +7795,41 @@ fn d53_hydro_cell_min_floor_binds_under_water_starvation() {
             // difference (the soft row's `q_c + slack_c >= floor` holds as an
             // equality at the cost-minimizing optimum).
             assert!(
-                h.turbined_m3s < FLOOR_M3S - 1e-6,
+                held(h.turbined_m3s) < FLOOR_M3S - 1e-6,
                 "D53 stage {} block {:?}: turbined ({}) must fall strictly below the \
                  {FLOOR_M3S} m3/s floor — the fixture's whole point is that it starves",
                 stage.stage_id,
                 h.block_id,
-                h.turbined_m3s
+                held(h.turbined_m3s)
             );
             assert!(
-                h.turbined_slack_m3s > 1e-6,
+                held(h.turbined_slack_m3s) > 1e-6,
                 "D53 stage {} block {:?}: turbined_slack ({}) must be strictly positive \
                  — the floor must be active, not merely declared",
                 stage.stage_id,
                 h.block_id,
-                h.turbined_slack_m3s
+                held(h.turbined_slack_m3s)
             );
             assert!(
-                (h.turbined_m3s + h.turbined_slack_m3s - FLOOR_M3S).abs() < 1e-6,
+                (held(h.turbined_m3s) + held(h.turbined_slack_m3s) - FLOOR_M3S).abs() < 1e-6,
                 "D53 stage {} block {:?}: turbined ({}) + slack ({}) must reach the \
                  {FLOOR_M3S} m3/s floor exactly",
                 stage.stage_id,
                 h.block_id,
-                h.turbined_m3s,
-                h.turbined_slack_m3s
+                held(h.turbined_m3s),
+                held(h.turbined_slack_m3s)
             );
             assert_eq!(
-                h.generation_slack_mw, 0.0,
+                held(h.generation_slack_mw),
+                0.0,
                 "D53 stage {} block {:?}: the generation floor is declared 0.0 and must \
                  stay inert — only the turbined floor is exercised by this fixture",
-                stage.stage_id, h.block_id
+                stage.stage_id,
+                h.block_id
             );
 
             expected_turbined_violation_cost +=
-                h.turbined_slack_m3s * TURBINED_VIOLATION_BELOW_COST * hours;
+                held(h.turbined_slack_m3s) * TURBINED_VIOLATION_BELOW_COST * hours;
             checked_blocks += 1;
         }
 
@@ -7838,13 +7859,12 @@ fn d53_hydro_cell_min_floor_binds_under_water_starvation() {
         // is genuine water starvation, not a structural cap set below the
         // floor (cell B's own max_turbined_m3s stays 28.0 > 27.0 throughout).
         if stage.stage_id == 1 {
-            for h in &stage.hydros {
-                assert_eq!(
-                    h.storage_final_hm3, 0.0,
-                    "D53: storage must be fully drained by the terminal stage, proving the \
-                     floor's shortfall comes from water scarcity, not an unreachable cap"
-                );
-            }
+            assert_eq!(
+                hydro_stage_value(&stage.hydros, 0, |h| h.storage_final_hm3),
+                0.0,
+                "D53: storage must be fully drained by the terminal stage, proving the \
+                 floor's shortfall comes from water scarcity, not an unreachable cap"
+            );
         }
 
         // Cell A (bus 0) carries no floor and is economically free to turbine
@@ -10339,6 +10359,7 @@ mod chronological_attribution {
 /// coefficient rather than the loud `FphaMissingEquivalentProductivity` error — the
 /// hazard this module pins.
 mod nonzero_stage_fpha_override_regression {
+    use super::common::row_layout::hydro_stage_value;
     use novomodelo_io::config::SimulationSelection;
     use std::path::{Path, PathBuf};
 
@@ -10348,7 +10369,7 @@ mod nonzero_stage_fpha_override_regression {
     use novomodelo_sddp::energy_conversion::build_hydro_energy_productivity_override;
     use novomodelo_sddp::hydro_models::prepare_hydro_models;
     use novomodelo_sddp::setup::prepare_stochastic;
-    use novomodelo_sddp::{SimulationHydroResult, SimulationScenarioResult, StudySetup};
+    use novomodelo_sddp::{SimulationScenarioResult, StudySetup};
 
     use super::common::parity_hash::compute_parity_hash;
     use super::common::permute::permute_case;
@@ -10372,26 +10393,25 @@ mod nonzero_stage_fpha_override_regression {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nonzero_stage_fpha_override")
     }
 
-    /// Return hydro `hydro_id`'s result at study `position`. The stage results are
-    /// emitted in ascending study order, so the position is the ordinal index —
-    /// NOT the `stage_id` column value, which now carries the (non-0-based) domain
+    /// Return hydro `hydro_id`'s equivalent productivity at study `position`. The stage
+    /// results are emitted in ascending study order, so the position is the ordinal
+    /// index, NOT the `stage_id` column value, which carries the (non-0-based) domain
     /// id after the output-axis re-key. The fixture trains and simulates exactly
     /// one scenario, so the flattened stage list is that single scenario's ordered
     /// stages.
-    fn hydro_result_at(
+    fn equivalent_productivity_at(
         scenario_results: &[SimulationScenarioResult],
         position: u32,
         hydro_id: i32,
-    ) -> &SimulationHydroResult {
-        scenario_results
+    ) -> f64 {
+        let stage = scenario_results
             .iter()
             .flat_map(|s| &s.stages)
             .nth(position as usize)
-            .unwrap_or_else(|| panic!("no stage at position {position}"))
-            .hydros
-            .iter()
-            .find(|h| h.hydro_id == hydro_id)
-            .unwrap_or_else(|| panic!("no hydro {hydro_id} result at stage position {position}"))
+            .unwrap_or_else(|| panic!("no stage at position {position}"));
+        hydro_stage_value(&stage.hydros, hydro_id, |h| {
+            h.equivalent_productivity_mw_per_m3s
+        })
     }
 
     /// The override's domain stage resolves the override value; its un-overridden
@@ -10430,18 +10450,16 @@ mod nonzero_stage_fpha_override_regression {
         }
 
         let at_override =
-            hydro_result_at(&scenario_results, OVERRIDE_STAGE_POSITION, FPHA_HYDRO_ID);
+            equivalent_productivity_at(&scenario_results, OVERRIDE_STAGE_POSITION, FPHA_HYDRO_ID);
         assert_eq!(
-            at_override.equivalent_productivity_mw_per_m3s.to_bits(),
+            at_override.to_bits(),
             OVERRIDE_RHO_EQ.to_bits(),
             "domain stage_id={OVERRIDE_DOMAIN_STAGE_ID} (position {OVERRIDE_STAGE_POSITION}) \
              must read the override value exactly"
         );
 
-        let before =
-            hydro_result_at(&scenario_results, 0, FPHA_HYDRO_ID).equivalent_productivity_mw_per_m3s;
-        let after =
-            hydro_result_at(&scenario_results, 2, FPHA_HYDRO_ID).equivalent_productivity_mw_per_m3s;
+        let before = equivalent_productivity_at(&scenario_results, 0, FPHA_HYDRO_ID);
+        let after = equivalent_productivity_at(&scenario_results, 2, FPHA_HYDRO_ID);
         assert_eq!(
             before.to_bits(),
             after.to_bits(),
@@ -11621,6 +11639,8 @@ mod heterogeneous_visit_bound_resume {
 /// so the exact upper bound over the declared columns meets the lower bound.
 mod enumerated_external {
     #![allow(clippy::cast_possible_wrap)]
+    use super::all_hydro_block_rows;
+    use super::common::row_layout::hydro_stage_value;
 
     use std::collections::BTreeMap;
     use std::sync::mpsc;
@@ -12058,7 +12078,12 @@ mod enumerated_external {
                 "each simulated scenario must span every stage",
             );
             for (t, stage) in r.stages.iter().enumerate() {
-                let realized = stage.hydros[0].incremental_inflow_m3s;
+                let sole_hydro_id = all_hydro_block_rows(&stage.hydros)
+                    .next()
+                    .expect("the sole hydro has a block row")
+                    .hydro_id;
+                let realized =
+                    hydro_stage_value(&stage.hydros, sole_hydro_id, |h| h.incremental_inflow_m3s);
                 assert!(
                     (realized - EXTERNAL_INFLOW_M3S[t]).abs() < 1e-6,
                     "scenario {} stage {t}: simulation must replay declared column \
@@ -13899,6 +13924,8 @@ mod security_curve_integrated_productivity_equivalence {
 /// productivity genuinely differs from its reference-point productivity, so a
 /// permutation that left the two coincidentally equal could not hide a bug.
 mod stored_energy_columns_determinism {
+    use super::all_hydro_block_rows;
+    use super::common::row_layout::hydro_stage_value;
     use std::path::Path;
 
     use novomodelo_core::scenario::ScenarioSource;
@@ -14065,68 +14092,102 @@ mod stored_energy_columns_determinism {
         run_simulation(&mut setup, 1)
     }
 
-    /// Flattens every scenario's per-stage hydro rows (the stage aggregate row,
-    /// `block_id: None`, and each per-block row) into one canonically ordered
-    /// list — the comparison unit the assertions below key on.
+    /// Flattens every scenario's per-block hydro rows into one canonically
+    /// ordered list.
     fn sorted_hydro_rows(results: &[SimulationScenarioResult]) -> Vec<SimulationHydroResult> {
         let mut rows: Vec<SimulationHydroResult> = results
             .iter()
             .flat_map(|s| &s.stages)
-            .flat_map(|stage| stage.hydros.iter().cloned())
+            .flat_map(|stage| all_hydro_block_rows(&stage.hydros).cloned())
             .collect();
         rows.sort_by_key(|h| (h.stage_id, h.block_id, h.hydro_id));
         rows
     }
 
     /// Asserts `to_bits()` equality of the six parity-hash-excluded columns at
-    /// every `(hydro_id, stage_id, block_id)` key, between two comparably
-    /// ordered row lists.
+    /// every `(hydro_id, stage_id)` key, between two comparably ordered runs.
     fn assert_six_columns_bit_identical(
         label: &str,
-        base: &[SimulationHydroResult],
-        other: &[SimulationHydroResult],
+        base: &[SimulationScenarioResult],
+        other: &[SimulationScenarioResult],
     ) {
-        assert_eq!(base.len(), other.len(), "{label}: row count differs");
-        for (b, o) in base.iter().zip(other) {
+        let (base_rows, other_rows) = (sorted_hydro_rows(base), sorted_hydro_rows(other));
+        assert_eq!(
+            base_rows.len(),
+            other_rows.len(),
+            "{label}: row count differs"
+        );
+        for (b, o) in base_rows.iter().zip(&other_rows) {
             assert_eq!(
                 (b.hydro_id, b.stage_id, b.block_id),
                 (o.hydro_id, o.stage_id, o.block_id),
                 "{label}: row key mismatch"
             );
-            let key = format!(
-                "hydro {} stage {} block {:?}",
-                b.hydro_id, b.stage_id, b.block_id
-            );
-            assert_eq!(
-                b.integrated_equivalent_productivity_mw_per_m3s.to_bits(),
-                o.integrated_equivalent_productivity_mw_per_m3s.to_bits(),
-                "{label}: integrated_equivalent_productivity_mw_per_m3s differs at {key}"
-            );
-            assert_eq!(
-                b.integrated_accumulated_productivity_mw_per_m3s.to_bits(),
-                o.integrated_accumulated_productivity_mw_per_m3s.to_bits(),
-                "{label}: integrated_accumulated_productivity_mw_per_m3s differs at {key}"
-            );
-            assert_eq!(
-                b.stored_energy_initial_mw.to_bits(),
-                o.stored_energy_initial_mw.to_bits(),
-                "{label}: stored_energy_initial_mw differs at {key}"
-            );
-            assert_eq!(
-                b.stored_energy_final_mw.to_bits(),
-                o.stored_energy_final_mw.to_bits(),
-                "{label}: stored_energy_final_mw differs at {key}"
-            );
-            assert_eq!(
-                b.stored_energy_initial_mwh.to_bits(),
-                o.stored_energy_initial_mwh.to_bits(),
-                "{label}: stored_energy_initial_mwh differs at {key}"
-            );
-            assert_eq!(
-                b.stored_energy_final_mwh.to_bits(),
-                o.stored_energy_final_mwh.to_bits(),
-                "{label}: stored_energy_final_mwh differs at {key}"
-            );
+        }
+        let base_stages: Vec<_> = base.iter().flat_map(|s| &s.stages).collect();
+        let other_stages: Vec<_> = other.iter().flat_map(|s| &s.stages).collect();
+        assert_eq!(
+            base_stages.len(),
+            other_stages.len(),
+            "{label}: stage count differs"
+        );
+        for (base_stage, other_stage) in base_stages.into_iter().zip(other_stages) {
+            let mut hydro_ids: Vec<i32> = all_hydro_block_rows(&base_stage.hydros)
+                .map(|h| h.hydro_id)
+                .collect();
+            hydro_ids.dedup();
+            for hydro_id in hydro_ids {
+                let key = format!("hydro {hydro_id} stage {}", base_stage.stage_id);
+                assert_eq!(
+                    hydro_stage_value(&base_stage.hydros, hydro_id, |h| h
+                        .integrated_equivalent_productivity_mw_per_m3s)
+                    .to_bits(),
+                    hydro_stage_value(&other_stage.hydros, hydro_id, |h| h
+                        .integrated_equivalent_productivity_mw_per_m3s)
+                    .to_bits(),
+                    "{label}: integrated_equivalent_productivity_mw_per_m3s differs at {key}"
+                );
+                assert_eq!(
+                    hydro_stage_value(&base_stage.hydros, hydro_id, |h| h
+                        .integrated_accumulated_productivity_mw_per_m3s)
+                    .to_bits(),
+                    hydro_stage_value(&other_stage.hydros, hydro_id, |h| h
+                        .integrated_accumulated_productivity_mw_per_m3s)
+                    .to_bits(),
+                    "{label}: integrated_accumulated_productivity_mw_per_m3s differs at {key}"
+                );
+                assert_eq!(
+                    hydro_stage_value(&base_stage.hydros, hydro_id, |h| h.stored_energy_initial_mw)
+                        .to_bits(),
+                    hydro_stage_value(&other_stage.hydros, hydro_id, |h| h
+                        .stored_energy_initial_mw)
+                    .to_bits(),
+                    "{label}: stored_energy_initial_mw differs at {key}"
+                );
+                assert_eq!(
+                    hydro_stage_value(&base_stage.hydros, hydro_id, |h| h.stored_energy_final_mw)
+                        .to_bits(),
+                    hydro_stage_value(&other_stage.hydros, hydro_id, |h| h.stored_energy_final_mw)
+                        .to_bits(),
+                    "{label}: stored_energy_final_mw differs at {key}"
+                );
+                assert_eq!(
+                    hydro_stage_value(&base_stage.hydros, hydro_id, |h| h
+                        .stored_energy_initial_mwh)
+                    .to_bits(),
+                    hydro_stage_value(&other_stage.hydros, hydro_id, |h| h
+                        .stored_energy_initial_mwh)
+                    .to_bits(),
+                    "{label}: stored_energy_initial_mwh differs at {key}"
+                );
+                assert_eq!(
+                    hydro_stage_value(&base_stage.hydros, hydro_id, |h| h.stored_energy_final_mwh)
+                        .to_bits(),
+                    hydro_stage_value(&other_stage.hydros, hydro_id, |h| h.stored_energy_final_mwh)
+                        .to_bits(),
+                    "{label}: stored_energy_final_mwh differs at {key}"
+                );
+            }
         }
     }
 
@@ -14137,24 +14198,23 @@ mod stored_energy_columns_determinism {
         let base_dir = build_fixture();
         let permuted_dir = permute_case(base_dir.path(), PERMUTATION_SEED);
 
-        let base_rows = sorted_hydro_rows(&train_and_simulate(base_dir.path()));
-        let permuted_rows = sorted_hydro_rows(&train_and_simulate(permuted_dir.path()));
+        let base_results = train_and_simulate(base_dir.path());
+        let permuted_results = train_and_simulate(permuted_dir.path());
 
         assert_six_columns_bit_identical(
             "declaration-order permutation",
-            &base_rows,
-            &permuted_rows,
+            &base_results,
+            &permuted_results,
         );
 
-        let h0_stage0 = base_rows
-            .iter()
-            .find(|h| h.hydro_id == 0 && h.stage_id == 0 && h.block_id == Some(0))
-            .expect("hydro 0 stage 0 block 0 present");
+        let stage0 = &base_results[0].stages[0];
         assert_ne!(
-            h0_stage0
-                .integrated_equivalent_productivity_mw_per_m3s
+            hydro_stage_value(&stage0.hydros, 0, |h| {
+                h.integrated_equivalent_productivity_mw_per_m3s
+            })
+            .to_bits(),
+            hydro_stage_value(&stage0.hydros, 0, |h| h.equivalent_productivity_mw_per_m3s)
                 .to_bits(),
-            h0_stage0.equivalent_productivity_mw_per_m3s.to_bits(),
             "fixture must exercise the integrated grid: hydro 0's integrated \
              productivity must differ from its reference-point productivity"
         );
@@ -14166,8 +14226,8 @@ mod stored_energy_columns_determinism {
     #[test]
     fn run_to_run_is_reproducible() {
         let dir = build_fixture();
-        let run_a = sorted_hydro_rows(&train_and_simulate(dir.path()));
-        let run_b = sorted_hydro_rows(&train_and_simulate(dir.path()));
+        let run_a = train_and_simulate(dir.path());
+        let run_b = train_and_simulate(dir.path());
 
         assert_six_columns_bit_identical("run-to-run reproducibility", &run_a, &run_b);
     }
@@ -14176,6 +14236,9 @@ mod stored_energy_columns_determinism {
 /// D59: a useful-volume floor on H0 whose coefficient is the sum of two scalar
 /// parameters, softened by a `per_unit` slack, with no inflow and a 100 MW load.
 mod parameter_sum_useful_volume_floor {
+    use super::common::row_layout::{
+        held, hydro_block_rows, hydro_stage_value, thermal_block_rows,
+    };
     use std::path::Path;
 
     use novomodelo_io::{GenericConstraintEcho, GenericConstraintEchoKey};
@@ -14356,41 +14419,34 @@ mod parameter_sum_useful_volume_floor {
         assert_eq!(stages.len(), 2, "D59: expected 2 stages");
         for (stage, stage_result) in stages.iter().enumerate() {
             let hydro = {
-                let rows: Vec<_> = stage_result
-                    .hydros
-                    .iter()
-                    .filter(|h| h.hydro_id == 0)
-                    .collect();
+                let rows: Vec<_> = hydro_block_rows(&stage_result.hydros, 0).collect();
                 assert_eq!(rows.len(), 1, "D59 stage {stage}: one H0 row");
                 rows[0]
             };
+            let storage_final_hm3 =
+                hydro_stage_value(&stage_result.hydros, 0, |h| h.storage_final_hm3);
             assert!(
-                (hydro.storage_final_hm3 - D59_STORAGE_FINAL_HM3[stage]).abs() < 1e-6,
-                "D59 stage {stage}: storage_final_hm3 expected {}, got {}",
-                D59_STORAGE_FINAL_HM3[stage],
-                hydro.storage_final_hm3
+                (storage_final_hm3 - D59_STORAGE_FINAL_HM3[stage]).abs() < 1e-6,
+                "D59 stage {stage}: storage_final_hm3 expected {}, got {storage_final_hm3}",
+                D59_STORAGE_FINAL_HM3[stage]
             );
+            let turbined_m3s = held(hydro.turbined_m3s);
             assert!(
-                (hydro.turbined_m3s - D59_TURBINED_M3S[stage]).abs() < 1e-6,
-                "D59 stage {stage}: turbined_m3s expected {}, got {}",
-                D59_TURBINED_M3S[stage],
-                hydro.turbined_m3s
+                (turbined_m3s - D59_TURBINED_M3S[stage]).abs() < 1e-6,
+                "D59 stage {stage}: turbined_m3s expected {}, got {turbined_m3s}",
+                D59_TURBINED_M3S[stage]
             );
 
             let thermal = {
-                let rows: Vec<_> = stage_result
-                    .thermals
-                    .iter()
-                    .filter(|t| t.thermal_id == 0)
-                    .collect();
+                let rows: Vec<_> = thermal_block_rows(&stage_result.thermals, 0).collect();
                 assert_eq!(rows.len(), 1, "D59 stage {stage}: one T0 row");
                 rows[0]
             };
+            let generation_mw = held(thermal.generation_mw);
             assert!(
-                (thermal.generation_mw - D59_THERMAL_MW[stage]).abs() < 1e-6,
-                "D59 stage {stage}: T0 generation_mw expected {}, got {}",
-                D59_THERMAL_MW[stage],
-                thermal.generation_mw
+                (generation_mw - D59_THERMAL_MW[stage]).abs() < 1e-6,
+                "D59 stage {stage}: T0 generation_mw expected {}, got {generation_mw}",
+                D59_THERMAL_MW[stage]
             );
 
             assert_eq!(
@@ -14477,6 +14533,7 @@ mod parameter_sum_useful_volume_floor {
 }
 
 mod d58_stored_energy_bound_composition {
+    use super::common::row_layout::{hydro_block_rows, hydro_stage_value};
     use std::path::Path;
 
     use novomodelo_sddp::build_generic_constraint_echo;
@@ -14697,17 +14754,13 @@ mod d58_stored_energy_bound_composition {
             let mut stored_energy = 0.0;
             for (hydro, (&rho, &v_lo)) in RHO_MWH_PER_HM3.iter().zip(&MIN_STORAGE_HM3).enumerate() {
                 let hydro_id = i32::try_from(hydro).expect("hydro index fits i32");
-                let rows: Vec<_> = stage
-                    .hydros
-                    .iter()
-                    .filter(|h| h.hydro_id == hydro_id)
-                    .collect();
                 assert_eq!(
-                    rows.len(),
+                    hydro_block_rows(&stage.hydros, hydro_id).count(),
                     1,
                     "D58 stage {stage_idx}: hydro {hydro_id} row count"
                 );
-                stored_energy += rho * (rows[0].storage_final_hm3 - v_lo);
+                stored_energy += rho
+                    * (hydro_stage_value(&stage.hydros, hydro_id, |h| h.storage_final_hm3) - v_lo);
             }
             let bound = derived_bound(stage_idx);
             let lhs = stored_energy + violation.slack_value;
@@ -14720,6 +14773,7 @@ mod d58_stored_energy_bound_composition {
 }
 
 mod stage_outflow_volume_cap {
+    use super::common::row_layout::{held, hydro_block_rows, hydro_stage_value};
     use std::path::Path;
 
     use novomodelo_io::{GenericConstraintEcho, GenericConstraintEchoKey};
@@ -15009,11 +15063,7 @@ mod stage_outflow_volume_cap {
                 );
             }
 
-            let hydros: Vec<_> = stage_result
-                .hydros
-                .iter()
-                .filter(|h| h.hydro_id == 0)
-                .collect();
+            let hydros: Vec<_> = hydro_block_rows(&stage_result.hydros, 0).collect();
             assert_eq!(
                 hydros.iter().map(|h| h.block_id).collect::<Vec<_>>(),
                 [Some(0), Some(1)],
@@ -15022,18 +15072,19 @@ mod stage_outflow_volume_cap {
             let mut outflow_volume = 0.0;
             for (block, hydro) in hydros.iter().enumerate() {
                 assert_close(
-                    hydro.turbined_m3s,
+                    held(hydro.turbined_m3s),
                     D60_TURBINED_M3S[stage][block],
                     &format!("D60 stage {stage} block {block}: turbined_m3s"),
                 );
                 if stage != 2 {
                     assert_close(
-                        hydro.spillage_m3s,
+                        held(hydro.spillage_m3s),
                         0.0,
                         &format!("D60 stage {stage} block {block}: spillage_m3s"),
                     );
                 }
-                outflow_volume += TAU[block] * (hydro.turbined_m3s + hydro.spillage_m3s);
+                outflow_volume +=
+                    TAU[block] * (held(hydro.turbined_m3s) + held(hydro.spillage_m3s));
             }
             assert_close(
                 outflow_volume,
@@ -15041,7 +15092,7 @@ mod stage_outflow_volume_cap {
                 &format!("D60 stage {stage}: outflow volume"),
             );
             assert_close(
-                hydros[0].storage_final_hm3,
+                hydro_stage_value(&stage_result.hydros, 0, |h| h.storage_final_hm3),
                 D60_STORAGE_FINAL_HM3[stage],
                 &format!("D60 stage {stage}: storage_final_hm3"),
             );
@@ -15105,11 +15156,8 @@ mod stage_outflow_volume_cap {
         );
 
         let stage_zero = &scenario_results[0].stages[0];
-        let turbined: Vec<f64> = stage_zero
-            .hydros
-            .iter()
-            .filter(|h| h.hydro_id == 0)
-            .map(|h| h.turbined_m3s)
+        let turbined: Vec<f64> = hydro_block_rows(&stage_zero.hydros, 0)
+            .map(|h| held(h.turbined_m3s))
             .collect();
         assert_eq!(turbined.len(), 2, "D60 equal hours: two H0 block rows");
         for (block, q) in turbined.iter().enumerate() {
@@ -15150,11 +15198,8 @@ mod stage_outflow_volume_cap {
         );
 
         let stage_zero = &scenario_results[0].stages[0];
-        let turbined: Vec<f64> = stage_zero
-            .hydros
-            .iter()
-            .filter(|h| h.hydro_id == 0)
-            .map(|h| h.turbined_m3s)
+        let turbined: Vec<f64> = hydro_block_rows(&stage_zero.hydros, 0)
+            .map(|h| held(h.turbined_m3s))
             .collect();
         assert_eq!(turbined.len(), 2, "D60 per-block: two H0 block rows");
         for (block, q) in turbined.iter().enumerate() {

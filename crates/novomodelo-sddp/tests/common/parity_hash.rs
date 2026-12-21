@@ -13,15 +13,21 @@
 //!    coefficient_count_u32_le || coefficient_f64_le[]`. The hashed key
 //!    iterates `fcf`'s `pools` in pool-id order — equal to stage order on a
 //!    chain (`pool_id == stage`), the only shape this harness exercises.
-//! 2. Primal trajectory (`storage_final_hm3`) per scenario per stage.
-//! 3. Dual trajectory (`water_value_per_hm3`) per scenario per stage.
-//! 4. Per-block equipment (`spillage_m3s`) — base shifts off stage 0's block
-//!    width under a non-uniform schedule (the simulation-extraction base bug).
+//! 2. Primal trajectory (`storage_final_hm3`) per scenario per stage, one value
+//!    per block row: the block row's own, else the stage row's of the same hydro.
+//! 3. Dual trajectory (`water_value_per_hm3`) per scenario per stage, read as 2.
+//! 4. Per-block equipment (`spillage_m3s`), read from the block row — base shifts
+//!    off stage 0's block width under a non-uniform schedule (the
+//!    simulation-extraction base bug).
 //! 5. Cost breakdown (`spillage_cost`) — a `range_sum` whose base AND length
 //!    shift under a non-uniform schedule (the cost-breakdown bug).
 //! 6. Anticipated decision (`anticipated_decision_mw`) — base is the per-stage
 //!    `thermal.end` (`n_blks`-dependent). `None` hashes as a 0-flag, so only
-//!    anticipated cases (D34) move this field.
+//!    anticipated cases (D34) move this field. Read from the block row, else the
+//!    stage row of the same thermal.
+//!
+//! Hydro and thermal rows with a null `block_id` (stage rows) are never counted
+//! or walked; they only supply values a block row does not hold.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -45,6 +51,40 @@ use std::fmt::Write;
 
 use super::StubComm;
 use super::permute::permute_case;
+use super::row_layout::{held, hydro_block_row, hydro_value_at_block};
+use novomodelo_sddp::simulation::{SimulationHydroResult, SimulationThermalResult};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+fn stage_hydro_value<V: Into<Option<f64>>>(
+    stage_id: u32,
+    rows: &[SimulationHydroResult],
+    hydro_id: i32,
+    block: u32,
+    column: impl Fn(&SimulationHydroResult) -> V,
+) -> f64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        hydro_value_at_block(rows, hydro_id, block, column)
+    }))
+    .unwrap_or_else(|payload| {
+        let reason = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("the selector panicked");
+        panic!("stage {stage_id}: {reason}")
+    })
+}
+
+fn anticipated_decision(
+    rows: &[SimulationThermalResult],
+    block_row: &SimulationThermalResult,
+) -> Option<f64> {
+    block_row.anticipated_decision_mw.or_else(|| {
+        rows.iter()
+            .find(|row| row.thermal_id == block_row.thermal_id && row.block_id.is_none())
+            .and_then(|row| row.anticipated_decision_mw)
+    })
+}
 
 /// Compute the SHA-256 parity hash over the module-doc whitelist.
 pub fn compute_parity_hash(
@@ -77,25 +117,39 @@ pub fn compute_parity_hash(
         scenario.stages.sort_by_key(|s| s.stage_id);
 
         for stage in &mut scenario.stages {
-            stage.hydros.sort_by_key(|h| (h.block_id, h.hydro_id));
+            let mut hydro_rows: Vec<_> = stage
+                .hydros
+                .iter()
+                .filter_map(|h| h.block_id.map(|block| (block, h.hydro_id)))
+                .collect();
+            hydro_rows.sort_unstable();
 
-            let num_hydros = stage.hydros.len() as u32;
+            let num_hydros = hydro_rows.len() as u32;
             hasher.update(stage.stage_id.to_le_bytes());
             hasher.update(num_hydros.to_le_bytes());
-            for h in &stage.hydros {
-                hasher.update(h.storage_final_hm3.to_le_bytes());
+            for &(block, hydro_id) in &hydro_rows {
+                let storage =
+                    stage_hydro_value(stage.stage_id, &stage.hydros, hydro_id, block, |r| {
+                        r.storage_final_hm3
+                    });
+                hasher.update(storage.to_le_bytes());
             }
 
             hasher.update(stage.stage_id.to_le_bytes());
             hasher.update(num_hydros.to_le_bytes());
-            for h in &stage.hydros {
-                hasher.update(h.water_value_per_hm3.to_le_bytes());
+            for &(block, hydro_id) in &hydro_rows {
+                let water_value =
+                    stage_hydro_value(stage.stage_id, &stage.hydros, hydro_id, block, |r| {
+                        r.water_value_per_hm3
+                    });
+                hasher.update(water_value.to_le_bytes());
             }
 
             hasher.update(stage.stage_id.to_le_bytes());
             hasher.update(num_hydros.to_le_bytes());
-            for h in &stage.hydros {
-                hasher.update(h.spillage_m3s.to_le_bytes());
+            for &(block, hydro_id) in &hydro_rows {
+                let row = hydro_block_row(&stage.hydros, hydro_id, block);
+                hasher.update(held(row.spillage_m3s).to_le_bytes());
             }
 
             let num_costs = stage.costs.len() as u32;
@@ -105,15 +159,21 @@ pub fn compute_parity_hash(
                 hasher.update(c.spillage_cost.to_le_bytes());
             }
 
-            stage.thermals.sort_by_key(|t| (t.block_id, t.thermal_id));
-            let num_thermals = stage.thermals.len() as u32;
+            let mut thermal_rows: Vec<_> = stage
+                .thermals
+                .iter()
+                .filter(|t| t.block_id.is_some())
+                .collect();
+            thermal_rows.sort_by_key(|t| (t.block_id, t.thermal_id));
+            let num_thermals = thermal_rows.len() as u32;
             hasher.update(stage.stage_id.to_le_bytes());
             hasher.update(num_thermals.to_le_bytes());
-            for t in &stage.thermals {
+            for t in thermal_rows {
                 // Hash a presence flag + value so `None` maps to a fixed (0, 0.0):
                 // dropping the flag would collide `None` with `Some(0.0)` and break
                 // the encoding's injectivity.
-                let (flag, value) = t.anticipated_decision_mw.map_or((0u8, 0.0), |v| (1u8, v));
+                let (flag, value) =
+                    anticipated_decision(&stage.thermals, t).map_or((0u8, 0.0), |v| (1u8, v));
                 hasher.update(flag.to_le_bytes());
                 hasher.update(value.to_le_bytes());
             }

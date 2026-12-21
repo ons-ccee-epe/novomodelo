@@ -34,6 +34,11 @@ use tempfile::TempDir;
 pub mod anticipated_structural_assertions;
 pub mod branching_deck;
 pub use novomodelo_sddp::test_support::builders;
+#[allow(
+    unused_imports,
+    reason = "only the binaries that read result rows use it"
+)]
+pub use novomodelo_sddp::test_support::row_layout;
 pub mod constraint_oracle;
 pub mod constraint_oracle_cases;
 pub mod determinism_gates;

@@ -871,6 +871,7 @@ mod anticipated_simulation_ring_buffer {
     //!
     //! not the seeded `past_anticipated_commitments` a broken ring would surface.
 
+    use crate::common::row_layout;
     use novomodelo_io::config::{SimulationSelection, TrainingSelection};
     use std::sync::mpsc;
 
@@ -1227,18 +1228,18 @@ mod anticipated_simulation_ring_buffer {
 
         let anticipated_thermal_id: i32 = 2;
         let decision_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_decision_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_decision_mw,
+            )
         };
         let committed_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_committed_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_committed_mw,
+            )
         };
 
         // Under always-active fishing, stage-0 committed reads the seed at slot 0.
@@ -1320,18 +1321,18 @@ mod anticipated_simulation_ring_buffer {
 
         let anticipated_thermal_id: i32 = 2;
         let decision_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_decision_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_decision_mw,
+            )
         };
         let committed_at = |t: usize| -> Option<f64> {
-            scenario.stages[t]
-                .thermals
-                .iter()
-                .find(|th| th.thermal_id == anticipated_thermal_id)
-                .and_then(|th| th.anticipated_committed_mw)
+            row_layout::thermal_stage_value(
+                &scenario.stages[t].thermals,
+                anticipated_thermal_id,
+                |th| th.anticipated_committed_mw,
+            )
         };
 
         // Pre-horizon: stage 0 fishes its maturing slot `0 mod 2 = 0` (seed[0]);
@@ -2040,6 +2041,7 @@ mod d37_anticipated_commissioning_simulation {
     //! generation, the decision, or the ring — so a gating bug (T1 running out of
     //! window, an undelivered pre-entry commitment, an un-drained ring) could still
     //! hash-match. This test exercises those paths through train + simulate.
+    use crate::common::row_layout;
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
@@ -2114,12 +2116,12 @@ mod d37_anticipated_commissioning_simulation {
     const N_STAGES: usize = 6;
     const TOL: f64 = 1e-6;
 
-    fn t1_at(scenario: &SimulationScenarioResult, stage: usize) -> &SimulationThermalResult {
-        scenario.stages[stage]
-            .thermals
-            .iter()
-            .find(|t| t.thermal_id == T1_ID)
-            .unwrap_or_else(|| panic!("T1 (id={T1_ID}) missing at stage {stage}"))
+    fn t1_stage_value(
+        scenario: &SimulationScenarioResult,
+        stage: usize,
+        column: impl Fn(&SimulationThermalResult) -> Option<f64>,
+    ) -> Option<f64> {
+        row_layout::thermal_stage_value(&scenario.stages[stage].thermals, T1_ID, column)
     }
 
     #[test]
@@ -2175,23 +2177,23 @@ mod d37_anticipated_commissioning_simulation {
 
         for stage in 0..N_STAGES {
             if !(ENTRY..EXIT).contains(&stage) {
-                let g = t1_at(scenario, stage).generation_mw;
-                assert!(
-                    g.abs() <= TOL,
-                    "stage {stage} is outside the operation window [{ENTRY}, {EXIT}): \
+                for row in row_layout::thermal_block_rows(&scenario.stages[stage].thermals, T1_ID) {
+                    let g = row_layout::held(row.generation_mw);
+                    assert!(
+                        g.abs() <= TOL,
+                        "stage {stage} is outside the operation window [{ENTRY}, {EXIT}): \
                  T1 generation must be 0, got {g}",
-                );
+                    );
+                }
             }
         }
 
         // Each in-window delivery equals the decision made K stages earlier and is
         // generated, whichever tied dispatch the solve picks.
         for stage in ENTRY..EXIT {
-            let decision = t1_at(scenario, stage - K)
-                .anticipated_decision_mw
+            let decision = t1_stage_value(scenario, stage - K, |t| t.anticipated_decision_mw)
                 .expect("pre-entry decision must be active");
-            let committed = t1_at(scenario, stage)
-                .anticipated_committed_mw
+            let committed = t1_stage_value(scenario, stage, |t| t.anticipated_committed_mw)
                 .expect("anticipated thermal must report committed MW");
             assert!(
                 (committed - decision).abs() <= TOL,
@@ -2199,11 +2201,8 @@ mod d37_anticipated_commissioning_simulation {
              decided {decision}",
                 stage - K,
             );
-            let peak = scenario.stages[stage]
-                .thermals
-                .iter()
-                .filter(|t| t.thermal_id == T1_ID)
-                .map(|t| t.generation_mw)
+            let peak = row_layout::thermal_block_rows(&scenario.stages[stage].thermals, T1_ID)
+                .map(|t| row_layout::held(t.generation_mw))
                 .fold(0.0_f64, f64::max);
             assert!(
                 peak >= committed - TOL,
@@ -2216,8 +2215,7 @@ mod d37_anticipated_commissioning_simulation {
         // after the last in-window delivery (stage EXIT-1), so by stage EXIT + K - 1
         // the buffer has drained all residual commitments and committed MW reads 0.
         let drain_stage = EXIT + K - 1;
-        let committed_drain = t1_at(scenario, drain_stage)
-            .anticipated_committed_mw
+        let committed_drain = t1_stage_value(scenario, drain_stage, |t| t.anticipated_committed_mw)
             .expect("anticipated thermal must report committed MW");
         assert!(
             committed_drain.abs() <= TOL,
@@ -2226,7 +2224,7 @@ mod d37_anticipated_commissioning_simulation {
         );
 
         for stage in ENTRY..N_STAGES {
-            let decision = t1_at(scenario, stage).anticipated_decision_mw;
+            let decision = t1_stage_value(scenario, stage, |t| t.anticipated_decision_mw);
             assert!(
                 decision.is_none(),
                 "T1 decision must be inactive (None) at stage {stage} (delivery at \
@@ -2235,7 +2233,7 @@ mod d37_anticipated_commissioning_simulation {
             );
         }
         for stage in 0..ENTRY {
-            let decision = t1_at(scenario, stage).anticipated_decision_mw;
+            let decision = t1_stage_value(scenario, stage, |t| t.anticipated_decision_mw);
             assert!(
                 decision.is_some(),
                 "T1 decision must be active at the pre-entry stage {stage} (delivers \

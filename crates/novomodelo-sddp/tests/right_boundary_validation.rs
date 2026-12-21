@@ -54,7 +54,7 @@ use novomodelo_solver::{
 
 mod common;
 use common::builders::{BusSpec, StageSpec, ThermalSpec, make_bus, make_stage, make_thermal};
-use common::{StubComm, build_setup_in_code, run_simulation};
+use common::{StubComm, build_setup_in_code, row_layout, run_simulation};
 
 const BUS_ID: EntityId = EntityId(1);
 const THERMAL_ID: EntityId = EntityId(2);
@@ -568,11 +568,10 @@ mod left_right_symmetry {
             .iter()
             .find(|s| s.stage_id == 0)
             .expect("the plant's leading delivery stage must be present");
-        let committed = leading_stage
-            .thermals
-            .iter()
-            .find(|th| th.thermal_id == THERMAL_ID.0)
-            .and_then(|th| th.anticipated_committed_mw)
+        let committed =
+            row_layout::thermal_stage_value(&leading_stage.thermals, THERMAL_ID.0, |th| {
+                th.anticipated_committed_mw
+            })
             .expect("anticipated_committed_mw must be Some at the leading delivery stage");
 
         assert!(

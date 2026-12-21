@@ -9,6 +9,8 @@ mod common;
 
 use std::path::PathBuf;
 
+use common::row_layout;
+
 /// derived: the decks' `boundary_conditions.json` `storage_hm3` of hydro 0.
 const INITIAL_STORAGE_HM3: f64 = 100.0;
 const N_BLOCKS: usize = 3;
@@ -52,25 +54,40 @@ fn solved_blocks(deck: &str) -> Vec<Vec<Vec<Block>>> {
                 .stages
                 .into_iter()
                 .map(|stage| {
-                    let mut rows: Vec<_> = stage
-                        .hydros
-                        .into_iter()
-                        .filter(|row| row.hydro_id == 0)
+                    let hydros = &stage.hydros;
+                    let mut present: Vec<_> = row_layout::hydro_block_rows(hydros, 0)
+                        .map(|row| row.block_id)
                         .collect();
-                    rows.sort_by_key(|row| row.block_id);
+                    present.sort();
                     assert!(
-                        rows.iter().map(|row| row.block_id).eq((0..N_BLOCKS)
+                        present.into_iter().eq((0..N_BLOCKS)
                             .map(|b| Some(u32::try_from(b).expect("block index fits u32")))),
                         "{deck}: stage {} must have one row per block 0..{N_BLOCKS}",
                         stage.stage_id
                     );
-                    rows.into_iter()
-                        .map(|row| Block {
-                            storage_initial: row.storage_initial_hm3,
-                            storage_final: row.storage_final_hm3,
-                            evaporation: row
-                                .evaporation_m3s
-                                .expect("hydro 0 evaporates in every block"),
+                    (0..N_BLOCKS)
+                        .map(|b| {
+                            let block = u32::try_from(b).expect("block index fits u32");
+                            Block {
+                                storage_initial: row_layout::hydro_value_at_block(
+                                    hydros,
+                                    0,
+                                    block,
+                                    |row| row.storage_initial_hm3,
+                                ),
+                                storage_final: row_layout::hydro_value_at_block(
+                                    hydros,
+                                    0,
+                                    block,
+                                    |row| row.storage_final_hm3,
+                                ),
+                                evaporation: row_layout::hydro_value_at_block(
+                                    hydros,
+                                    0,
+                                    block,
+                                    |row| row.evaporation_m3s,
+                                ),
+                            }
                         })
                         .collect()
                 })
