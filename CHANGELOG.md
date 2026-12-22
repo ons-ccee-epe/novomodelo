@@ -9,11 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- `cargo install novomodelo-cli` failed to compile 0.24.0 on Windows.
-
-## [0.24.0] - 2026-12-22
+## [0.24.1] - 2026-12-22
 
 ### Added
 
@@ -144,6 +140,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `novomodelo run` under MPI wrote each rank's simulation scenarios under its
   own `--output` directory when the ranks did not share it. It now refuses such
   a directory before solving.
+- `cargo install novomodelo-cli` failed to compile 0.24.0 on Windows.
+
+## [0.24.0] - 2026-12-22
+
+Published to crates.io only, without release archives, installers or Python
+wheels. Its changes are listed under 0.24.1.
 
 ## [0.23.2] - 2026-12-08
 
@@ -2407,7 +2409,8 @@ target_bus)`.
 
 <!-- next-url -->
 
-[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.24.1...HEAD
+[0.24.1]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.2...v0.24.1
 [0.24.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.2...v0.24.0
 [0.23.2]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.0...v0.23.1
