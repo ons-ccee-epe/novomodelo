@@ -1326,12 +1326,19 @@ fn simulated_library_inflows(
         .iter()
         .flat_map(|scenario| {
             scenario.stages.iter().flat_map(|stage| {
-                stage.hydros.iter().map(|hydro| SimulatedInflow {
-                    scenario: scenario.scenario_id,
-                    stage: stage.stage_id,
-                    hydro: hydro.hydro_id,
-                    incremental_inflow_bits: hydro.incremental_inflow_m3s.to_bits(),
-                })
+                stage
+                    .hydros
+                    .iter()
+                    .filter(|hydro| hydro.block_id.is_none())
+                    .map(|hydro| SimulatedInflow {
+                        scenario: scenario.scenario_id,
+                        stage: stage.stage_id,
+                        hydro: hydro.hydro_id,
+                        incremental_inflow_bits: hydro
+                            .incremental_inflow_m3s
+                            .expect("the stage row carries the incremental inflow")
+                            .to_bits(),
+                    })
             })
         })
         .collect();
