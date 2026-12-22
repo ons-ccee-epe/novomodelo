@@ -111,8 +111,8 @@ SlopeNotFinite = Hydro "Furnas" (id=3) stage 5: computed volume_slope_m3s_per_hm
 InterceptNotFinite = Hydro "Furnas" (id=3) stage 5: computed intercept_m3s = NaN is not finite. Check geometry data for degenerate area-volume curve points.
 
 # case: validation-reason.PolicyLoad
-CheckpointPredatesSelfDescribingCuts = policy checkpoint predates self-describing cuts (its cuts/<pool>.bin for pool 3 carries no cost_scale_factor); re-run the program that produced it with novomodelo 0.24.0; for a converted boundary policy, convert it again
-CostScaleFactorInvalid = policy checkpoint pool 3 records cost_scale_factor -2.5, which is not a finite positive number; re-run the program that produced it with novomodelo 0.24.0; for a converted boundary policy, convert it again
+CheckpointPredatesSelfDescribingCuts = policy checkpoint predates self-describing cuts (its cuts/<pool>.bin for pool 3 carries no cost_scale_factor); re-run the program that produced it with novomodelo 0.24.1; for a converted boundary policy, convert it again
+CostScaleFactorInvalid = policy checkpoint pool 3 records cost_scale_factor -2.5, which is not a finite positive number; re-run the program that produced it with novomodelo 0.24.1; for a converted boundary policy, convert it again
 StateDimensionMismatch = policy state_dimension mismatch: policy has 7, current system has 9 (a lag-state depth mismatch is a common cause)
 NumStagesMismatch = policy num_stages mismatch: policy has 12, current system has 24
 PoolCountMismatch = policy n_pools mismatch: policy has 2, current system has 3
@@ -123,15 +123,15 @@ GraphEdgeMismatch = graph manifest edge 2 mismatch: source (2 -> 3) != current (
 ManifestLengthMismatch = entity manifest length mismatch: source has 8 slots, current study has 10
 SlotIdentityMismatch = entity-identity mismatch at slot 5: source (entity_type=1, entity_id=42, subindex=0) != current (entity_type=2, entity_id=43, subindex=1); the cut coefficient at this slot would attach to the wrong state variable
 NoBoundaryDate = case cases/d01: the study declares no non-negative stage, so it has no boundary date to load a boundary policy against
-BoundaryPredatesSelfDescribingCuts = boundary policy checkpoint at runs/source/policy predates self-describing cuts (its resolved cuts/<pool>.bin carries no cost_scale_factor); re-run the program that produced it with novomodelo 0.24.0; for a converted boundary policy, convert it again
-BoundaryCheckpointUndated = boundary policy checkpoint at runs/source/policy carries no priced_state_date on any pool (a pool written before priced dates were recorded); re-run the program that produced it with novomodelo 0.24.0; for a converted boundary policy, convert it again
+BoundaryPredatesSelfDescribingCuts = boundary policy checkpoint at runs/source/policy predates self-describing cuts (its resolved cuts/<pool>.bin carries no cost_scale_factor); re-run the program that produced it with novomodelo 0.24.1; for a converted boundary policy, convert it again
+BoundaryCheckpointUndated = boundary policy checkpoint at runs/source/policy carries no priced_state_date on any pool (a pool written before priced dates were recorded); re-run the program that produced it with novomodelo 0.24.1; for a converted boundary policy, convert it again
 NoPoolAtBoundaryDate = boundary policy at runs/source/policy: no pool is priced at the study's boundary date 2030-01-31 (available: (pool 2, priced 2029-12-31), (pool 4, priced -1)); copy the source run's cuts/ file priced at 2030-01-31 next to its manifest.bin, or use a source whose horizon reaches that date
 NoPoolAtBoundaryDate::NoPools = boundary policy at runs/source/policy: no pool is priced at the study's boundary date 2030-01-31 (available: none); copy the source run's cuts/ file priced at 2030-01-31 next to its manifest.bin, or use a source whose horizon reaches that date
 SeveralPoolsAtBoundaryDate = boundary policy at runs/source/policy: more than one pool is priced at the study's boundary date 2030-01-31 (pools [2, 5]); boundary injection requires a unique priced source
 BoundaryCheckpointUnreadable = failed to read boundary policy checkpoint at runs/source/policy: I/O error accessing runs/source/policy/manifest.bin: no such file
 BoundaryManifestMissing = boundary policy at runs/source/policy has no manifest.bin; copy the source run's policy directory, or at least its manifest.bin and the cuts/ file priced at 2030-01-31
 BoundaryDirectoryMissing = boundary policy at runs/source/policy does not exist; point policy.boundary.path at the source run's policy directory (its manifest.bin and the cuts/ file priced at 2030-01-31 are enough)
-BoundaryPredatesSeasonDescriptor = boundary policy checkpoint at runs/source/policy predates the season descriptor (its manifest carries no season cycle or PAR orders); re-run the program that produced it with novomodelo 0.24.0; for a converted boundary policy, convert it again
+BoundaryPredatesSeasonDescriptor = boundary policy checkpoint at runs/source/policy predates the season descriptor (its manifest carries no season cycle or PAR orders); re-run the program that produced it with novomodelo 0.24.1; for a converted boundary policy, convert it again
 SeasonCycleMismatch = boundary policy at runs/source/policy: season cycle mismatch (study is monthly, source is weekly)
 SeasonCountMismatch = boundary policy at runs/source/policy: season count mismatch (study has 12 seasons, source has 52)
 HydroMissingFromBoundarySeasons = boundary policy at runs/source/policy: Hydro "Furnas" (id=7) has a modeled inflow season/PAR-order entry in the current study but none in the boundary source (the boundary was fitted on a different set of inflow processes)
