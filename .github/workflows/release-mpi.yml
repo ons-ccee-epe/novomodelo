@@ -16,7 +16,7 @@
 #
 # x86_64-apple-darwin is omitted: the macos-13 Intel runner was deprecated and
 # cross-compiling MPI on ARM runners is non-trivial. Intel Mac users can build
-# from source with `cargo build --release --features mpi -p novomodelo-cli`.
+# from source with `cargo build --release --features "mpi pt-br" -p novomodelo-cli`.
 
 name: Release MPI
 
@@ -104,7 +104,7 @@ jobs:
         run: brew install mpich
 
       - name: Build novomodelo with MPI
-        run: cargo build --release --features mpi -p novomodelo-cli
+        run: cargo build --release --features "mpi pt-br" -p novomodelo-cli
 
       - name: Package archive
         shell: bash

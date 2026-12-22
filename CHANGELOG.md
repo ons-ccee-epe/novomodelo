@@ -45,9 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `direct_capacity_mw`, `reverse_capacity_mw` and `loading_percent` in
   `exchanges`: the line's capacity in each direction for the block and its
   loading in percent of that capacity.
-- `cargo build -p novomodelo-cli --release --features pt-br` builds a
-  `novomodelo` binary whose terminal messages, `--help` text included, are
-  in Portuguese. The default build is unchanged.
+- The `novomodelo` and `novomodelo-mpi` binaries of the release archives and
+  installers print their terminal messages, `--help` text included, in
+  Portuguese. `cargo install` and `cargo build` give the English binary unless
+  passed `--features pt-br`.
 - `simulation/hydros` and `training/forward_passes/hydros` split each block's
   spillage into `turbinable_spillage_m3s` and `non_turbinable_spillage_m3s`.
   `spillage_energy_mw`, `turbinable_spillage_energy_mw` and

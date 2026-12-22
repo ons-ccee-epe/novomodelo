@@ -31,7 +31,9 @@ pip install novomodelo-python
 ```
 
 Each tagged release also attaches prebuilt CLI archives, with shell and
-PowerShell installers, to the repository's GitHub releases.
+PowerShell installers, to the repository's GitHub releases. Their binaries print
+terminal text in Brazilian Portuguese (see the
+[CLI README](crates/novomodelo-cli/README.md#portuguese-pt-br-build)).
 
 To build from a clone instead (the solvers are vendored as git submodules):
 

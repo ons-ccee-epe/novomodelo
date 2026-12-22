@@ -23,6 +23,8 @@ targets = [
 ]
 # Include changelog in release notes
 changelog = true
+# The published binaries print their terminal text in Brazilian Portuguese.
+features = ["pt-br"]
 # Linux artifacts build on the same pinned image as CI and the MPI release, which
 # sets the CLI's glibc floor; `dist generate --mode ci` rewrites v-release.yml.
 # dist's default runner for aarch64-apple-darwin is the retired macos-14 image.
