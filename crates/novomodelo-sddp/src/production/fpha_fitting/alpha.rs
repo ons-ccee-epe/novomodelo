@@ -30,11 +30,10 @@ use super::production::ProductionFunction;
 ///
 /// # Contract — degenerate denominator returns the neutral `α = 1.0`
 ///
-/// `Σ FPHA_0² == 0` (all-zero-production hydro, net head ≤ 0 over the grid) leaves
-/// the ratio undefined; return `α = 1.0` rather than dividing by zero or
-/// hard-erroring — it leaves the already-zero planes unchanged, and downstream
-/// `NoHyperplanesProduced` / sign validation still rejects a genuinely unusable
-/// envelope.
+/// `Σ FPHA_0² == 0` leaves the ratio undefined; return `α = 1.0` rather than
+/// dividing by zero, which leaves the planes unchanged. `fit_fpha_planes` does not
+/// reach it: the hull fitter rejects a grid whose largest generation is not
+/// positive, and its planes cover every grid point.
 pub(crate) fn compute_alpha_fpha(
     planes: &[RawPlane],
     pf: &ProductionFunction,
@@ -122,7 +121,6 @@ mod tests {
             v_max: 30_000.0,
             n_volume_points: 2,
             n_flow_points: 2,
-            single_volume: false,
         }
     }
 

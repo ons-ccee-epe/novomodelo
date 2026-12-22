@@ -11,14 +11,12 @@ use std::os::raw::{c_double, c_int};
 // Status codes (mirroring csrc/qhull_wrapper.h)
 // ============================================================
 
-/// Success; the out-params are populated.
+/// Success; the plane out-params are populated.
 pub const NOVOMODELO_QHULL_OK: c_int = 0;
-/// qhull init/computation failure (neither degenerate input nor allocation).
-pub const NOVOMODELO_QHULL_ERR_COMPUTE: c_int = 1;
-/// Degenerate or insufficient input: fewer than 4 affinely-independent points.
-pub const NOVOMODELO_QHULL_ERR_DEGENERATE: c_int = 2;
-/// Memory allocation failure (qhull-internal or the shim's output buffer).
-pub const NOVOMODELO_QHULL_ERR_ALLOC: c_int = 3;
+/// qhull exited with a non-zero code, written to `*out_qhull_exit`.
+pub const NOVOMODELO_QHULL_ERR_QHULL: c_int = 1;
+/// The shim could not allocate the output plane buffer.
+pub const NOVOMODELO_QHULL_ERR_ALLOC: c_int = 2;
 
 // ============================================================
 // Convex hull
@@ -31,14 +29,16 @@ unsafe extern "C" {
     /// `points` is a borrowed array of `3 * n_points` doubles, row-major
     /// `[x0,y0,z0, ...]`. On `NOVOMODELO_QHULL_OK`, `*out_planes` is a
     /// shim-malloc'd array of `4 * (*out_n_facets)` doubles laid out
-    /// `[nx,ny,nz,d, ...]` that the caller MUST release with
-    /// [`novomodelo_qhull_free`]. On any non-zero return, `*out_planes` is NULL
-    /// and `*out_n_facets` is 0.
+    /// `[nx,ny,nz,d, ...]` (NULL when there are no facets) that the caller MUST
+    /// release with [`novomodelo_qhull_free`]. On any non-zero return,
+    /// `*out_planes` is NULL and `*out_n_facets` is 0; on
+    /// `NOVOMODELO_QHULL_ERR_QHULL`, `*out_qhull_exit` holds qhull's exit code.
     pub fn novomodelo_qhull_convex_hull_3d(
         points: *const c_double,
         n_points: c_int,
         out_planes: *mut *mut c_double,
-        out_n_facets: *mut c_int,
+        out_n_facets: *mut usize,
+        out_qhull_exit: *mut c_int,
     ) -> c_int;
 
     /// Free a plane array returned by [`novomodelo_qhull_convex_hull_3d`].

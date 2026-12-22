@@ -6,6 +6,8 @@ use std::fmt;
 use novomodelo_core::EntityId;
 use novomodelo_core::EntityLabel;
 
+use crate::hull::HullError;
+
 /// A hyperplane coefficient whose sign the fitting checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FphaCoefficient {
@@ -118,6 +120,72 @@ pub enum FphaFittingError {
         value: usize,
     },
 
+    /// The production function is unusable as fitting data at one stage: a grid
+    /// point is not finite, or no grid point generates.
+    InvalidProductionGrid {
+        /// The rejected plant.
+        hydro: EntityLabel,
+        /// First study stage the fit covers.
+        stage_id: i32,
+        /// Grid points whose volume, flow or generation is not finite.
+        non_finite_points: usize,
+        /// Largest finite generation over the grid (MW); `-inf` when no point
+        /// is finite.
+        max_generation_mw: f64,
+    },
+
+    /// qhull could not take the convex hull of the production cloud.
+    ConvexHullFailed {
+        /// The rejected plant.
+        hydro: EntityLabel,
+        /// First study stage the fit covers.
+        stage_id: i32,
+        /// The hull failure, with qhull's exit code when qhull exited.
+        cause: HullError,
+    },
+
+    /// The fit produced no plane bounding the production cloud from above.
+    FitWithoutPlanes {
+        /// The rejected plant.
+        hydro: EntityLabel,
+        /// First study stage the fit covers.
+        stage_id: i32,
+    },
+
+    /// A fitted plane has a non-finite coefficient. The check runs before the
+    /// sign checks of [`Self::InvalidCoefficient`], which a NaN passes.
+    NonFiniteFitCoefficient {
+        /// The rejected plant.
+        hydro: EntityLabel,
+        /// First study stage the fit covers.
+        stage_id: i32,
+        /// Index of the plane in the fitted set.
+        plane_index: usize,
+        /// Intercept (MW).
+        gamma_0: f64,
+        /// Storage coefficient (MW/hm³).
+        gamma_v: f64,
+        /// Turbined-flow coefficient (MW/(m³/s)).
+        gamma_q: f64,
+    },
+
+    /// The fitted planes pass below a grid point of the production function by
+    /// more than the tolerance, so the fit is not an outer approximation there.
+    FitBelowGrid {
+        /// The rejected plant.
+        hydro: EntityLabel,
+        /// First study stage the fit covers.
+        stage_id: i32,
+        /// Grid volume (hm³).
+        volume_hm3: f64,
+        /// Grid turbined flow (m³/s).
+        flow_m3s: f64,
+        /// Production function at the point (MW).
+        generation_mw: f64,
+        /// Lowest fitted plane at the point (MW).
+        envelope_mw: f64,
+    },
+
     /// The least-squares `α_FPHA` correction factor is not strictly positive.
     ///
     /// A non-positive `α` would flip every coefficient sign or collapse the
@@ -127,24 +195,6 @@ pub enum FphaFittingError {
         hydro: EntityLabel,
         /// The computed `α_FPHA` value.
         alpha: f64,
-    },
-
-    /// The fitting pipeline produced zero valid hyperplanes (e.g. net head ≤ 0
-    /// everywhere, so the hull yields no upper-envelope facet).
-    NoHyperplanesProduced {
-        /// The rejected plant.
-        hydro: EntityLabel,
-    },
-
-    /// The 3-D production cloud was too degenerate for a convex-hull fit.
-    ///
-    /// The hull needs at least four affinely-independent points; a cloud that
-    /// collapses onto a line or plane (e.g. constant net head with no V/Q
-    /// dependence) yields no facet. Mapped from the hull's degenerate status
-    /// rather than panicking, so one pathological hydro does not abort the loop.
-    DegenerateProductionCloud {
-        /// The rejected plant.
-        hydro: EntityLabel,
     },
 
     /// A fitted hyperplane has a coefficient with the wrong sign.
@@ -207,6 +257,8 @@ pub enum FphaFittingError {
 }
 
 impl fmt::Display for FphaFittingError {
+    // RATIONALE: one arm per variant, so a new variant fails to compile here.
+    #[allow(clippy::too_many_lines)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InsufficientPoints { hydro, count } => write!(
@@ -266,20 +318,61 @@ impl fmt::Display for FphaFittingError {
                 "{hydro}: discretization count for '{dimension}' is {value}, \
                  which is below the minimum required"
             ),
+            Self::InvalidProductionGrid {
+                hydro,
+                stage_id,
+                non_finite_points,
+                max_generation_mw,
+            } => write!(
+                f,
+                "{hydro}: on the fitting grid of stage {stage_id} the production function has \
+                 {non_finite_points} non-finite point(s) and a largest generation of \
+                 {max_generation_mw} MW; the fit needs every point finite and a positive \
+                 largest generation. Check that net head is positive over the fitting grid"
+            ),
+            Self::ConvexHullFailed {
+                hydro,
+                stage_id,
+                cause,
+            } => write!(
+                f,
+                "{hydro}: the convex hull of the production cloud of stage {stage_id} failed: \
+                 {cause}"
+            ),
+            Self::FitWithoutPlanes { hydro, stage_id } => write!(
+                f,
+                "{hydro}: the fit of stage {stage_id} produced no plane bounding the \
+                 production cloud from above"
+            ),
+            Self::NonFiniteFitCoefficient {
+                hydro,
+                stage_id,
+                plane_index,
+                gamma_0,
+                gamma_v,
+                gamma_q,
+            } => write!(
+                f,
+                "{hydro}: plane {plane_index} of the fit of stage {stage_id} has a non-finite \
+                 coefficient: gamma_0={gamma_0}, gamma_v={gamma_v}, gamma_q={gamma_q}"
+            ),
+            Self::FitBelowGrid {
+                hydro,
+                stage_id,
+                volume_hm3,
+                flow_m3s,
+                generation_mw,
+                envelope_mw,
+            } => write!(
+                f,
+                "{hydro}: the fitted planes of stage {stage_id} pass below the production \
+                 function at volume {volume_hm3} hm³ and turbined flow {flow_m3s} m³/s: \
+                 {envelope_mw} MW against {generation_mw} MW, beyond the fit tolerance"
+            ),
             Self::NonPositiveAlpha { hydro, alpha } => write!(
                 f,
                 "{hydro}: least-squares alpha_FPHA {alpha} is not strictly positive; \
                  alpha_FPHA must be > 0"
-            ),
-            Self::DegenerateProductionCloud { hydro } => write!(
-                f,
-                "{hydro}: production cloud is degenerate (collinear or coplanar); \
-                 a 3-D convex hull needs at least 4 affinely-independent points"
-            ),
-            Self::NoHyperplanesProduced { hydro } => write!(
-                f,
-                "{hydro}: fitting pipeline produced zero valid hyperplanes; \
-                 check that net head is positive over the fitting grid"
             ),
             Self::InvalidCoefficient {
                 hydro,
@@ -399,19 +492,57 @@ impl FphaFittingError {
                 },
             ),
             (
+                "InvalidProductionGrid",
+                Self::InvalidProductionGrid {
+                    hydro: hydro(),
+                    stage_id: 3,
+                    non_finite_points: 0,
+                    max_generation_mw: 0.0,
+                },
+            ),
+            (
+                "ConvexHullFailed",
+                Self::ConvexHullFailed {
+                    hydro: hydro(),
+                    stage_id: 3,
+                    cause: HullError::Qhull { exit_code: 2 },
+                },
+            ),
+            (
+                "FitWithoutPlanes",
+                Self::FitWithoutPlanes {
+                    hydro: hydro(),
+                    stage_id: 3,
+                },
+            ),
+            (
+                "NonFiniteFitCoefficient",
+                Self::NonFiniteFitCoefficient {
+                    hydro: hydro(),
+                    stage_id: 3,
+                    plane_index: 1,
+                    gamma_0: 0.0,
+                    gamma_v: f64::NAN,
+                    gamma_q: 0.5,
+                },
+            ),
+            (
+                "FitBelowGrid",
+                Self::FitBelowGrid {
+                    hydro: hydro(),
+                    stage_id: 3,
+                    volume_hm3: 100.0,
+                    flow_m3s: 250.0,
+                    generation_mw: 80.0,
+                    envelope_mw: 79.5,
+                },
+            ),
+            (
                 "NonPositiveAlpha",
                 Self::NonPositiveAlpha {
                     hydro: hydro(),
                     alpha: -0.5,
                 },
-            ),
-            (
-                "NoHyperplanesProduced",
-                Self::NoHyperplanesProduced { hydro: hydro() },
-            ),
-            (
-                "DegenerateProductionCloud",
-                Self::DegenerateProductionCloud { hydro: hydro() },
             ),
             (
                 "InvalidCoefficient",

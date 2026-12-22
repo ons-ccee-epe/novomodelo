@@ -8305,6 +8305,97 @@ fn computed_fpha_planes_round_trip_without_a_zero_turbining_warning() {
     );
 }
 
+const D64_CASE: &str = "../../examples/deterministic/d64-fpha-run-of-river";
+
+/// derived: `K·η·(H − T − L)` of D64's plant, with the forebay pinned at 335 m.
+const D64_PRODUCTIVITY: f64 = 9.81e-3 * 0.9 * (335.0 - 300.0 - 2.0);
+/// D64's `max_generation_mw`.
+const D64_CAP_MW: f64 = 20.0;
+/// derived: the grid flows `q_j = 25·j` on either side of the cap, the last
+/// uncapped one and the first capped one, which the bridge plane joins.
+const D64_BRIDGE_M3S: [f64; 2] = [50.0, 75.0];
+
+/// derived: the slope and intercept of the plane joining the grid points at
+/// [`D64_BRIDGE_M3S`], `(ρ·50, 50)` and `(cap, 75)`.
+fn d64_bridge_plane() -> (f64, f64) {
+    let [q_a, q_b] = D64_BRIDGE_M3S;
+    let g_a = D64_PRODUCTIVITY * q_a;
+    let gamma_q = (D64_CAP_MW - g_a) / (q_b - q_a);
+    (g_a - gamma_q * q_a, gamma_q)
+}
+
+/// D64's run-of-river plant fits on the volume-independent path at every stage:
+/// three planes in ascending flow, each with `gamma_v` and `gamma_s` at +0.0, the
+/// first through the origin at slope ρ, the second the bridge across the cap, the
+/// third flat at the cap.
+#[test]
+fn d64_run_of_river_fit_gives_the_three_planes_of_its_flow_chain() {
+    let case_dir = Path::new(D64_CASE);
+    let system = novomodelo_io::load_case(case_dir).expect("load_case must accept D64");
+    let models = prepare_hydro_models(&system, case_dir, false).expect("D64 must fit");
+    let (bridge_gamma_0, bridge_gamma_q) = d64_bridge_plane();
+    let expected = [
+        (0.0, D64_PRODUCTIVITY),
+        (bridge_gamma_0, bridge_gamma_q),
+        (D64_CAP_MW, 0.0),
+    ];
+    let close = |actual: f64, expected: f64| (actual - expected).abs() <= 1e-12 * expected.abs();
+    for stage in 0..2 {
+        let novomodelo_sddp::hydro_models::ResolvedProductionModel::Fpha { planes } =
+            models.production.model(0, stage)
+        else {
+            panic!("D64 stage {stage}: the plant must resolve to FPHA");
+        };
+        assert_eq!(planes.len(), 3, "D64 stage {stage}: {planes:?}");
+        for (k, (plane, (gamma_0, gamma_q))) in planes.iter().zip(expected).enumerate() {
+            assert_eq!(
+                (plane.gamma_v.to_bits(), plane.gamma_s.to_bits()),
+                (0.0_f64.to_bits(), 0.0_f64.to_bits()),
+                "D64 stage {stage} plane {k}: gamma_v and gamma_s must be +0.0, got {plane:?}"
+            );
+            assert!(
+                close(plane.intercept, gamma_0) && close(plane.gamma_q, gamma_q),
+                "D64 stage {stage} plane {k}: expected gamma_0={gamma_0}, gamma_q={gamma_q}, got {plane:?}"
+            );
+        }
+        assert_eq!(
+            (planes[0].intercept.to_bits(), planes[2].gamma_q.to_bits()),
+            (0.0_f64.to_bits(), 0.0_f64.to_bits()),
+            "D64 stage {stage}: the origin plane's gamma_0 and the cap plane's gamma_q must be +0.0"
+        );
+    }
+}
+
+/// D64 trains to the closed form of its planes: stage 0 turbines its 40 m³/s on
+/// the origin plane, and stage 1 its 60 m³/s on the bridge plane, which sits
+/// below the production function between the grid flows 50 and 75.
+#[test]
+fn d64_run_of_river_trains_at_the_closed_form_of_its_planes() {
+    /// D64's per-stage load (MW), thermal cost ($/MWh) and stage hours.
+    const LOAD_MW: f64 = 50.0;
+    const THERMAL_COST: f64 = 50.0;
+    const STAGE_HOURS: f64 = 730.0;
+    let (bridge_gamma_0, bridge_gamma_q) = d64_bridge_plane();
+    let stage0_mw = D64_PRODUCTIVITY * 40.0;
+    let stage1_mw = bridge_gamma_0 + bridge_gamma_q * 60.0;
+    let production_function_at_60 = (D64_PRODUCTIVITY * 60.0).min(D64_CAP_MW);
+    assert!(
+        production_function_at_60 - stage1_mw > 0.5,
+        "D64: stage 1's flow must sit inside the bridge segment, where the plane \
+         ({stage1_mw} MW) is below the production function ({production_function_at_60} MW)"
+    );
+    // derived: `730 h · 50 $/MWh · ((50 − 40ρ) + (50 − P_bridge(60)))`.
+    let expected = STAGE_HOURS * THERMAL_COST * ((LOAD_MW - stage0_mw) + (LOAD_MW - stage1_mw));
+
+    let result = run_deterministic(Path::new(D64_CASE));
+    assert!(
+        result.final_gap.abs() < 1e-6,
+        "D64: gap={:.2e}",
+        result.final_gap
+    );
+    assert_cost(result.final_lb, expected, 1e-2, "D64");
+}
+
 /// Chronological-blocks telescoping ⇒ parallel bound-agreement anchor.
 ///
 /// Pins the "telescoping ⇒ parallel agreement when interiors are inert" contract

@@ -900,6 +900,7 @@ fn computed_source_end_to_end_produces_valid_fpha_planes() {
         super::TailraceSource::Entity(hydro.tailrace.clone()),
         None,
         0,
+        0,
         false,
     )
     .expect("fit_planes_for_hydro must succeed for valid Sobradinho-style input");
@@ -1087,6 +1088,7 @@ fn mixed_precomputed_and_computed_sources_resolve_correctly() {
         super::TailraceSource::Entity(hydro1.tailrace.clone()),
         None,
         0,
+        0,
         false,
     )
     .expect("fit_planes_for_hydro must succeed for hydro 1");
@@ -1159,6 +1161,7 @@ fn computed_source_all_stages_produce_identical_planes() {
         0.0,
         super::TailraceSource::Entity(hydro.tailrace.clone()),
         None,
+        0,
         0,
         false,
     )
@@ -1696,6 +1699,7 @@ fn spillage_fit_max_sets_the_secant_range() {
             long_term_mean_inflow_m3s,
             super::TailraceSource::Entity(hydro.tailrace.clone()),
             None,
+            0,
             0,
             false,
         )
@@ -2967,4 +2971,197 @@ fn poor_fit_warning_cites_the_plant_by_name_and_id() {
          function (mean |Δ| 12.3 MW, max 56.8 MW); the convex-hull approximation is poor here — \
          typically a strongly non-concave production surface that no single α correction can track"
     );
+}
+
+// ── Volume-independent fits: projection warning and error order ───────────
+
+/// Geometry over the computed fixture's storage range with a forebay that
+/// rises `rise_m` from 400 m.
+fn rising_forebay_rows(hydro_id: i32, rise_m: f64) -> Vec<HydroGeometryRow> {
+    [(100.0, 400.0), (20_000.0, 400.0 + rise_m)]
+        .into_iter()
+        .map(|(volume_hm3, height_m)| HydroGeometryRow {
+            hydro_id: EntityId::from(hydro_id),
+            volume_hm3,
+            height_m,
+            area_km2: 0.0,
+        })
+        .collect()
+}
+
+/// A computed plant whose generation cap stays above its production function,
+/// for the rising-forebay geometry.
+fn uncapped_computed_hydro(id: i32) -> Hydro {
+    let mut hydro = make_sobradinho_computed_hydro(id);
+    hydro.max_turbined_m3s = 500.0;
+    hydro.max_generation_mw = 10_000.0;
+    hydro.tailrace = Some(TailraceModel::Polynomial {
+        coefficients: vec![0.0, 0.001],
+    });
+    hydro.hydraulic_losses = Some(HydraulicLossesModel::Constant { value_m: 2.0 });
+    hydro
+}
+
+/// derived: for [`uncapped_computed_hydro`] on the rising forebay, generation is
+/// `k·(h(v) − 0.001·q − 2)·q`, largest at the top volume and flow (q = 500), and
+/// varies with storage by `k·rise·500` there, so the spread ratio is
+/// `rise / (400 + rise − 0.5 − 2)`.
+fn rising_forebay_spread_ratio(rise_m: f64) -> f64 {
+    rise_m / (400.0 + rise_m - 0.001 * 500.0 - 2.0)
+}
+
+fn two_range_computed_config(hydro_id: i32) -> ProductionModelConfig {
+    let range = |start_stage_id, end_stage_id, fitting_window| StageRange {
+        start_stage_id,
+        end_stage_id,
+        model: HydroGenerationModel::Fpha,
+        fpha_config: Some(FphaColumnLayout {
+            source: "computed".to_string(),
+            volume_discretization_points: None,
+            turbine_discretization_points: None,
+            fitting_window,
+            spillage_fit_max_m3s: None,
+            turbined_fit_max_m3s: None,
+        }),
+        reference_volume: None,
+        productivity_mw_per_m3s: None,
+    };
+    ProductionModelConfig {
+        hydro_id: EntityId::from(hydro_id),
+        selection_mode: SelectionMode::StageRanges {
+            ranges: vec![
+                range(0, Some(0), None),
+                range(
+                    1,
+                    None,
+                    Some(FittingWindow {
+                        volume_min_hm3: Some(100.0),
+                        volume_max_hm3: Some(10_000.0),
+                        volume_min_percentile: None,
+                        volume_max_percentile: None,
+                    }),
+                ),
+            ],
+        },
+    }
+}
+
+fn computed_fpha_system(hydros: Vec<Hydro>) -> System {
+    SystemBuilder::new()
+        .buses(vec![make_bus()])
+        .hydros(hydros)
+        .stages(vec![make_stage(0), make_stage(1)])
+        .build()
+        .expect("computed-FPHA system builds")
+}
+
+/// Plants 1 and 4 vary with storage by less than the projection tolerance and
+/// plant 3 by more; plant 0 does not vary and plant 2 is the sloped fixture.
+/// Plant 1 has two distinct fits, both projected.
+#[test]
+fn volume_projection_warns_once_per_projected_plant_in_plant_order() {
+    let rises = [(0, 0.0), (1, 1e-4), (3, 1e-2), (4, 5e-5)];
+    let mut hydros: Vec<Hydro> = (0..5)
+        .map(|id| {
+            if id == 2 {
+                make_sobradinho_computed_hydro(id)
+            } else {
+                uncapped_computed_hydro(id)
+            }
+        })
+        .collect();
+    hydros.reverse();
+    let mut hydro_geometry = make_sobradinho_geometry_rows(2);
+    let mut production_models = vec![computed_fpha_config(2)];
+    for (id, rise_m) in rises {
+        hydro_geometry.extend(rising_forebay_rows(id, rise_m));
+        production_models.push(if id == 1 {
+            two_range_computed_config(id)
+        } else {
+            computed_fpha_config(id)
+        });
+    }
+    let artifacts = novomodelo_io::CaseArtifacts {
+        production_models,
+        hydro_geometry,
+        ..Default::default()
+    };
+    let system = computed_fpha_system(hydros);
+
+    let log = captured_log(|| {
+        super::resolve_production_models_from_artifacts(&system, &artifacts, false)
+            .expect("every plant fits");
+    });
+
+    let warnings: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(r#"code="sddp.production.fpha_volume_projection""#))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{log}");
+    for (warning, (id, rise_m)) in warnings.iter().zip([(1, 1e-4), (4, 5e-5)]) {
+        assert!(
+            warning.contains(&format!(
+                r#"the FPHA fit for Hydro "Sobradinho{id}" (id={id}) treats generation as independent of storage"#
+            )),
+            "{warning}"
+        );
+        assert!(
+            warning.contains(&format!("arg.hydro_id={id} ")),
+            "{warning}"
+        );
+        let ratio: f64 = warning
+            .split("arg.volume_spread_ratio=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .expect("the warning carries the ratio")
+            .parse()
+            .expect("the ratio is a number");
+        let expected = rising_forebay_spread_ratio(rise_m);
+        assert!(
+            (ratio - expected).abs() <= 1e-8 * expected,
+            "plant {id}: ratio {ratio}, derived {expected}"
+        );
+    }
+}
+
+/// Plants 3 and 6 drown (a tailrace above the forebay), so neither generates
+/// on its fitting grid. The reported error is plant 3's at every thread count.
+#[test]
+fn the_first_failing_plant_in_plant_order_is_reported_at_every_thread_count() {
+    let hydros: Vec<Hydro> = (0..8)
+        .map(|id| {
+            let mut hydro = make_sobradinho_computed_hydro(id);
+            if id == 3 || id == 6 {
+                hydro.tailrace = Some(TailraceModel::Polynomial {
+                    coefficients: vec![1_000.0],
+                });
+            }
+            hydro
+        })
+        .collect();
+    let artifacts = novomodelo_io::CaseArtifacts {
+        production_models: (0..8).map(computed_fpha_config).collect(),
+        hydro_geometry: (0..8).flat_map(make_sobradinho_geometry_rows).collect(),
+        ..Default::default()
+    };
+    let system = computed_fpha_system(hydros);
+
+    for threads in [1, 4, 16] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("thread pool builds");
+        for run in 0..20 {
+            let err = pool
+                .install(|| {
+                    super::resolve_production_models_from_artifacts(&system, &artifacts, false)
+                })
+                .expect_err("two plants cannot fit");
+            let text = err.to_string();
+            assert!(
+                text.contains(r#"Hydro "Sobradinho3" (id=3): on the fitting grid of stage 0"#),
+                "{threads} threads, run {run}: {text}"
+            );
+        }
+    }
 }

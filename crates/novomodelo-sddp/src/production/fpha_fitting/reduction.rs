@@ -24,8 +24,9 @@ use novomodelo_io::extensions::PlaneReductionConfig;
 /// Tolerance on `γ₀` and `γ_V` for the origin-plane predicate.
 ///
 /// A tight numerical zero, not a physical tolerance: it absorbs the facet
-/// arithmetic residual `fit_hull_planes` can leave on a coefficient that is zero
-/// in exact arithmetic (sibling planes carry residuals around `1e-12`).
+/// arithmetic residual the 3-D hull path of `fit_hull_planes` can leave on a
+/// coefficient that is zero in exact arithmetic (sibling planes carry residuals
+/// around `1e-12`); the volume-independent path writes the origin plane's `+0.0`.
 /// α-scaling multiplies such a residual but cannot create one — `0.0 * α` is
 /// exactly `0.0` — so comparing against exact zero would still be wrong: an
 /// origin plane emitted at `1e-13` would become mergeable and the zero-flow
@@ -387,7 +388,6 @@ mod tests {
             v_max: 30_000.0,
             n_volume_points: 6,
             n_flow_points: 6,
-            single_volume: false,
         }
     }
 

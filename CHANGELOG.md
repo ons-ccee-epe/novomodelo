@@ -98,6 +98,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Hydro plants
 
+- `novomodelo validate` and `novomodelo run` failed with "zero valid
+  hyperplanes" on some computed-FPHA plants whose storage cannot vary, and
+  fitted others with planes that depended on rounding. Results change for
+  them. A new warning names a plant whose generation barely varies with storage.
 - `novomodelo run` aborted in the simulation of a study with water travel time
   and study stage ids other than 0 to n-1.
 

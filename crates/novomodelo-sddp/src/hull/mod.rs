@@ -27,37 +27,38 @@ pub(crate) struct Hyperplane3d {
     pub offset: f64,
 }
 
-/// Failure modes of [`convex_hull_3d`].
+/// Failure modes of the 3-D convex hull wrapper `convex_hull_3d`.
 ///
-/// Each non-zero shim status maps to a distinct variant; the input-validation
-/// variant is raised by the wrapper *before* the FFI call.
+/// The input variants are raised by the wrapper before the FFI call; the others
+/// map the shim's status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub(crate) enum HullError {
+pub enum HullError {
     /// An input coordinate was non-finite (NaN or ±∞). Guarded in Rust before
     /// the FFI call so the canonical total order never observes a NaN (it would
     /// otherwise be undefined).
-    #[error("convex hull input contains a non-finite coordinate")]
+    #[error("the convex hull input contains a non-finite coordinate")]
     NonFiniteInput,
 
-    /// Degenerate or insufficient input: fewer than 4 affinely-independent
-    /// points, so no full-dimensional 3-D hull exists. Maps shim status
-    /// `NOVOMODELO_QHULL_ERR_DEGENERATE`.
-    #[error("convex hull input is degenerate or has fewer than 4 affinely-independent points")]
-    Degenerate,
+    /// The point count does not fit qhull's `int` count.
+    #[error("the convex hull input has {count} points, more than qhull can take")]
+    TooManyPoints {
+        /// Number of input points.
+        count: usize,
+    },
 
-    /// qhull initialization or computation failed (internal/precision error
-    /// that is neither degenerate input nor allocation). Maps shim status
-    /// `NOVOMODELO_QHULL_ERR_COMPUTE`.
-    #[error("qhull convex-hull computation failed")]
-    Compute,
+    /// qhull exited with a non-zero `qh_ERR*` code, precision exits included.
+    #[error("qhull exited with code {exit_code}")]
+    Qhull {
+        /// qhull's exit code.
+        exit_code: c_int,
+    },
 
-    /// Memory allocation failed (qhull-internal or the shim's output buffer).
-    /// Maps shim status `NOVOMODELO_QHULL_ERR_ALLOC`.
-    #[error("convex hull allocation failed")]
+    /// The shim could not allocate the output plane buffer.
+    #[error("the convex hull output could not be allocated")]
     Alloc,
 
-    /// The shim returned a status code outside the documented set.
-    #[error("qhull shim returned unknown status code {0}")]
+    /// The shim returned a status outside the ones this wrapper maps.
+    #[error("the qhull shim returned the unknown status {0}")]
     UnknownStatus(c_int),
 }
 
@@ -102,9 +103,10 @@ impl Drop for PlaneBuffer {
 ///
 /// - [`HullError::NonFiniteInput`] if any coordinate is NaN or ±∞ (guarded
 ///   before the FFI call so the total order never observes a NaN).
-/// - [`HullError::Degenerate`] for fewer than 4 affinely-independent points.
-/// - [`HullError::Compute`] / [`HullError::Alloc`] for a qhull internal or
-///   allocation failure.
+/// - [`HullError::TooManyPoints`] if the count does not fit a C `int`.
+/// - [`HullError::Qhull`] for any non-zero qhull exit, among them fewer than 4
+///   affinely-independent points.
+/// - [`HullError::Alloc`] when the shim cannot allocate its output.
 pub(crate) fn convex_hull_3d(points: &[[f64; 3]]) -> Result<Vec<Hyperplane3d>, HullError> {
     // Guard before sorting so the total order below never observes a NaN.
     if points.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
@@ -124,23 +126,23 @@ pub(crate) fn convex_hull_3d(points: &[[f64; 3]]) -> Result<Vec<Hyperplane3d>, H
         flat.extend_from_slice(p);
     }
 
-    // An overflowing count is a caller bug; map it to Compute, never truncate.
     let Ok(n_points_c) = c_int::try_from(n_points) else {
-        return Err(HullError::Compute);
+        return Err(HullError::TooManyPoints { count: n_points });
     };
 
     let mut out_planes: *mut c_double = std::ptr::null_mut();
-    let mut out_n_facets: c_int = 0;
+    let mut out_n_facets: usize = 0;
+    let mut out_qhull_exit: c_int = 0;
 
     // SAFETY:
     //   * `flat.as_ptr()` is valid for reads of `3 * n_points` `f64`s: `flat`
     //     was built with exactly `n_points * 3` elements, matching the
     //     `n_points_c` count passed alongside it — the shim's `points` /
     //     `n_points` precondition.
-    //   * `out_planes` and `out_n_facets` are addresses of live, initialized
-    //     local variables (`null_mut()` / `0`); the shim writes through them
-    //     exactly once and only on a `NOVOMODELO_QHULL_OK` return. They do not
-    //     alias `flat` (distinct locals, distinct allocations).
+    //   * `out_planes`, `out_n_facets` and `out_qhull_exit` are addresses of
+    //     live, initialized local variables; the shim only writes through them.
+    //     They do not alias `flat` (distinct locals, distinct allocations), and
+    //     `out_n_facets` is a `usize`, the shim's `size_t`.
     //   * The returned `out_planes` pointer is dereferenced ONLY when the
     //     status is `NOVOMODELO_QHULL_OK`; on any non-zero status the shim sets it
     //     to NULL and we never read it (the early `match` returns first).
@@ -155,6 +157,7 @@ pub(crate) fn convex_hull_3d(points: &[[f64; 3]]) -> Result<Vec<Hyperplane3d>, H
             n_points_c,
             std::ptr::addr_of_mut!(out_planes),
             std::ptr::addr_of_mut!(out_n_facets),
+            std::ptr::addr_of_mut!(out_qhull_exit),
         )
     };
 
@@ -162,8 +165,9 @@ pub(crate) fn convex_hull_3d(points: &[[f64; 3]]) -> Result<Vec<Hyperplane3d>, H
         // On any non-zero status the shim guarantees `out_planes == NULL`, so
         // there is nothing to free; map the code to a typed error.
         return Err(match status {
-            ffi::NOVOMODELO_QHULL_ERR_DEGENERATE => HullError::Degenerate,
-            ffi::NOVOMODELO_QHULL_ERR_COMPUTE => HullError::Compute,
+            ffi::NOVOMODELO_QHULL_ERR_QHULL => HullError::Qhull {
+                exit_code: out_qhull_exit,
+            },
             ffi::NOVOMODELO_QHULL_ERR_ALLOC => HullError::Alloc,
             other => HullError::UnknownStatus(other),
         });
@@ -172,10 +176,7 @@ pub(crate) fn convex_hull_3d(points: &[[f64; 3]]) -> Result<Vec<Hyperplane3d>, H
     // Take ownership of the shim buffer NOW, before any further fallible step,
     // so its `Drop` frees it even if a later `?`/panic unwinds.
     let buffer = PlaneBuffer { ptr: out_planes };
-
-    let Ok(n_facets) = usize::try_from(out_n_facets) else {
-        return Err(HullError::Compute);
-    };
+    let n_facets = out_n_facets;
 
     let mut facets: Vec<Hyperplane3d> = Vec::with_capacity(n_facets);
     if n_facets > 0 {
@@ -454,46 +455,32 @@ mod tests {
         }
     }
 
+    /// qhull's `qh_ERRinput`.
+    const QH_ERR_INPUT: i32 = 1;
+
     #[test]
-    fn coplanar_points_return_degenerate_error() {
-        // Three coplanar points: no full-dimensional 3-D hull exists.
-        let coplanar = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let result = convex_hull_3d(&coplanar);
+    fn fewer_than_four_points_fail_with_the_qhull_input_exit() {
+        let triangle = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         assert_eq!(
-            result,
-            Err(HullError::Degenerate),
-            "a degenerate cloud must return the typed Degenerate error, not panic"
+            convex_hull_3d(&triangle),
+            Err(HullError::Qhull {
+                exit_code: QH_ERR_INPUT
+            })
         );
     }
 
     #[test]
-    fn coplanar_quad_is_handled_without_garbage_normals() {
-        // Four points on the z = 0 plane: a 2-D set embedded in 3-D with enough
-        // points (>= 4) to pass the shim's pre-check and reach qh_new_qhull, so
-        // this exercises the qh_new_qhull return-code path that the 3-point
-        // coplanar_points_return_degenerate_error case short-circuits before.
-        // qhull may resolve a narrow hull (Ok) or report the thin geometry as a
-        // precision/degenerate error; either is acceptable, but the shim must
-        // never walk a partially-built facet list and emit a non-finite normal
-        // or crash. The shim checks qh_new_qhull's return code before iterating
-        // facets; this guards that contract.
+    fn a_coplanar_cloud_fails_with_its_qhull_exit_and_returns_no_facet() {
         let coplanar = [
             [0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0],
             [0.0, 1.0, 0.0],
             [1.0, 1.0, 0.0],
+            [0.5, 0.25, 0.0],
         ];
         match convex_hull_3d(&coplanar) {
-            Ok(facets) => {
-                for f in &facets {
-                    assert!(
-                        f.normal.iter().all(|c| c.is_finite()) && f.offset.is_finite(),
-                        "coplanar hull must not emit non-finite plane coefficients; got {f:?}"
-                    );
-                }
-            }
-            Err(HullError::Degenerate | HullError::Compute) => {}
-            Err(other) => panic!("unexpected error variant for coplanar input: {other:?}"),
+            Err(HullError::Qhull { exit_code }) => assert_ne!(exit_code, 0),
+            other => panic!("a coplanar cloud must fail with its qhull exit, got {other:?}"),
         }
     }
 }

@@ -10,4 +10,5 @@ pub mod energy_conversion;
 pub(crate) mod fpha_fitting;
 pub mod hydro_models;
 
+pub use crate::hull::HullError;
 pub use fpha_fitting::{FphaCoefficient, FphaFittingError};

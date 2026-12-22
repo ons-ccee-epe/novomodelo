@@ -57,6 +57,10 @@ pub const WARNING_CODES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "sddp.production.fpha_volume_projection",
+        &["hydro_name", "hydro_id", "volume_spread_ratio"],
+    ),
+    (
         "sddp.production.evaporation_without_geometry",
         &["hydro_name", "hydro_id"],
     ),

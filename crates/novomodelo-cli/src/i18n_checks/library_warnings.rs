@@ -153,6 +153,10 @@ const STOCK_FRAGMENTS: &[(&str, &str)] = &[
         "from the exact production function",
     ),
     (
+        "sddp.production.fpha_volume_projection",
+        "as independent of storage",
+    ),
+    (
         "sddp.production.evaporation_without_geometry",
         "but no geometry data",
     ),

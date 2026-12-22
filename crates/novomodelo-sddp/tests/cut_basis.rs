@@ -501,13 +501,14 @@ mod cut_subgradient_parity {
         hydro_models::{
             EvaporationCoefficientSign, EvaporationModel, EvaporationModelSet, FphaPlane,
             LinearizedEvaporation, PrepareHydroModelsResult, ProductionModelSet,
-            ResolvedProductionModel,
+            ResolvedProductionModel, prepare_hydro_models,
         },
         inflow_method::InflowNonNegativityMethod,
         resolved_parameters::ResolvedParameters,
     };
     use novomodelo_solver::{ActiveSolver, RowBatch, SolverInterface};
     use novomodelo_stochastic::{PrecomputedPar, normal::precompute::PrecomputedNormal};
+    use std::path::Path;
 
     use super::common::builders::{
         BusSpec, HydroSpec, StageSpec, make_bus, make_hydro, make_stage,
@@ -762,6 +763,107 @@ mod cut_subgradient_parity {
             (rc_storage_in - kkt_ref).abs(),
             GAMMA_V / 2.0,
             VOLUME_SLOPE_M3S_PER_HM3 / 2.0,
+        );
+    }
+
+    /// The planes the volume-independent fit gives D64's run-of-river plant at
+    /// stage 0.
+    fn volume_independent_planes() -> Vec<FphaPlane> {
+        let case_dir = Path::new("../../examples/deterministic/d64-fpha-run-of-river");
+        let system = novomodelo_io::load_case(case_dir).expect("load_case must accept D64");
+        let models = prepare_hydro_models(&system, case_dir, false).expect("D64 must fit");
+        let ResolvedProductionModel::Fpha { planes } = models.production.model(0, 0) else {
+            panic!("D64's plant must resolve to FPHA at stage 0");
+        };
+        planes.clone()
+    }
+
+    /// A plant fitted on the volume-independent path adds nothing to the storage
+    /// cut coefficient. With D64's planes in place of the single plane above, every
+    /// plane row's entry on `storage_in[0]` is zero, and its reduced cost is the
+    /// closed form without the FPHA term, `y_wb + (volume_slope_m3s_per_hm3/2)*y_evap`,
+    /// while a plane row binds. The plane rows start at `ROW_FPHA`, one per plane,
+    /// and the evaporation row follows them.
+    #[test]
+    fn volume_independent_fpha_planes_add_nothing_to_the_storage_cut_coefficient() {
+        let planes = volume_independent_planes();
+        assert!(
+            planes.len() > 1
+                && planes
+                    .iter()
+                    .all(|plane| plane.gamma_v.to_bits() == 0.0_f64.to_bits()),
+            "D64 must fit several planes, each with gamma_v = +0.0: {planes:?}"
+        );
+        let fpha_rows = ROW_FPHA..ROW_FPHA + planes.len();
+        let row_evap = fpha_rows.end;
+        let production = ProductionModelSet::new(
+            vec![vec![ResolvedProductionModel::Fpha { planes }]],
+            &novomodelo_sddp::test_support::minimal_hydros(1),
+            1,
+        );
+
+        let result = build_stage_templates_resolving_layout(
+            &fpha_evap_system(),
+            InflowNonNegativityMethod::None,
+            &PrecomputedPar::default(),
+            &PrecomputedNormal::default(),
+            &production,
+            &fpha_evap_evaporation(),
+            &ResolvedParameters::default(),
+        )
+        .expect("FPHA+evap template must build");
+        let template = &result.templates[0];
+
+        let column = template.col_starts[COL_STORAGE_IN] as usize
+            ..template.col_starts[COL_STORAGE_IN + 1] as usize;
+        let entries: Vec<(usize, f64)> = column
+            .map(|nz| (template.row_indices[nz] as usize, template.values[nz]))
+            .collect();
+        assert!(
+            entries.contains(&(ROW_WATER_BALANCE, -1.0))
+                && entries.contains(&(row_evap, -VOLUME_SLOPE_M3S_PER_HM3 / 2.0)),
+            "the water-balance and evaporation rows must hold storage_in[0] where the \
+             layout puts them: {entries:?}"
+        );
+        assert!(
+            entries
+                .iter()
+                .all(|&(row, value)| !fpha_rows.contains(&row) || value == 0.0),
+            "no plane row may weigh storage_in[0]: {entries:?}"
+        );
+
+        let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
+        solver.load_model(template);
+        solver.add_rows(&RowBatch {
+            num_rows: 0,
+            row_starts: vec![0_i32],
+            col_indices: vec![],
+            values: vec![],
+            row_lower: vec![],
+            row_upper: vec![],
+        });
+        solver.set_col_bounds(&[COL_STORAGE_IN], &[V_IN_HM3], &[V_IN_HM3]);
+        let view = solver
+            .solve(None)
+            .expect("FPHA+evap LP must be feasible and optimal");
+
+        let largest_plane_dual = fpha_rows
+            .clone()
+            .map(|row| view.dual[row].abs())
+            .fold(0.0, f64::max);
+        assert!(
+            largest_plane_dual > 1e-6,
+            "a plane row must bind, or the FPHA term the comparison excludes is zero \
+             anyway: plane duals {:?}",
+            &view.dual[fpha_rows]
+        );
+        let rc_storage_in = view.reduced_costs[COL_STORAGE_IN];
+        let without_fpha =
+            view.dual[ROW_WATER_BALANCE] + (VOLUME_SLOPE_M3S_PER_HM3 / 2.0) * view.dual[row_evap];
+        assert!(
+            (rc_storage_in - without_fpha).abs() < 1e-8,
+            "rc[storage_in[0]] = {rc_storage_in:.12} must equal y_wb + \
+             (volume_slope/2)*y_evap = {without_fpha:.12}"
         );
     }
 

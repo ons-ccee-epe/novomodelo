@@ -232,7 +232,6 @@ mod tests {
             v_max: 30_000.0,
             n_volume_points: 2,
             n_flow_points: 2,
-            single_volume: false,
         }
     }
 

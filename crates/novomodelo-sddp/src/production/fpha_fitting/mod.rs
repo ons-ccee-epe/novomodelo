@@ -2,9 +2,11 @@
 //!
 //! Turns a hydro plant's Volume-Height-Area (VHA) curve into a set of
 //! hyperplanes approximating the production function `phi(v, q, s)`. The pipeline
-//! evaluates the production function on a uniform `(V, Q)` grid (at spillage = 0),
-//! takes the 3-D convex hull of the resulting `(V, Q, generation)` cloud, and reads its
-//! upper-envelope facets as a piecewise-linear concave outer approximation.
+//! evaluates the production function on a uniform `(V, Q)` grid (at spillage = 0)
+//! and fits a piecewise-linear concave outer approximation of the resulting
+//! `(V, Q, generation)` cloud: the upper facets of its 3-D convex hull, or, when
+//! generation does not vary with storage beyond a tolerance, the upper chain of its
+//! `(Q, generation)` profile (`hull_fit`).
 //!
 //! # Submodule layout
 //!
@@ -53,7 +55,7 @@ mod tests;
 use alpha::{compute_alpha_fpha, scale_plane_affine};
 use deviation::{collect_fit_deviation_points, compute_fit_deviation};
 use geometry::resolve_fitting_bounds;
-use hull_fit::{RawPlane, fit_hull_planes};
+use hull_fit::{HullFit, RawPlane, fit_hull_planes};
 use reduction::reduce_planes;
 use secant::fit_gamma_s_for_planes;
 use selection::validate_fitted_planes;
@@ -102,6 +104,9 @@ pub(crate) struct FphaFitResult {
     /// [`fit_fpha_planes`]; otherwise empty with zero overhead, leaving the fit
     /// bit-identical. Feeds the opt-in `fpha_deviation_points.parquet` export.
     pub deviation_points: Vec<FphaDeviationPoint>,
+    /// `Δ/S` of a cloud fitted as volume-independent although its generation
+    /// varies with storage by `0 < Δ ≤ τ·S`; the resolver warns on it.
+    pub volume_spread_ratio: Option<f64>,
     /// The production function the planes were fitted to.
     pub production_function: Option<Arc<ProductionFunction>>,
 }
@@ -133,8 +138,9 @@ pub(crate) struct FphaFitResult {
 /// - `reduction` — `None` is a literal skip: the validated `scaled` set is
 ///   converted unchanged, so a run without a reduction config is bit-identical to
 ///   the pre-reduction pipeline.
-/// - `hydro_id`, `entry_level_bits` — the `Distance` reduction arm's stable seed
-///   identity; the `Angle` arm and the `None` skip ignore them.
+/// - `stage_id` — the stage the fit errors name.
+/// - `entry_level_bits` — with `hydro.id`, the `Distance` reduction arm's stable
+///   seed identity; the `Angle` arm and the `None` skip ignore it.
 /// - `collect_deviation_points` — when `false` the residuals field stays empty
 ///   with zero overhead, so the fit is bit-identical regardless of the flag (the
 ///   collection is read-only over the emitted planes and never feeds back).
@@ -145,7 +151,7 @@ pub(crate) fn fit_fpha_planes(
     long_term_mean_inflow_m3s: f64,
     tailrace_source: TailraceSource,
     reduction: Option<&PlaneReductionConfig>,
-    hydro_id: i32,
+    stage_id: i32,
     entry_level_bits: u64,
     collect_deviation_points: bool,
 ) -> Result<FphaFitResult, FphaFittingError> {
@@ -165,14 +171,10 @@ pub(crate) fn fit_fpha_planes(
     .with_max_generation_mw(hydro.max_generation_mw)
     .with_own_outflow_factor(hydro.tailrace_flow.own_outflow_factor);
 
-    // Any hull failure maps to a typed FPHA error instead of panicking, so one
-    // pathological hydro does not abort the whole fitting loop. The dominant case
-    // is a degenerate (collinear/coplanar) cloud.
-    let hull_planes = fit_hull_planes(&pf, &bounds).map_err(|_err| {
-        FphaFittingError::DegenerateProductionCloud {
-            hydro: hydro.label(),
-        }
-    })?;
+    let HullFit {
+        planes: hull_planes,
+        volume_spread_ratio,
+    } = fit_hull_planes(&pf, &bounds, &hydro.label(), stage_id)?;
 
     let alpha = compute_alpha_fpha(&hull_planes, &pf, &bounds);
 
@@ -197,7 +199,7 @@ pub(crate) fn fit_fpha_planes(
     // is sign-valid) but makes the contract explicit.
     let reduced = match reduction {
         Some(cfg) => {
-            let merged = reduce_planes(&scaled, cfg, &pf, &bounds, hydro_id, entry_level_bits);
+            let merged = reduce_planes(&scaled, cfg, &pf, &bounds, hydro.id.0, entry_level_bits);
             validate_fitted_planes(&merged, alpha, hydro.label())?;
             merged
         }
@@ -229,6 +231,7 @@ pub(crate) fn fit_fpha_planes(
         alpha,
         deviation,
         deviation_points,
+        volume_spread_ratio,
         production_function: Some(Arc::new(pf)),
     })
 }

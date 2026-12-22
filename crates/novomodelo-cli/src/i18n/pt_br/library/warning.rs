@@ -145,6 +145,14 @@ impl PtBr {
                 mean = self.num_fixed(args.float("mean_abs_mw")?, 1),
                 max = self.num_fixed(args.float("max_abs_mw")?, 1),
             ),
+            "sddp.production.fpha_volume_projection" => format!(
+                "o ajuste da FPHA da usina hidrelétrica {name} (id={id}) trata a geração como \
+                 independente do armazenamento, embora ela varie com o armazenamento em até \
+                 {ratio} da maior geração na grade de ajuste; os planos ajustados têm gamma_v = 0",
+                name = args.get("hydro_name")?,
+                id = args.get("hydro_id")?,
+                ratio = self.num_sci(args.float("volume_spread_ratio")?),
+            ),
             "sddp.production.evaporation_without_geometry" => format!(
                 "a usina hidrelétrica {name} (id={id}) tem evaporation_coefficients_mm, mas não \
                  tem dados de geometria em hydro_geometry.parquet; desabilitando a evaporação \

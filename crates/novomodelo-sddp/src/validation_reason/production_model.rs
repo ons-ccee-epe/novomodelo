@@ -174,6 +174,8 @@ impl fmt::Display for ComputedPrerequisite {
 impl ProductionModelReason {
     /// One reason per variant, named by the variant; `FphaFitting` and `DownstreamForebayUnreadable`
     /// add one per source sample, named `<Variant>::<SourceVariant>`.
+    // RATIONALE: a literal table with one row per variant, so splitting would scatter the rows.
+    #[allow(clippy::too_many_lines)]
     #[must_use]
     pub fn samples() -> Vec<(&'static str, Self)> {
         use std::path::PathBuf;
@@ -276,17 +278,29 @@ impl ProductionModelReason {
                             "FphaFitting::InsufficientDiscretization",
                             "DownstreamForebayUnreadable::InsufficientDiscretization",
                         ),
+                        FphaFittingError::InvalidProductionGrid { .. } => (
+                            "FphaFitting::InvalidProductionGrid",
+                            "DownstreamForebayUnreadable::InvalidProductionGrid",
+                        ),
+                        FphaFittingError::ConvexHullFailed { .. } => (
+                            "FphaFitting::ConvexHullFailed",
+                            "DownstreamForebayUnreadable::ConvexHullFailed",
+                        ),
+                        FphaFittingError::FitWithoutPlanes { .. } => (
+                            "FphaFitting::FitWithoutPlanes",
+                            "DownstreamForebayUnreadable::FitWithoutPlanes",
+                        ),
+                        FphaFittingError::NonFiniteFitCoefficient { .. } => (
+                            "FphaFitting::NonFiniteFitCoefficient",
+                            "DownstreamForebayUnreadable::NonFiniteFitCoefficient",
+                        ),
+                        FphaFittingError::FitBelowGrid { .. } => (
+                            "FphaFitting::FitBelowGrid",
+                            "DownstreamForebayUnreadable::FitBelowGrid",
+                        ),
                         FphaFittingError::NonPositiveAlpha { .. } => (
                             "FphaFitting::NonPositiveAlpha",
                             "DownstreamForebayUnreadable::NonPositiveAlpha",
-                        ),
-                        FphaFittingError::NoHyperplanesProduced { .. } => (
-                            "FphaFitting::NoHyperplanesProduced",
-                            "DownstreamForebayUnreadable::NoHyperplanesProduced",
-                        ),
-                        FphaFittingError::DegenerateProductionCloud { .. } => (
-                            "FphaFitting::DegenerateProductionCloud",
-                            "DownstreamForebayUnreadable::DegenerateProductionCloud",
                         ),
                         FphaFittingError::InvalidCoefficient { .. } => (
                             "FphaFitting::InvalidCoefficient",
@@ -329,7 +343,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     #[test]
     fn display_matches_the_pre_migration_text() {
-        let expected: [(&str, &str); 34] = [
+        let expected: [(&str, &str); 40] = [
             (
                 "ComputedStageUncovered",
                 "Hydro \"Furnas\" (id=3) has source: \"computed\" but no FphaColumnLayout \
@@ -436,6 +450,67 @@ mod tests {
                  discretization count for 'volume' is 1, which is below the minimum required",
             ),
             (
+                "FphaFitting::InvalidProductionGrid",
+                "Hydro \"Furnas\" (id=6): on the fitting grid of stage 3 the production \
+                 function has 0 non-finite point(s) and a largest generation of 0 MW; the fit \
+                 needs every point finite and a positive largest generation. Check that net \
+                 head is positive over the fitting grid",
+            ),
+            (
+                "DownstreamForebayUnreadable::InvalidProductionGrid",
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" \
+                 (id=6): on the fitting grid of stage 3 the production function has 0 \
+                 non-finite point(s) and a largest generation of 0 MW; the fit needs every \
+                 point finite and a positive largest generation. Check that net head is \
+                 positive over the fitting grid",
+            ),
+            (
+                "FphaFitting::ConvexHullFailed",
+                "Hydro \"Furnas\" (id=6): the convex hull of the production cloud of stage 3 \
+                 failed: qhull exited with code 2",
+            ),
+            (
+                "DownstreamForebayUnreadable::ConvexHullFailed",
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" \
+                 (id=6): the convex hull of the production cloud of stage 3 failed: qhull \
+                 exited with code 2",
+            ),
+            (
+                "FphaFitting::FitWithoutPlanes",
+                "Hydro \"Furnas\" (id=6): the fit of stage 3 produced no plane bounding the \
+                 production cloud from above",
+            ),
+            (
+                "DownstreamForebayUnreadable::FitWithoutPlanes",
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" \
+                 (id=6): the fit of stage 3 produced no plane bounding the production cloud \
+                 from above",
+            ),
+            (
+                "FphaFitting::NonFiniteFitCoefficient",
+                "Hydro \"Furnas\" (id=6): plane 1 of the fit of stage 3 has a non-finite \
+                 coefficient: gamma_0=0, gamma_v=NaN, gamma_q=0.5",
+            ),
+            (
+                "DownstreamForebayUnreadable::NonFiniteFitCoefficient",
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" \
+                 (id=6): plane 1 of the fit of stage 3 has a non-finite coefficient: \
+                 gamma_0=0, gamma_v=NaN, gamma_q=0.5",
+            ),
+            (
+                "FphaFitting::FitBelowGrid",
+                "Hydro \"Furnas\" (id=6): the fitted planes of stage 3 pass below the \
+                 production function at volume 100 hm³ and turbined flow 250 m³/s: 79.5 MW \
+                 against 80 MW, beyond the fit tolerance",
+            ),
+            (
+                "DownstreamForebayUnreadable::FitBelowGrid",
+                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" \
+                 (id=6): the fitted planes of stage 3 pass below the production function at \
+                 volume 100 hm³ and turbined flow 250 m³/s: 79.5 MW against 80 MW, beyond the \
+                 fit tolerance",
+            ),
+            (
                 "FphaFitting::NonPositiveAlpha",
                 "Hydro \"Furnas\" (id=6): least-squares alpha_FPHA -0.5 is not strictly positive; \
                  alpha_FPHA must be > 0",
@@ -444,28 +519,6 @@ mod tests {
                 "DownstreamForebayUnreadable::NonPositiveAlpha",
                 "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
                  least-squares alpha_FPHA -0.5 is not strictly positive; alpha_FPHA must be > 0",
-            ),
-            (
-                "FphaFitting::NoHyperplanesProduced",
-                "Hydro \"Furnas\" (id=6): fitting pipeline produced zero valid hyperplanes; check that \
-                 net head is positive over the fitting grid",
-            ),
-            (
-                "DownstreamForebayUnreadable::NoHyperplanesProduced",
-                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): fitting \
-                 pipeline produced zero valid hyperplanes; check that net head is positive over \
-                 the fitting grid",
-            ),
-            (
-                "FphaFitting::DegenerateProductionCloud",
-                "Hydro \"Furnas\" (id=6): production cloud is degenerate (collinear or coplanar); a 3-D \
-                 convex hull needs at least 4 affinely-independent points",
-            ),
-            (
-                "DownstreamForebayUnreadable::DegenerateProductionCloud",
-                "Hydro \"Furnas\" (id=3) cannot read its downstream forebay: Hydro \"Furnas\" (id=6): \
-                 production cloud is degenerate (collinear or coplanar); a 3-D convex hull needs \
-                 at least 4 affinely-independent points",
             ),
             (
                 "FphaFitting::InvalidCoefficient",

@@ -178,7 +178,6 @@ mod tests {
             v_max: 30_000.0,
             n_volume_points: 3,
             n_flow_points: 3,
-            single_volume: false,
         }
     }
 
