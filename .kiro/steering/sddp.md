@@ -1,6 +1,6 @@
 ---
 inclusion: fileMatch
-fileMatchPattern: '{crates/novomodelo-sddp/**/*.rs,crates/novomodelo-cli/src/commands/broadcast.rs,crates/novomodelo-cli/src/commands/run/outputs.rs,crates/novomodelo-cli/src/commands/run/setup.rs,crates/novomodelo-cli/tests/cli_run.rs,crates/novomodelo-cli/tests/cli_validate.rs,crates/novomodelo-cli/tests/refusal_parity.rs,crates/novomodelo-core/src/commissioning.rs,crates/novomodelo-core/src/constraints/generic_constraint.rs,crates/novomodelo-core/src/constraints/initial_conditions.rs,crates/novomodelo-core/src/entities/hydro.rs,crates/novomodelo-core/src/model/post_study.rs,crates/novomodelo-io/src/config/mod.rs,crates/novomodelo-io/src/config/modeling.rs,crates/novomodelo-io/src/config/policy.rs,crates/novomodelo-io/src/config/training.rs,crates/novomodelo-io/src/constraints/generic.rs,crates/novomodelo-io/src/extensions/production_models.rs,crates/novomodelo-io/src/stages.rs,crates/novomodelo-io/src/validation/semantic/block_bounds.rs,crates/novomodelo-io/src/validation/semantic/constraints.rs,crates/novomodelo-io/src/validation/semantic/hydro.rs,crates/novomodelo-io/src/validation/semantic/mod.rs,crates/novomodelo-io/src/validation/semantic/scenarios.rs,crates/novomodelo-io/src/validation/semantic/thermal.rs,crates/novomodelo-io/tests/post_study_stages.rs,crates/novomodelo-python/src/run.rs,crates/novomodelo-python/tests/test_periodic_checkpoint.py,crates/novomodelo-python/tests/test_policy_load_validation.py,crates/novomodelo-python/tests/test_refusal_parity.py,crates/novomodelo-stochastic/src/par/evaluate.rs,crates/novomodelo-stochastic/src/par/lag_kernel.rs,crates/novomodelo-stochastic/src/par/precompute.rs,crates/novomodelo-stochastic/src/season_cast/mod.rs,crates/novomodelo-stochastic/src/seeds.rs,docs/design/wire-format-evolution.md,examples/4ree,scripts/ci/run-mpi-launcher-gates.sh}'
+fileMatchPattern: '{crates/novomodelo-sddp/**/*.rs,crates/novomodelo-cli/src/commands/broadcast.rs,crates/novomodelo-cli/src/commands/run/outputs.rs,crates/novomodelo-cli/src/commands/run/setup.rs,crates/novomodelo-cli/tests/cli_run.rs,crates/novomodelo-cli/tests/cli_validate.rs,crates/novomodelo-cli/tests/refusal_parity.rs,crates/novomodelo-core/src/commissioning.rs,crates/novomodelo-core/src/constraints/generic_constraint.rs,crates/novomodelo-core/src/constraints/initial_conditions.rs,crates/novomodelo-core/src/entities/hydro.rs,crates/novomodelo-core/src/model/post_study.rs,crates/novomodelo-io/src/config/mod.rs,crates/novomodelo-io/src/config/modeling.rs,crates/novomodelo-io/src/config/policy.rs,crates/novomodelo-io/src/config/training.rs,crates/novomodelo-io/src/constraints/generic.rs,crates/novomodelo-io/src/extensions/production_models.rs,crates/novomodelo-io/src/stages.rs,crates/novomodelo-io/src/validation/semantic/block_bounds.rs,crates/novomodelo-io/src/validation/semantic/constraints.rs,crates/novomodelo-io/src/validation/semantic/hydro.rs,crates/novomodelo-io/src/validation/semantic/mod.rs,crates/novomodelo-io/src/validation/semantic/scenarios.rs,crates/novomodelo-io/src/validation/semantic/thermal.rs,crates/novomodelo-io/tests/post_study_stages.rs,crates/novomodelo-python/src/run.rs,crates/novomodelo-python/tests/test_periodic_checkpoint.py,crates/novomodelo-python/tests/test_policy_load_validation.py,crates/novomodelo-python/tests/test_refusal_parity.py,crates/novomodelo-stochastic/src/par/evaluate.rs,crates/novomodelo-stochastic/src/par/lag_kernel.rs,crates/novomodelo-stochastic/src/par/precompute.rs,crates/novomodelo-stochastic/src/sampling/eta_inversion.rs,crates/novomodelo-stochastic/src/season_cast/mod.rs,crates/novomodelo-stochastic/src/seeds.rs,docs/design/wire-format-evolution.md,examples/4ree,scripts/ci/run-mpi-launcher-gates.sh}'
 ---
 
 <!-- GENERATED FILE — DO NOT EDIT.
@@ -916,6 +916,15 @@ each operation rounded on its own, with no fused multiply-add, in the order its
 documentation gives. `realize_inflow` is the only place that chooses the
 kernel, on `TrainingContext::inflow_residual`.
 
+**A simulated scenario library takes the normal term.** A library's noise is its
+rows inverted through the normal term (`solve_par_noise`, in
+`run_eta_inversion`). `SolveInputs::simulation_ctx` therefore carries `Normal`
+when the simulation inflow scheme is `external` or `historical`
+(`library_consistent_residual`), whatever the study names, and the configured
+value under `in_sample` and `out_of_sample`. The simulation then realizes the
+library's own inflows, with the bits of the same simulation under `"normal"`;
+the training context keeps the configured value.
+
 What does not change:
 
 - `ẑ = fl(p + ε)`, written by `add_noise_term_batch`, is the one value that
@@ -949,9 +958,10 @@ they report sloped cuts unsound.
 
 **Where the option is refused or warned about.** With a PAR model,
 `reject_unsupported_combinations_under_lognormal` refuses the option, in one
-error naming every conflict, together with an `external` or `historical` inflow
-scheme, a stage whose `sampling_method` is `historical_residuals`, a node with a
-`scenario_id`, or `enumerated` selection in training or simulation. The
+error naming every conflict, together with an `external` or `historical`
+training inflow scheme, a stage whose `sampling_method` is
+`historical_residuals`, a node with a `scenario_id`, or `enumerated` selection
+in training or simulation. A simulation inflow scheme is never a conflict. The
 enumerated-forward, fused-terminal and replicated-backward solve sites therefore
 never run under it; the refusal stands until the `every_solve_site_*` tests in
 `tests/cut_basis/cut_row_push_coverage.rs` gain lognormal legs for them.
@@ -990,6 +1000,9 @@ The wrong-but-compiling alternatives:
 - the kernels swapped in `realize_inflow`, or the fallback written as another
   expression than the normal kernel's: `ẑ` loses the bits of the residual the
   study names;
+- the configured residual carried into the simulation of an `external` or
+  `historical` inflow scheme: the lognormal kernel turns each library row into
+  another inflow, so the simulation no longer runs on the series it names;
 - a reordered evaluation or a fused multiply-add in the kernel: the last bits of
   every lognormal result move;
 - a cut oracle that compares a stored cut with the unfrozen successor value: the
@@ -1006,6 +1019,10 @@ Read: `crates/novomodelo-stochastic/src/par/evaluate.rs`
 (`reserve_for_pool_capacity`), `training/backward/opening_solve.rs`
 (`solve_backward_opening`), `solve/stage_solve_prep.rs` (`NoiseTermSource`),
 `setup/mod.rs` (`reject_unsupported_combinations_under_lognormal`),
+`setup/solve_inputs.rs` (`SolveInputs::simulation_ctx`,
+`library_consistent_residual`),
+`crates/novomodelo-stochastic/src/sampling/eta_inversion.rs`
+(`run_eta_inversion`),
 `crates/novomodelo-sddp/src/validate_phases.rs` (`inflow_residual_warnings`),
 `crates/novomodelo-io/src/config/modeling.rs` (`InflowResidualDistribution`),
 `crates/novomodelo-stochastic/src/par/precompute.rs`
@@ -1062,11 +1079,19 @@ and `every_solve_site_pushes_cut_rows_at_its_own_partial_sum_under_lognormal`;
 `a_lognormal_residual_policy_loads_and_simulates_under_normal_with_no_warning`
 and `a_normal_residual_policy_loads_and_simulates_under_lognormal_with_no_warning`
 (`tests/full_fcf_load.rs`); the refusals, in `setup/tests.rs`,
-`lognormal_3p_refuses_external_and_historical_inflow_schemes`,
+`lognormal_3p_refuses_external_and_historical_training_inflow_schemes`,
 `lognormal_3p_refuses_a_historical_residuals_stage_and_a_scenario_id_node`,
 `lognormal_3p_refuses_enumerated_selection_in_either_phase`,
 `lognormal_3p_refuses_every_conflict_in_one_error` and
 `lognormal_3p_refuses_nothing_under_normal_or_without_a_par_model`; the
+simulated library, in `setup/tests.rs`,
+`lognormal_3p_admits_a_historical_simulation_scheme_under_either_selection` and
+`a_simulated_inflow_library_is_realized_with_the_normal_residual`, and, in
+`tests/forward_sampler_integration.rs`,
+`a_simulated_inflow_library_gives_the_same_inflows_under_either_residual`
+(`external` and `historical`, sampled and `replay`; the configured residual in
+the simulation context fails it) and
+`a_replayed_external_library_simulates_its_own_rows_under_lognormal`; the
 warnings, in `crates/novomodelo-sddp/src/validate_phases.rs`,
 `validate_study_under_lognormal_3p_warns_once_about_nonpositive_seasonal_means`,
 `validate_study_under_lognormal_3p_names_a_shared_season_once`,
