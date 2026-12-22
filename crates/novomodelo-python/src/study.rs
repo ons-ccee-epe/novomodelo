@@ -797,9 +797,8 @@ impl Study {
     /// It writes the files `novomodelo.run.run` writes for the same phase,
     /// statistics tree included, equal apart from their wall-clock fields.
     ///
-    /// Simulation write warnings go to the `novomodelo` logger of the `logging`
-    /// module at `WARNING`; the start and elapsed lines of the simulation
-    /// statistics tree go to the same logger at `INFO`.
+    /// The start and elapsed lines of the simulation statistics tree go to the
+    /// `novomodelo` logger of the `logging` module at `INFO`.
     ///
     /// # Errors
     ///

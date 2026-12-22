@@ -1682,10 +1682,9 @@ fn iteration_summary_to_dict<'py>(
 /// drain thread under the GIL — never in the solver's hot loop. When `None`
 /// (the default), the run is bit-identical to the no-callback path.
 ///
-/// Diagnostics go to the `novomodelo` logger of the `logging` module: simulation
-/// write, stochastic export and policy validation warnings at `WARNING`, the
-/// boundary cut summary at `INFO`, and the start and elapsed lines of each
-/// statistics tree at `INFO`.
+/// Diagnostics go to the `novomodelo` logger of the `logging` module: stochastic
+/// export and policy validation warnings at `WARNING`, the boundary cut summary at
+/// `INFO`, and the start and elapsed lines of each statistics tree at `INFO`.
 ///
 /// After the phases, the run writes `simulation/statistics/` when it simulated, and
 /// `training/forward_passes/statistics/` when it trained with
