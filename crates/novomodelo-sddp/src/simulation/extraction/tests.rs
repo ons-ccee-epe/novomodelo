@@ -6,6 +6,7 @@
 )]
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use super::{
     EntityCounts, HydroCommissioning, HydroReverseLookup, SimulationHydroResult, SolutionView,
@@ -25,7 +26,8 @@ use novomodelo_io::test_support::column_classes::{
 use crate::energy_conversion::{EnergyConversion, EnergyConversionSet};
 use crate::horizon_mode::HorizonMode;
 use crate::hydro_models::{
-    EvaporationModel, EvaporationModelSet, ProductionModelSet, ResolvedProductionModel,
+    EvaporationModel, EvaporationModelSet, HydroModelSummary, ProductionModelSet,
+    ResolvedProductionModel, build_hydro_model_summary, prepare_hydro_models,
 };
 use crate::lead_time::{AnticipatedResolution, PointResolution};
 use crate::lp::builder::{
@@ -37,6 +39,9 @@ use crate::lp::indexer::{
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::setup::{ExtendedStageDates, NodeId, StageInterval};
+use crate::simulation::spillage_split::{
+    BlockFlows, PlantLimits, fill_spillage_split, plant_turbinable_room, split_spillage,
+};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationCostResult, SimulationGenericActivationResult,
     SimulationInflowLagResult, SimulationThermalResult,
@@ -49,6 +54,10 @@ use crate::test_support::row_layout::{
     held, hydro_block_row, hydro_block_rows, hydro_stage_value, hydro_value_at_block,
     thermal_block_rows, thermal_stage_value,
 };
+use crate::test_support::{copy_dir, edit_json};
+use crate::{StudySetup, prepare_stochastic};
+use novomodelo_io::constraints::ScenarioLayer;
+use novomodelo_io::output::simulation_writer::HydroSpillageSplit;
 
 fn col_count(geometry: &StageGeometry) -> usize {
     geometry.fpha_slack.end
@@ -203,6 +212,13 @@ fn hydros_hold_each_column_on_its_stage_row_or_block_rows() {
     const BLOCK_HOURS: [f64; 3] = [100.0, 200.0, 300.0];
     const STAGE_HOURS: f64 = 600.0;
     const CODES: [&str; 2] = ["storage_binding_code", "operative_state_code"];
+    const FILLED_BY_THE_SPILLAGE_SPLIT_STEP: [&str; 5] = [
+        "turbinable_spillage_m3s",
+        "non_turbinable_spillage_m3s",
+        "spillage_energy_mw",
+        "turbinable_spillage_energy_mw",
+        "non_turbinable_spillage_energy_mw",
+    ];
 
     let k = BLOCK_HOURS.len();
     let named_nulls =
@@ -353,6 +369,9 @@ fn hydros_hold_each_column_on_its_stage_row_or_block_rows() {
                     continue;
                 };
                 value_fields += 1;
+                if FILLED_BY_THE_SPILLAGE_SPLIT_STEP.contains(name) {
+                    continue;
+                }
                 let held = class.held(stage_row, chronological)
                     && !is_named_null(&named_nulls, name, 7, 0);
                 assert_eq!(
@@ -382,7 +401,7 @@ fn hydros_hold_each_column_on_its_stage_row_or_block_rows() {
                 }
                 checked += 1;
             }
-            assert_eq!(value_fields, 38, "the record's value fields");
+            assert_eq!(value_fields, 43, "the record's value fields");
         }
     }
     assert!(checked > 100, "{checked} cells checked");
@@ -9489,4 +9508,805 @@ fn a_generic_row_bounded_per_solve_reports_its_slack_and_cost() {
     assert_eq!(record.slack_value, 2.0);
     assert_eq!(record.slack_cost, 4.0 * 100.0 * 730.0);
     assert_eq!(total_cost.to_bits(), record.slack_cost.to_bits());
+}
+
+/// A spec with the layout, scales and productivities the turbinable-room reader reads.
+fn turbinable_room_spec<'a>(
+    geometry: &'a StageGeometry,
+    hydro_cell_index: &'a HydroCellIndex,
+    col_scale: &'a [f64],
+    row_scale: &'a [f64],
+    template_row_upper: &'a [f64],
+    hydro_productivities: &'a [f64],
+    energy_conversion: &'a EnergyConversionSet,
+) -> StageExtractionSpec<'a> {
+    let study_dims: &'a StudyDimensions = Box::leak(Box::new(test_support::study_dims()));
+    let state: &'a StateSpace = Box::leak(Box::new(test_support::state_layout(0, 0)));
+    let entity_counts: &'a EntityCounts = Box::leak(Box::new(EntityCounts {
+        hydro_ids: vec![],
+        hydro_commissioning: vec![],
+        hydro_productivities: vec![],
+        thermal_ids: vec![],
+        thermal_windows: vec![],
+        line_ids: vec![],
+        bus_ids: vec![],
+        pumping_station_ids: vec![],
+        contract_ids: vec![],
+        non_controllable_ids: vec![],
+    }));
+    let diversion: &'a HashMap<novomodelo_core::EntityId, Vec<usize>> =
+        Box::leak(Box::new(HashMap::new()));
+    StageExtractionSpec {
+        study_dims,
+        geometry,
+        hydro_cell_index,
+        state,
+        entity_counts,
+        inflow_m3s_per_hydro: &[],
+        incoming_lags: &[],
+        block_hours: &[],
+        generic_constraint_entries: &[],
+        ncs_col_upper: &[],
+        pumping_consumption_mw_per_m3s: &[],
+        contract_prices: &[],
+        line_capacities: &[],
+        contract_slots: &[],
+        diversion_upstream: diversion,
+        hydro_productivities,
+        col_scale,
+        row_scale,
+        template_row_upper,
+        cumulative_discount_factor: 1.0,
+        cost_scale_factor: 1_000_000.0,
+        energy_conversion,
+        hydro_min_storage_hm3: &[],
+        stage_index: 0,
+        horizon: &HorizonMode::Finite { num_stages: 1 },
+        anticipated_windows: &[],
+        study_stage_ids: &[],
+    }
+}
+
+#[test]
+fn turbinable_room_unscales_the_template_limits() {
+    let (_, geometry, hydro_cell_index) = split_plant_multi_bus_extraction_fixture();
+    let geometry = StageGeometry {
+        plant_max_turbine: 2..4,
+        plant_max_generation: 4..6,
+        plant_cap_hydro_indices: vec![HydroSys::new(1)],
+        ..geometry
+    };
+    let n_cols = col_count(&geometry);
+    let mut col_scale = vec![1.0; n_cols];
+    col_scale[9..13].fill(4.0);
+    col_scale[17..21].fill(2.0);
+    let mut col_upper = vec![0.0; n_cols];
+    let mut primal = vec![0.0; n_cols];
+    for (tcol, upper_m3s, turbined_m3s, gcol, upper_mw, generation_mw) in [
+        (9, 40.0, 8.0, 17, 12.0, 3.0),
+        (11, 24.0, 4.0, 19, 30.0, 6.0),
+    ] {
+        col_upper[tcol] = upper_m3s / 4.0;
+        primal[tcol] = turbined_m3s;
+        col_upper[gcol] = upper_mw / 2.0;
+        primal[gcol] = generation_mw;
+    }
+    let row_scale = [1.0, 1.0, 0.5, 0.5, 0.5, 0.5];
+    let mut row_upper = [f64::INFINITY; 6];
+    row_upper[2] = 50.0 * 0.5;
+    row_upper[4] = 33.0 * 0.5;
+    let productivities = [2.0, 0.0];
+    let ec = zero_energy_conversion(2, 1);
+    let spec = turbinable_room_spec(
+        &geometry,
+        &hydro_cell_index,
+        &col_scale,
+        &row_scale,
+        &row_upper,
+        &productivities,
+        &ec,
+    );
+    let lookup = HydroReverseLookup::build(&geometry, &hydro_cell_index, 2);
+    let view = SolutionView {
+        primal: &primal,
+        dual: &[],
+        reduced_costs: &[],
+        objective: 0.0,
+        objective_coeffs: &[],
+        row_lower: &[],
+    };
+
+    let limits = plant_turbinable_room(
+        &view,
+        &spec,
+        &lookup,
+        &col_upper,
+        HydroSys::new(1),
+        BlockIdx::new(0),
+        1.5,
+    );
+
+    let cell_room =
+        f64::min(40.0 - 8.0, (12.0 - 3.0) / 1.5) + f64::min(24.0 - 4.0, (30.0 - 6.0) / 1.5);
+    assert_eq!(limits.cell_room_m3s.to_bits(), cell_room.to_bits());
+    assert_eq!(limits.turbine_cap_m3s.to_bits(), 50.0_f64.to_bits());
+    assert_eq!(limits.generation_cap_mw.to_bits(), 33.0_f64.to_bits());
+    let divided_column_room = 0.0_f64.max(10.0 / 4.0 - 8.0) + 0.0_f64.max(6.0 / 4.0 - 4.0);
+    assert_ne!(limits.cell_room_m3s, divided_column_room);
+    assert_ne!(limits.turbine_cap_m3s, 25.0 * 0.5);
+    assert_ne!(limits.generation_cap_mw, 16.5 * 0.5);
+}
+
+#[test]
+fn turbinable_room_is_capped_by_a_binding_plant_cap_row() {
+    let (_, geometry, hydro_cell_index) = split_plant_multi_bus_extraction_fixture();
+    let geometry = StageGeometry {
+        plant_max_turbine: 2..4,
+        plant_max_generation: 4..6,
+        plant_cap_hydro_indices: vec![HydroSys::new(1)],
+        ..geometry
+    };
+    let n_cols = col_count(&geometry);
+    let col_upper = vec![10.0; n_cols];
+    let primal = vec![0.0; n_cols];
+    let row_upper = [0.0, 0.0, 15.0, f64::INFINITY, 12.0, f64::INFINITY];
+    let productivities = [2.0, 0.0];
+    let ec = zero_energy_conversion(2, 1);
+    let spec = turbinable_room_spec(
+        &geometry,
+        &hydro_cell_index,
+        &[],
+        &[],
+        &row_upper,
+        &productivities,
+        &ec,
+    );
+    let lookup = HydroReverseLookup::build(&geometry, &hydro_cell_index, 2);
+    let view = SolutionView {
+        primal: &primal,
+        dual: &[],
+        reduced_costs: &[],
+        objective: 0.0,
+        objective_coeffs: &[],
+        row_lower: &[],
+    };
+    let room = |h: usize, b: usize| {
+        plant_turbinable_room(
+            &view,
+            &spec,
+            &lookup,
+            &col_upper,
+            HydroSys::new(h),
+            BlockIdx::new(b),
+            1.5,
+        )
+    };
+
+    assert_eq!(room(1, 0).turbine_cap_m3s, 15.0);
+    assert_eq!(room(1, 0).generation_cap_mw, 12.0);
+    assert_eq!(room(1, 1).turbine_cap_m3s, f64::INFINITY);
+    assert_eq!(room(1, 1).generation_cap_mw, f64::INFINITY);
+    for b in 0..2 {
+        assert_eq!(
+            room(0, b).turbine_cap_m3s,
+            f64::INFINITY,
+            "plant 0 block {b}"
+        );
+        assert_eq!(
+            room(0, b).generation_cap_mw,
+            f64::INFINITY,
+            "plant 0 block {b}"
+        );
+    }
+}
+
+#[test]
+fn turbinable_room_converts_generation_by_the_stage_production_role() {
+    let (_, geometry, hydro_cell_index) = split_plant_multi_bus_extraction_fixture();
+    let n_cols = col_count(&geometry);
+    let col_upper = vec![10.0; n_cols];
+    let primal = vec![0.0; n_cols];
+    let productivities = [2.0, 0.0];
+    let ec = zero_energy_conversion(2, 1);
+    let spec = turbinable_room_spec(
+        &geometry,
+        &hydro_cell_index,
+        &[],
+        &[],
+        &[],
+        &productivities,
+        &ec,
+    );
+    let lookup = HydroReverseLookup::build(&geometry, &hydro_cell_index, 2);
+    let view = SolutionView {
+        primal: &primal,
+        dual: &[],
+        reduced_costs: &[],
+        objective: 0.0,
+        objective_coeffs: &[],
+        row_lower: &[],
+    };
+    let productivity = |h: usize| {
+        plant_turbinable_room(
+            &view,
+            &spec,
+            &lookup,
+            &col_upper,
+            HydroSys::new(h),
+            BlockIdx::new(0),
+            1.5,
+        )
+        .generation_productivity
+    };
+
+    assert_eq!(
+        productivity(0).to_bits(),
+        2.0_f64.to_bits(),
+        "constant role"
+    );
+    assert_eq!(productivity(1).to_bits(), 1.5_f64.to_bits(), "FPHA role");
+}
+
+#[test]
+fn turbinable_room_is_invariant_to_unit_group_declaration_order() {
+    let (_, geometry, forward_index, _) = order_sensitive_split_plant_fixture();
+    let group = |id: i32, bus: i32| {
+        test_support::make_unit_group(EntityId(id), EntityId(bus), 0.0, 10.0, 0.0, 10.0)
+    };
+    let permuted_index = HydroCellIndex::build(&[
+        test_support::geometry_hydro_with_groups(
+            0,
+            vec![group(1, 9)],
+            novomodelo_core::HydroGenerationModel::ConstantProductivity,
+        ),
+        test_support::geometry_hydro_with_groups(
+            1,
+            vec![group(2, 7), group(3, 6), group(4, 5)],
+            novomodelo_core::HydroGenerationModel::ConstantProductivity,
+        ),
+    ]);
+    let room_on_bus = |bus: EntityId| match bus.0 {
+        5 => 1.0e16,
+        6 | 7 => 1.0,
+        other => panic!("plant 1 has no group on bus {other}"),
+    };
+    let ordered_sum = (1.0e16_f64 + 1.0) + 1.0;
+    assert_ne!(ordered_sum.to_bits(), ((1.0_f64 + 1.0) + 1.0e16).to_bits());
+
+    let productivities = [1.0, 1.0];
+    let ec = zero_energy_conversion(2, 1);
+    let primal = vec![0.0; 29];
+    let view = SolutionView {
+        primal: &primal,
+        dual: &[],
+        reduced_costs: &[],
+        objective: 0.0,
+        objective_coeffs: &[],
+        row_lower: &[],
+    };
+    for index in [&forward_index, &permuted_index] {
+        let plant = HydroSys::new(1);
+        let mut col_upper = vec![0.0; 29];
+        for c in index.cells_of(plant) {
+            col_upper[geometry.turbine_col(HydroCell::new(c), BlockIdx::new(0))] =
+                room_on_bus(index.bus_of(HydroCell::new(c)));
+        }
+        let spec = turbinable_room_spec(&geometry, index, &[], &[], &[], &productivities, &ec);
+        let lookup = HydroReverseLookup::build(&geometry, index, 2);
+
+        let limits = plant_turbinable_room(
+            &view,
+            &spec,
+            &lookup,
+            &col_upper,
+            plant,
+            BlockIdx::new(0),
+            1.0,
+        );
+
+        assert_eq!(limits.cell_room_m3s.to_bits(), ordered_sum.to_bits());
+        assert_eq!(limits.turbine_cap_m3s, f64::INFINITY);
+    }
+}
+
+/// Grid of `(hydro, stage)` equivalent productivities, `rho[h][t]`.
+fn equivalent_productivity_set(rho: &[Vec<f64>]) -> EnergyConversionSet {
+    let n_stages = rho[0].len();
+    let cells = rho
+        .iter()
+        .map(|stages| {
+            stages
+                .iter()
+                .map(|&equivalent_productivity_mw_per_m3s| EnergyConversion {
+                    equivalent_productivity_mw_per_m3s,
+                    reference_volume_hm3: 0.0,
+                    reference_outflow_m3s: 0.0,
+                })
+                .collect()
+        })
+        .collect();
+    EnergyConversionSet::new(
+        cells,
+        vec![vec![0.0; n_stages]; rho.len()],
+        &test_support::minimal_hydros(rho.len()),
+        n_stages,
+    )
+}
+
+/// The five split values of a row as bit patterns.
+fn split_bits(split: &HydroSpillageSplit) -> [Option<u64>; 5] {
+    [
+        split.turbinable_spillage_m3s,
+        split.non_turbinable_spillage_m3s,
+        split.spillage_energy_mw,
+        split.turbinable_spillage_energy_mw,
+        split.non_turbinable_spillage_energy_mw,
+    ]
+    .map(|value| value.map(f64::to_bits))
+}
+
+/// The rows of the split-plant fixture (plant 0 constant-productivity with one cell, plant 1 FPHA
+/// with two cells under cap rows) after `fill_spillage_split` at `stage_index`. Spillage is
+/// positive at every block, and the template bounds and primal are laid out per column below.
+fn split_plant_rows_after_the_split(
+    ec: &EnergyConversionSet,
+    stage_index: usize,
+) -> Vec<SimulationHydroResult> {
+    let (state, geometry, hydro_cell_index) = split_plant_multi_bus_extraction_fixture();
+    let geometry = StageGeometry {
+        plant_max_turbine: 2..4,
+        plant_max_generation: 4..6,
+        plant_cap_hydro_indices: vec![HydroSys::new(1)],
+        ..geometry
+    };
+    let n_cols = col_count(&geometry);
+    let mut primal = vec![0.0; n_cols];
+    let mut col_upper = vec![0.0; n_cols];
+    for (col, upper, solved) in [
+        (7, 30.0, 10.0),
+        (8, 30.0, 25.0),
+        (9, 40.0, 8.0),
+        (10, 40.0, 20.0),
+        (11, 24.0, 4.0),
+        (12, 24.0, 14.0),
+        (17, 12.0, 3.0),
+        (18, 100.0, 10.0),
+        (19, 30.0, 6.0),
+        (20, 100.0, 5.0),
+    ] {
+        col_upper[col] = upper;
+        primal[col] = solved;
+    }
+    for (col, spillage) in [(13, 12.0), (14, 8.0), (15, 10.0), (16, 7.0)] {
+        primal[col] = spillage;
+    }
+    let row_upper = [0.0, 0.0, 50.0, 36.0, 33.0, f64::INFINITY];
+    let dual = vec![0.0; row_upper.len()];
+    let objective_coeffs = vec![0.0; n_cols];
+    let productivities = [2.0, 0.0];
+    let counts = EntityCounts {
+        hydro_ids: vec![100, 200],
+        hydro_commissioning: vec![HydroCommissioning::default(); 2],
+        hydro_productivities: vec![0.0; 2],
+        thermal_ids: vec![],
+        thermal_windows: vec![],
+        line_ids: vec![],
+        bus_ids: vec![],
+        pumping_station_ids: vec![],
+        contract_ids: vec![],
+        non_controllable_ids: vec![],
+    };
+    let lags = zero_lags(&state);
+    let spec = StageExtractionSpec {
+        state: &state,
+        entity_counts: &counts,
+        inflow_m3s_per_hydro: &[0.0, 0.0],
+        incoming_lags: &lags,
+        block_hours: &[100.0, 100.0],
+        hydro_min_storage_hm3: &[0.0; 2],
+        stage_index,
+        ..turbinable_room_spec(
+            &geometry,
+            &hydro_cell_index,
+            &[],
+            &[],
+            &row_upper,
+            &productivities,
+            ec,
+        )
+    };
+    let view = SolutionView {
+        primal: &primal,
+        dual: &dual,
+        objective: 0.0,
+        reduced_costs: &[],
+        objective_coeffs: &objective_coeffs,
+        row_lower: &[],
+    };
+    let mut result = extract_stage_result(&view, &spec, 0);
+    let lookup = HydroReverseLookup::build(&geometry, &hydro_cell_index, 2);
+
+    fill_spillage_split(&mut result.hydros, &view, &spec, &lookup, &col_upper);
+
+    result.hydros
+}
+
+/// derived: the limits are laid out in `split_plant_rows_after_the_split`. Plant 100 has the cell
+/// room 30 - 10 and 30 - 25, no cap row, and the constant productivity 2 for the generation limit.
+/// Plant 200 at block 0 has the cell rooms min(40 - 8, (12 - 3) / 4) + min(24 - 4, (30 - 6) / 4) =
+/// 2.25 + 6, the caps 50 m3/s and 33 MW, and the plant flows Q = 12 and G = 9, so the generation
+/// cap leaves (33 - 9) / 4 = 6. At block 1 the cell rooms are 20 + 10, the turbine cap 36 against
+/// Q = 34 leaves 2, and no generation cap binds. The turbinable parts are 12, 5, 6 and 2.
+#[test]
+fn stage_extraction_fills_the_spillage_split_on_block_rows_only() {
+    let ec = equivalent_productivity_set(&[vec![2.5], vec![4.0]]);
+    let rows = split_plant_rows_after_the_split(&ec, 0);
+
+    let inf = f64::INFINITY;
+    let limits =
+        |cell_room_m3s, turbine_cap_m3s, generation_cap_mw, generation_productivity| PlantLimits {
+            cell_room_m3s,
+            turbine_cap_m3s,
+            generation_cap_mw,
+            generation_productivity,
+        };
+    let cases = [
+        (100, 0, 2.5, limits(20.0, inf, inf, 2.0), 12.0),
+        (100, 1, 2.5, limits(5.0, inf, inf, 2.0), 5.0),
+        (200, 0, 4.0, limits(8.25, 50.0, 33.0, 4.0), 6.0),
+        (200, 1, 4.0, limits(30.0, 36.0, inf, 4.0), 2.0),
+    ];
+    for (hydro_id, block, rho_eq, plant_limits, turbinable_m3s) in cases {
+        let row = hydro_block_row(&rows, hydro_id, block);
+        let flows = BlockFlows {
+            spillage_m3s: held(row.spillage_m3s),
+            turbined_m3s: held(row.turbined_m3s),
+            generation_mw: held(row.generation_mw),
+        };
+        let expected = split_spillage(flows, plant_limits, rho_eq);
+        assert_eq!(
+            split_bits(&row.spillage_split),
+            split_bits(&expected),
+            "hydro {hydro_id} block {block}"
+        );
+        assert_eq!(
+            held(row.spillage_split.turbinable_spillage_m3s),
+            turbinable_m3s,
+            "hydro {hydro_id} block {block}"
+        );
+    }
+    let stage_rows: Vec<_> = rows.iter().filter(|row| row.block_id.is_none()).collect();
+    assert_eq!(stage_rows.len(), 2);
+    for row in stage_rows {
+        assert_eq!(row.spillage_split, HydroSpillageSplit::default());
+    }
+}
+
+/// derived: the energy of a block row is the equivalent productivity of its plant at the stage
+/// index of the spec times its spillage, here stage 1 and not the stage 0 values 7 and 9.
+#[test]
+fn spillage_split_uses_the_stage_equivalent_productivity() {
+    let ec = equivalent_productivity_set(&[vec![7.0, 1.5], vec![9.0, 3.0]]);
+    let rows = split_plant_rows_after_the_split(&ec, 1);
+
+    for (hydro_id, rho_stage_1, rho_stage_0) in [(100, 1.5, 7.0), (200, 3.0, 9.0)] {
+        for row in hydro_block_rows(&rows, hydro_id) {
+            let spillage = held(row.spillage_m3s);
+            assert_eq!(
+                held(row.spillage_split.spillage_energy_mw).to_bits(),
+                (rho_stage_1 * spillage).to_bits(),
+                "hydro {hydro_id}"
+            );
+            assert_ne!(
+                held(row.spillage_split.spillage_energy_mw).to_bits(),
+                (rho_stage_0 * spillage).to_bits(),
+                "hydro {hydro_id}"
+            );
+        }
+    }
+}
+
+fn scaled_study_setup(case_dir: &Path) -> (StudySetup, HydroModelSummary) {
+    let config_path = case_dir.join("config.json");
+    let config = novomodelo_io::parse_config(&config_path).expect("the case config must parse");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("the case must load");
+    let source = config
+        .training_scenario_source(&config_path)
+        .expect("the case scenario source must parse");
+    let prepared = prepare_stochastic(system, case_dir, &artifacts, &config, 42, &source, None)
+        .expect("prepare_stochastic must succeed for the case");
+    let system = prepared.system;
+    let hydro_models = prepare_hydro_models(&system, case_dir, false)
+        .expect("prepare_hydro_models must succeed for the case");
+    let summary = build_hydro_model_summary(&hydro_models, &system);
+    let setup = StudySetup::new(
+        &system,
+        &config,
+        prepared.stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("StudySetup::new must succeed for the case");
+    (setup, summary)
+}
+
+/// The room of plant `h` at stage `t` and block `b` of a built setup, with a zero primal.
+fn built_room(setup: &StudySetup, t: usize, h: usize, b: usize, rho: f64) -> PlantLimits {
+    let ctx = setup.stage_ctx();
+    let extraction = setup.stage_extraction();
+    let template = &ctx.templates[t];
+    let geometry = &ctx.geometry_per_stage[t];
+    let productivities = &extraction.hydro_productivities_per_stage[t];
+    let primal = vec![0.0; template.num_cols];
+    let view = SolutionView {
+        primal: &primal,
+        dual: &[],
+        reduced_costs: &[],
+        objective: 0.0,
+        objective_coeffs: &[],
+        row_lower: &[],
+    };
+    let spec = turbinable_room_spec(
+        geometry,
+        extraction.hydro_cell_index,
+        &template.col_scale,
+        &template.row_scale,
+        &template.row_upper,
+        productivities,
+        extraction.energy_conversion,
+    );
+    let lookup =
+        HydroReverseLookup::build(geometry, extraction.hydro_cell_index, productivities.len());
+    plant_turbinable_room(
+        &view,
+        &spec,
+        &lookup,
+        &template.col_upper,
+        HydroSys::new(h),
+        BlockIdx::new(b),
+        rho,
+    )
+}
+
+/// One stage-wide `hydro_bounds.parquet` row per stage 0 and 1 for hydro 0: 0 MW and 50 m³/s.
+fn write_dormant_plant_bounds(dest: &Path) {
+    use std::sync::Arc;
+
+    use arrow::array::{Float64Array, Int32Array};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use parquet::arrow::ArrowWriter;
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("hydro_id", DataType::Int32, false),
+        Field::new("stage_id", DataType::Int32, false),
+        Field::new("block_id", DataType::Int32, true),
+        Field::new("max_generation_mw", DataType::Float64, true),
+        Field::new("max_turbined_m3s", DataType::Float64, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int32Array::from(vec![0, 0])),
+            Arc::new(Int32Array::from(vec![0, 1])),
+            Arc::new(Int32Array::from(vec![None, None])),
+            Arc::new(Float64Array::from(vec![0.0, 0.0])),
+            Arc::new(Float64Array::from(vec![50.0, 50.0])),
+        ],
+    )
+    .expect("the Dormant hydro_bounds batch must build");
+    let file = std::fs::File::create(dest).expect("create the Dormant hydro_bounds.parquet");
+    let mut writer = ArrowWriter::try_new(file, schema, None).expect("open the parquet writer");
+    writer
+        .write(&batch)
+        .expect("write the Dormant hydro_bounds batch");
+    writer
+        .close()
+        .expect("close the Dormant hydro_bounds.parquet");
+}
+
+const DETERMINISTIC_CASES: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/deterministic");
+
+/// ρ the built-template cases convert generation with.
+const BUILT_RHO: f64 = 0.8;
+
+/// derived: d51 at stage 0, cells (32 m³/s, 28 MW) and (28 m³/s, 20 MW):
+/// `min(32, 28/ρ) + min(28, 20/ρ)`.
+const D51_STAGE0_ROOM: f64 = 32.0 + 20.0 / BUILT_RHO;
+/// derived: d51 at stage 1, cells (42, 30) and (28, 20): `min(42, 30/ρ) + min(28, 20/ρ)`.
+const D51_STAGE1_ROOM: f64 = 30.0 / BUILT_RHO + 20.0 / BUILT_RHO;
+/// derived: the stage-0 cap rows of d51, the plant lowered to 32 m³/s and 28 MW.
+const D51_STAGE0_CAPS: (f64, f64) = (32.0, 28.0);
+/// derived: the dead-cell copy at stage 0, `min(32, 28/ρ) + 0`.
+const D51_DEAD_STAGE0_ROOM: f64 = 32.0;
+/// derived: the dead-cell copy at stage 1, `min(42, 30/ρ) + 0`.
+const D51_DEAD_STAGE1_ROOM: f64 = 30.0 / BUILT_RHO;
+/// derived: the d02 copy, `min(50, 20/2.5)`.
+const D02_LIMITED_ROOM: f64 = 20.0 / 2.5;
+
+#[test]
+fn turbinable_room_of_d51_reads_the_scaled_cells_and_cap_rows_the_builder_wrote() {
+    let d51 = Path::new(DETERMINISTIC_CASES).join("d51-split-plant-two-bus");
+    let close = |got: f64, want: f64| (got - want).abs() <= 1e-12 * want.abs();
+    let (setup, _) = scaled_study_setup(&d51);
+    let ctx = setup.stage_ctx();
+    let first_cell = setup
+        .stage_extraction()
+        .hydro_cell_index
+        .cells_of(HydroSys::new(0))
+        .start;
+    let tcol = ctx.geometry_per_stage[0].turbine_col(HydroCell::new(first_cell), BlockIdx::new(0));
+    let scale = ctx.templates[0].col_scale[tcol];
+    assert!(
+        (scale - 1.0).abs() > 1e-3,
+        "d51 stage 0: cell 0's turbine col_scale {scale} must differ from 1"
+    );
+
+    for b in 0..2 {
+        let limits = built_room(&setup, 0, 0, b, BUILT_RHO);
+        assert!(
+            close(limits.cell_room_m3s, D51_STAGE0_ROOM),
+            "stage 0 block {b}: {limits:?}"
+        );
+        assert!(
+            close(limits.turbine_cap_m3s, D51_STAGE0_CAPS.0),
+            "stage 0 block {b}: {limits:?}"
+        );
+        assert!(
+            close(limits.generation_cap_mw, D51_STAGE0_CAPS.1),
+            "stage 0 block {b}: {limits:?}"
+        );
+        assert_eq!(
+            limits.generation_productivity.to_bits(),
+            BUILT_RHO.to_bits()
+        );
+    }
+    let limits = built_room(&setup, 1, 0, 0, BUILT_RHO);
+    assert!(
+        close(limits.cell_room_m3s, D51_STAGE1_ROOM),
+        "stage 1: {limits:?}"
+    );
+    assert_eq!(limits.turbine_cap_m3s, f64::INFINITY);
+    assert_eq!(limits.generation_cap_mw, f64::INFINITY);
+
+    let dead = tempfile::TempDir::new().expect("create the dead-cell copy directory");
+    copy_dir(&d51, dead.path());
+    edit_json(&dead.path().join("system/hydros.json"), |v| {
+        v["hydros"][0]["unit_groups"][1]["max_generation_mw"] = serde_json::json!(0.0);
+    });
+    let (dead_setup, _) = scaled_study_setup(dead.path());
+    for (t, b, room) in [
+        (0, 0, D51_DEAD_STAGE0_ROOM),
+        (0, 1, D51_DEAD_STAGE0_ROOM),
+        (1, 0, D51_DEAD_STAGE1_ROOM),
+    ] {
+        let limits = built_room(&dead_setup, t, 0, b, BUILT_RHO);
+        assert!(
+            close(limits.cell_room_m3s, room),
+            "dead copy stage {t} block {b}: {limits:?}"
+        );
+        assert_eq!(
+            limits.turbine_cap_m3s,
+            f64::INFINITY,
+            "dead copy stage {t} block {b}"
+        );
+        assert_eq!(
+            limits.generation_cap_mw,
+            f64::INFINITY,
+            "dead copy stage {t} block {b}"
+        );
+    }
+}
+
+#[test]
+fn turbinable_room_is_zero_where_the_builder_freezes_the_turbines() {
+    let d57 = Path::new(DETERMINISTIC_CASES).join("d57-fpha-zero-turbine-capacity");
+    let flow_only = tempfile::TempDir::new().expect("create the D57 copy directory");
+    copy_dir(&d57, flow_only.path());
+    edit_json(&flow_only.path().join("system/hydros.json"), |v| {
+        let hydro = &mut v["hydros"][0];
+        for key in ["generation", "unit_groups"] {
+            let limits = if key == "generation" {
+                &mut hydro[key]
+            } else {
+                &mut hydro[key][0]
+            };
+            limits["max_turbined_m3s"] = serde_json::json!(50.0);
+            limits["max_generation_mw"] = serde_json::json!(0.0);
+        }
+    });
+    let dormant = tempfile::TempDir::new().expect("create the Dormant copy directory");
+    copy_dir(
+        &Path::new(DETERMINISTIC_CASES).join("d07-fpha-computed"),
+        dormant.path(),
+    );
+    std::fs::create_dir(dormant.path().join("constraints")).expect("create constraints/");
+    write_dormant_plant_bounds(&dormant.path().join("constraints/hydro_bounds.parquet"));
+
+    let (dormant_setup, summary) = scaled_study_setup(dormant.path());
+    assert_eq!(
+        (summary.n_constant, summary.n_fpha),
+        (0, 1),
+        "the Dormant copy keeps the plant FPHA"
+    );
+    let ctx = dormant_setup.stage_ctx();
+    let extraction = dormant_setup.stage_extraction();
+    for t in 0..2 {
+        assert!(
+            ctx.geometry_per_stage[t].fpha_hydro_indices.is_empty(),
+            "Dormant copy stage {t}: the plant has no FPHA structure"
+        );
+        assert_eq!(
+            extraction.hydro_productivities_per_stage[t][0].to_bits(),
+            0.0_f64.to_bits()
+        );
+        let limits = built_room(&dormant_setup, t, 0, 0, BUILT_RHO);
+        assert_eq!(
+            limits.cell_room_m3s.to_bits(),
+            0.0_f64.to_bits(),
+            "Dormant stage {t}"
+        );
+        assert_eq!(
+            limits.generation_productivity.to_bits(),
+            0.0_f64.to_bits(),
+            "Dormant stage {t}"
+        );
+    }
+
+    for case in [d57.as_path(), flow_only.path()] {
+        let (setup, _) = scaled_study_setup(case);
+        for t in 0..2 {
+            let limits = built_room(&setup, t, 0, 0, BUILT_RHO);
+            assert_eq!(
+                limits.cell_room_m3s.to_bits(),
+                0.0_f64.to_bits(),
+                "{} stage {t}",
+                case.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn turbinable_room_of_a_constant_plant_is_its_generation_limit_over_productivity() {
+    let case = tempfile::TempDir::new().expect("create the d02 copy directory");
+    copy_dir(
+        &Path::new(DETERMINISTIC_CASES).join("d02-single-hydro"),
+        case.path(),
+    );
+    edit_json(&case.path().join("system/hydros.json"), |v| {
+        let hydro = &mut v["hydros"][0];
+        hydro["generation"]["max_generation_mw"] = serde_json::json!(20.0);
+        hydro["unit_groups"][0]["max_generation_mw"] = serde_json::json!(20.0);
+    });
+    edit_json(
+        &case.path().join("system/hydro_production_models.json"),
+        |v| {
+            v["production_models"][0]["stage_ranges"][0]["productivity_mw_per_m3s"] =
+                serde_json::json!(2.5);
+        },
+    );
+    let (setup, _) = scaled_study_setup(case.path());
+    assert_ne!(
+        D02_LIMITED_ROOM, 50.0,
+        "the room must differ from the declared max_turbined"
+    );
+
+    for t in 0..2 {
+        let limits = built_room(&setup, t, 0, 0, BUILT_RHO);
+        assert!(
+            (limits.cell_room_m3s - D02_LIMITED_ROOM).abs() <= 1e-12 * D02_LIMITED_ROOM,
+            "stage {t}: {limits:?}"
+        );
+        assert_eq!(limits.turbine_cap_m3s, f64::INFINITY, "stage {t}");
+        assert_eq!(limits.generation_cap_mw, f64::INFINITY, "stage {t}");
+        assert_eq!(
+            limits.generation_productivity.to_bits(),
+            2.5_f64.to_bits(),
+            "stage {t}"
+        );
+    }
 }

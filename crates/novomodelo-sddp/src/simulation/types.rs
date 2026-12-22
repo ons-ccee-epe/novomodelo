@@ -23,7 +23,9 @@
 use chrono::NaiveDate;
 use novomodelo_core::LineBlockBounds;
 
-use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroProductionPrices};
+use novomodelo_io::output::simulation_writer::{
+    HydroLimitPrices, HydroProductionPrices, HydroSpillageSplit,
+};
 
 use crate::setup::NodeId;
 
@@ -217,6 +219,9 @@ pub struct SimulationHydroResult {
     pub net_head_m: Option<f64>,
     /// Prices of the plant's limits.
     pub limit_prices: HydroLimitPrices,
+    /// Spillage split; flattened so its JSON form carries the five names at the top level.
+    #[serde(flatten)]
+    pub spillage_split: HydroSpillageSplit,
 }
 
 /// Per-cell hydro dispatch result for one (stage, block, hydro, bus) tuple —
@@ -790,6 +795,7 @@ const _: fn() = || {
 
 #[cfg(test)]
 mod tests {
+    use super::{HydroLimitPrices, HydroSpillageSplit};
     use super::{
         NodeId, ScenarioCategoryCosts, SimulationBusResult, SimulationContractResult,
         SimulationCostResult, SimulationExchangeResult, SimulationGenericViolationResult,
@@ -905,6 +911,7 @@ mod tests {
             tailrace_level_m: None,
             net_head_m: None,
             limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
+            spillage_split: HydroSpillageSplit::default(),
         };
 
         assert_eq!(r.hydro_id, 5);
@@ -921,6 +928,38 @@ mod tests {
         assert_eq!(r.integrated_accumulated_productivity_mw_per_m3s, Some(0.9));
         assert_eq!(r.stored_energy_initial_mw, Some(25.0));
         assert_eq!(r.stored_energy_final_mw, Some(24.0));
+    }
+
+    #[test]
+    fn simulation_hydro_result_serializes_the_spillage_split_flat() {
+        let mut row: SimulationHydroResult = serde_json::from_value(serde_json::json!({
+            "stage_id": 3,
+            "hydro_id": 7,
+            "limit_prices": HydroLimitPrices::default(),
+        }))
+        .expect("only the ids are required");
+        row.spillage_split = HydroSpillageSplit {
+            turbinable_spillage_m3s: Some(1.0),
+            non_turbinable_spillage_m3s: Some(2.0),
+            spillage_energy_mw: Some(3.0),
+            turbinable_spillage_energy_mw: Some(4.0),
+            non_turbinable_spillage_energy_mw: Some(5.0),
+        };
+
+        let json = serde_json::to_value(&row).expect("serialize");
+
+        assert!(json.get("spillage_split").is_none());
+        for (name, value) in [
+            ("turbinable_spillage_m3s", 1.0),
+            ("non_turbinable_spillage_m3s", 2.0),
+            ("spillage_energy_mw", 3.0),
+            ("turbinable_spillage_energy_mw", 4.0),
+            ("non_turbinable_spillage_energy_mw", 5.0),
+        ] {
+            assert_eq!(json[name], serde_json::json!(value), "{name}");
+        }
+        let decoded: SimulationHydroResult = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(decoded, row);
     }
 
     #[test]
@@ -968,6 +1007,7 @@ mod tests {
             tailrace_level_m: None,
             net_head_m: None,
             limit_prices: novomodelo_io::output::simulation_writer::HydroLimitPrices::default(),
+            spillage_split: HydroSpillageSplit::default(),
         };
 
         let json = serde_json::to_string(&original).expect("serialize");

@@ -109,6 +109,7 @@ impl IntoWriteRecord for SimulationHydroResult {
             tailrace_level_m: s.tailrace_level_m,
             net_head_m: s.net_head_m,
             limit_prices: s.limit_prices,
+            spillage_split: s.spillage_split,
         }
     }
 }
@@ -440,7 +441,9 @@ impl From<SimulationScenarioResult> for ScenarioWritePayload {
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;
-    use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroProductionPrices};
+    use novomodelo_io::output::simulation_writer::{
+        HydroLimitPrices, HydroProductionPrices, HydroSpillageSplit,
+    };
 
     use super::*;
     use crate::simulation::ScenarioCategoryCosts;
@@ -522,6 +525,7 @@ mod tests {
             tailrace_level_m: Some(10.219),
             net_head_m: None,
             limit_prices: HydroLimitPrices::default(),
+            spillage_split: HydroSpillageSplit::default(),
         }
     }
 
@@ -692,7 +696,14 @@ mod tests {
 
     #[test]
     fn convert_scenario_result_to_write_payload_round_trip() {
-        let scenario = SimulationScenarioResult {
+        let split = HydroSpillageSplit {
+            turbinable_spillage_m3s: Some(1.0),
+            non_turbinable_spillage_m3s: Some(2.0),
+            spillage_energy_mw: Some(3.0),
+            turbinable_spillage_energy_mw: Some(4.0),
+            non_turbinable_spillage_energy_mw: Some(5.0),
+        };
+        let mut scenario = SimulationScenarioResult {
             scenario_id: 7,
             total_cost: 167.0,
             per_category_costs: make_category_costs(),
@@ -704,6 +715,9 @@ mod tests {
                 value_m3s: 12.5,
             }],
         };
+        for hydro in &mut scenario.stages[0].hydros {
+            hydro.spillage_split = split;
+        }
 
         let payload = ScenarioWritePayload::from(scenario);
 
@@ -722,6 +736,11 @@ mod tests {
         assert_eq!(stage0.hydros[0].tailrace_flow_m3s, Some(219.0));
         assert_eq!(stage0.hydros[0].tailrace_level_m, Some(10.219));
         assert_eq!(stage0.hydros[0].net_head_m, None);
+        assert!(stage0.hydros.iter().all(|h| h.spillage_split == split));
+        assert_eq!(
+            payload.stages[1].hydros[0].spillage_split,
+            HydroSpillageSplit::default()
+        );
         assert_eq!(stage0.hydro_bus_generation[0].bus_id, 9);
         assert_eq!(stage0.hydro_bus_generation[0].turbined_m3s, 40.0);
         assert_eq!(stage0.thermals[0].generation_mw, Some(150.0));

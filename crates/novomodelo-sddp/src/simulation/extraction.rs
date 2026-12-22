@@ -20,7 +20,9 @@ use novomodelo_core::HydroPastDefluence;
 use novomodelo_core::LineBlockBounds;
 use novomodelo_core::commissioning::{Phase, commissioning_active, filling_phase};
 use novomodelo_io::config::DualsExportConfig;
-use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroProductionPrices};
+use novomodelo_io::output::simulation_writer::{
+    HydroLimitPrices, HydroProductionPrices, HydroSpillageSplit,
+};
 
 use crate::context::{StageContext, TrainingContext};
 use crate::energy_conversion::{ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S, EnergyConversionSet};
@@ -39,6 +41,7 @@ use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::setup::{ExtendedStageDates, NodeGraph, NodeId, NodePos, StageIdx, StageInterval};
 use crate::simulation::prices::conversion::per_hour;
 use crate::simulation::prices::fill_stage_prices;
+use crate::simulation::spillage_split::fill_spillage_split;
 use crate::simulation::tailrace::{SimulationTailrace, fill_tailrace_quantities};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationAnticipatedLaneResult, SimulationBusResult,
@@ -787,8 +790,14 @@ impl StageExtractionSpec<'_> {
 
     /// `col_scale_factor_at` for this stage's `col_scale`.
     #[inline]
-    fn col_scale_factor(&self, col: usize) -> f64 {
+    pub(super) fn col_scale_factor(&self, col: usize) -> f64 {
         col_scale_factor_at(self.col_scale, col)
+    }
+
+    /// `row_scale_factor_at` for this stage's `row_scale`.
+    #[inline]
+    pub(super) fn row_scale_factor(&self, row: usize) -> f64 {
+        row_scale_factor_at(self.row_scale, row)
     }
 }
 
@@ -796,6 +805,15 @@ impl StageExtractionSpec<'_> {
 #[inline]
 fn col_scale_factor_at(col_scale: &[f64], col: usize) -> f64 {
     match col_scale.get(col) {
+        Some(&d) if d != 0.0 => d,
+        _ => 1.0,
+    }
+}
+
+/// `row_scale[row]` when in range and non-zero; `1.0` otherwise.
+#[inline]
+fn row_scale_factor_at(row_scale: &[f64], row: usize) -> f64 {
+    match row_scale.get(row) {
         Some(&d) if d != 0.0 => d,
         _ => 1.0,
     }
@@ -1149,6 +1167,7 @@ fn extract_hydro_rows<'a>(
             tailrace_level_m: None,
             net_head_m: None,
             limit_prices: HydroLimitPrices::default(),
+            spillage_split: HydroSpillageSplit::default(),
         }
     }))
 }
@@ -1213,6 +1232,7 @@ fn hydro_stage_row(
         tailrace_level_m: None,
         net_head_m: None,
         limit_prices: HydroLimitPrices::default(),
+        spillage_split: HydroSpillageSplit::default(),
     }
 }
 
@@ -2352,12 +2372,7 @@ fn build_row_lower_unscaled<'a>(
         scratch_buf.extend_from_slice(template_row_lower);
     } else {
         for (i, &val) in template_row_lower.iter().enumerate() {
-            let scale = if i < row_scale.len() && row_scale[i] != 0.0 {
-                row_scale[i]
-            } else {
-                1.0
-            };
-            scratch_buf.push(val / scale);
+            scratch_buf.push(val / row_scale_factor_at(row_scale, i));
         }
     }
 
@@ -2566,6 +2581,13 @@ pub(crate) fn extract_sim_stage_result(
         extraction.tailrace.lateral(),
         *training_ctx.inflow_method,
     );
+    fill_spillage_split(
+        &mut result.hydros,
+        &view,
+        &spec,
+        hydro_lookup,
+        &ctx.template(t).col_upper,
+    );
     (immediate_cost, result)
 }
 
@@ -2611,7 +2633,7 @@ mod transit_seed_tests {
     use novomodelo_core::{EntityId, HydroPastDefluence};
 
     use super::{
-        HydroLimitPrices, SimulationHydroResult, SimulationStageResult,
+        HydroLimitPrices, HydroSpillageSplit, SimulationHydroResult, SimulationStageResult,
         SimulationTransitSeedResult, TransitSeedArc, build_transit_seed,
     };
     use crate::setup::NodeId;
@@ -2677,6 +2699,7 @@ mod transit_seed_tests {
             tailrace_level_m: None,
             net_head_m: None,
             limit_prices: HydroLimitPrices::default(),
+            spillage_split: HydroSpillageSplit::default(),
         }
     }
 

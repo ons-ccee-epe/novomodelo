@@ -251,6 +251,8 @@ pub struct HydroWriteRecord {
     pub net_head_m: Option<f64>,
     /// Prices of the plant's limits.
     pub limit_prices: HydroLimitPrices,
+    /// Spillage split into turbinable and non-turbinable parts.
+    pub spillage_split: HydroSpillageSplit,
 }
 
 /// Prices of a hydro plant's limits on one row of `simulation/hydros`: the cost
@@ -280,6 +282,23 @@ pub struct HydroLimitPrices {
     pub filling_target_marginal_cost_per_hm3: Option<f64>,
     /// Evaporated volume, per hm³; negative where evaporating more lowers the cost.
     pub evaporation_marginal_cost_per_hm3: Option<f64>,
+}
+
+/// Spillage of a hydro plant on one row of `simulation/hydros`, split into the part
+/// the plant could turbine and the part it could not. The values are on block rows
+/// and `None` on the stage row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HydroSpillageSplit {
+    /// Turbinable part of the spillage, in m³/s.
+    pub turbinable_spillage_m3s: Option<f64>,
+    /// Non-turbinable part of the spillage, in m³/s.
+    pub non_turbinable_spillage_m3s: Option<f64>,
+    /// Spillage in MW.
+    pub spillage_energy_mw: Option<f64>,
+    /// Turbinable part of the spillage in MW.
+    pub turbinable_spillage_energy_mw: Option<f64>,
+    /// Non-turbinable part of the spillage in MW.
+    pub non_turbinable_spillage_energy_mw: Option<f64>,
 }
 
 /// Prices of the turbined-flow and generation limits of a hydro plant or of one
@@ -1899,6 +1918,11 @@ struct HydroBuilders {
     max_storage_benefit_per_hm3: Float64Builder,
     filling_target_marginal_cost_per_hm3: Float64Builder,
     evaporation_marginal_cost_per_hm3: Float64Builder,
+    turbinable_spillage_m3s: Float64Builder,
+    non_turbinable_spillage_m3s: Float64Builder,
+    spillage_energy_mw: Float64Builder,
+    turbinable_spillage_energy_mw: Float64Builder,
+    non_turbinable_spillage_energy_mw: Float64Builder,
 }
 
 impl HydroBuilders {
@@ -1959,6 +1983,11 @@ impl HydroBuilders {
             max_storage_benefit_per_hm3: Float64Builder::with_capacity(n),
             filling_target_marginal_cost_per_hm3: Float64Builder::with_capacity(n),
             evaporation_marginal_cost_per_hm3: Float64Builder::with_capacity(n),
+            turbinable_spillage_m3s: Float64Builder::with_capacity(n),
+            non_turbinable_spillage_m3s: Float64Builder::with_capacity(n),
+            spillage_energy_mw: Float64Builder::with_capacity(n),
+            turbinable_spillage_energy_mw: Float64Builder::with_capacity(n),
+            non_turbinable_spillage_energy_mw: Float64Builder::with_capacity(n),
         }
     }
 }
@@ -2067,6 +2096,16 @@ fn fill_hydro_builders<'a>(
             .append_option(r.limit_prices.filling_target_marginal_cost_per_hm3);
         b.evaporation_marginal_cost_per_hm3
             .append_option(r.limit_prices.evaporation_marginal_cost_per_hm3);
+        b.turbinable_spillage_m3s
+            .append_option(r.spillage_split.turbinable_spillage_m3s);
+        b.non_turbinable_spillage_m3s
+            .append_option(r.spillage_split.non_turbinable_spillage_m3s);
+        b.spillage_energy_mw
+            .append_option(r.spillage_split.spillage_energy_mw);
+        b.turbinable_spillage_energy_mw
+            .append_option(r.spillage_split.turbinable_spillage_energy_mw);
+        b.non_turbinable_spillage_energy_mw
+            .append_option(r.spillage_split.non_turbinable_spillage_energy_mw);
     }
     Ok(())
 }
@@ -2140,6 +2179,11 @@ fn build_hydros_batch<'a>(
             Arc::new(b.max_storage_benefit_per_hm3.finish()),
             Arc::new(b.filling_target_marginal_cost_per_hm3.finish()),
             Arc::new(b.evaporation_marginal_cost_per_hm3.finish()),
+            Arc::new(b.turbinable_spillage_m3s.finish()),
+            Arc::new(b.non_turbinable_spillage_m3s.finish()),
+            Arc::new(b.spillage_energy_mw.finish()),
+            Arc::new(b.turbinable_spillage_energy_mw.finish()),
+            Arc::new(b.non_turbinable_spillage_energy_mw.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("hydros", e.to_string()))
@@ -4697,6 +4741,13 @@ mod tests {
             filling_target_marginal_cost_per_hm3: Some(9.0),
             evaporation_marginal_cost_per_hm3: Some(10.0),
         };
+        payload.stages[0].hydros[0].spillage_split = HydroSpillageSplit {
+            turbinable_spillage_m3s: Some(11.0),
+            non_turbinable_spillage_m3s: Some(12.0),
+            spillage_energy_mw: Some(13.0),
+            turbinable_spillage_energy_mw: Some(14.0),
+            non_turbinable_spillage_energy_mw: Some(15.0),
+        };
         writer
             .write_scenario(payload)
             .expect("write_scenario must succeed");
@@ -4727,6 +4778,11 @@ mod tests {
             ("max_storage_benefit_per_hm3", 8.0),
             ("filling_target_marginal_cost_per_hm3", 9.0),
             ("evaporation_marginal_cost_per_hm3", 10.0),
+            ("turbinable_spillage_m3s", 11.0),
+            ("non_turbinable_spillage_m3s", 12.0),
+            ("spillage_energy_mw", 13.0),
+            ("turbinable_spillage_energy_mw", 14.0),
+            ("non_turbinable_spillage_energy_mw", 15.0),
         ] {
             assert_eq!(read_f64(column), expected, "{column} must round-trip");
         }

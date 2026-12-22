@@ -458,6 +458,34 @@ pub(crate) fn captured_log(run: impl FnOnce()) -> String {
     String::from_utf8(log.0.lock().unwrap().clone()).unwrap()
 }
 
+/// Copies the directory tree `src` into `dst`.
+#[cfg(test)]
+pub(crate) fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("create the case copy directory");
+    for entry in std::fs::read_dir(src).expect("read the case directory") {
+        let entry = entry.expect("read a case directory entry");
+        let target = dst.join(entry.file_name());
+        if entry.file_type().expect("read a case entry type").is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy a case file");
+        }
+    }
+}
+
+/// Applies `edit` to the JSON file at `path`.
+#[cfg(test)]
+pub(crate) fn edit_json(path: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let text = std::fs::read_to_string(path).expect("read the JSON file to edit");
+    let mut value: serde_json::Value = serde_json::from_str(&text).expect("parse the JSON file");
+    edit(&mut value);
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&value).expect("serialize the edited JSON"),
+    )
+    .expect("write the edited JSON file");
+}
+
 /// Setup steps a builder-module test needs without a direct
 /// `lp::builder` → `setup` import edge.
 #[cfg(test)]

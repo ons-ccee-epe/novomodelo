@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cargo build -p novomodelo-cli --release --features pt-br` builds a
   `novomodelo` binary whose terminal messages, `--help` text included, are
   in Portuguese. The default build is unchanged.
+- `simulation/hydros` and `training/forward_passes/hydros` split each block's
+  spillage into `turbinable_spillage_m3s` and `non_turbinable_spillage_m3s`.
+  `spillage_energy_mw`, `turbinable_spillage_energy_mw` and
+  `non_turbinable_spillage_energy_mw` give the spillage and its parts in MW.
 
 ### Changed
 

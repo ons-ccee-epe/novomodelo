@@ -613,30 +613,12 @@ mod tests {
     use novomodelo_io::output::write_inflow_seasonal_stats;
     use novomodelo_io::{InflowSeasonalStatsRow, OutputError};
     use novomodelo_stochastic::{InsufficientDataReason, StochasticError};
-    use serde_json::{Value, json};
+    use serde_json::json;
     use tempfile::TempDir;
 
     use super::*;
     use crate::ValidationReason;
-
-    fn copy_dir(src: &Path, dst: &Path) {
-        fs::create_dir_all(dst).unwrap();
-        for entry in fs::read_dir(src).unwrap() {
-            let entry = entry.unwrap();
-            let target = dst.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy_dir(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
-
-    fn edit_json(path: &Path, edit: impl FnOnce(&mut Value)) {
-        let mut value: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-        edit(&mut value);
-        fs::write(path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
-    }
+    use crate::test_support::{copy_dir, edit_json};
 
     fn validate_case(
         base: &str,

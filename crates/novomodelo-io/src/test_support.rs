@@ -1792,6 +1792,7 @@ pub mod output {
                 tailrace_level_m: None,
                 net_head_m: None,
                 limit_prices: crate::output::simulation_writer::HydroLimitPrices::default(),
+                spillage_split: crate::output::simulation_writer::HydroSpillageSplit::default(),
             }
         }
 

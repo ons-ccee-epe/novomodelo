@@ -100,6 +100,11 @@ pub const HYDRO_COLUMN_CLASSES: &[(&str, ColumnClass)] = &[
     ("max_storage_benefit_per_hm3", Storage),
     ("filling_target_marginal_cost_per_hm3", Stage),
     ("evaporation_marginal_cost_per_hm3", ModeDependent),
+    ("turbinable_spillage_m3s", Block),
+    ("non_turbinable_spillage_m3s", Block),
+    ("spillage_energy_mw", Block),
+    ("turbinable_spillage_energy_mw", Block),
+    ("non_turbinable_spillage_energy_mw", Block),
 ];
 
 /// Classes of `simulation/thermals`, in schema order.

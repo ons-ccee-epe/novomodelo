@@ -24,8 +24,9 @@ use novomodelo_io::constraints::{
     parse_generic_constraint_bounds,
 };
 use novomodelo_io::output::simulation_writer::{
-    HydroBusWriteRecord, HydroLimitPrices, HydroProductionPrices, HydroWriteRecord,
-    ScenarioWritePayload, SimulationParquetWriter, StageWritePayload, write_paths,
+    HydroBusWriteRecord, HydroLimitPrices, HydroProductionPrices, HydroSpillageSplit,
+    HydroWriteRecord, ScenarioWritePayload, SimulationParquetWriter, StageWritePayload,
+    write_paths,
 };
 use novomodelo_io::{LoadedCase, load_case, validate_case, validate_case_with_artifacts};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -1156,6 +1157,7 @@ fn make_hydro_write_record(
         tailrace_level_m: None,
         net_head_m: None,
         limit_prices: HydroLimitPrices::default(),
+        spillage_split: HydroSpillageSplit::default(),
     }
 }
 

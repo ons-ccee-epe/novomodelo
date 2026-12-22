@@ -893,6 +893,31 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
          exported, on the stage row in parallel stages, on block rows in chronological stages",
     ),
     (
+        "hydros",
+        "turbinable_spillage_m3s",
+        "Part of the spilled flow the plant could have turbined: the spillage, capped by the room the block's turbine and generation limits leave above the turbined flow, on block rows",
+    ),
+    (
+        "hydros",
+        "non_turbinable_spillage_m3s",
+        "Part of the spilled flow above that room, spillage_m3s minus turbinable_spillage_m3s, on block rows",
+    ),
+    (
+        "hydros",
+        "spillage_energy_mw",
+        "Spilled flow converted at the stage's equivalent_productivity_mw_per_m3s, on block rows",
+    ),
+    (
+        "hydros",
+        "turbinable_spillage_energy_mw",
+        "turbinable_spillage_m3s converted at the stage's equivalent_productivity_mw_per_m3s, on block rows",
+    ),
+    (
+        "hydros",
+        "non_turbinable_spillage_energy_mw",
+        "non_turbinable_spillage_m3s converted at the stage's equivalent_productivity_mw_per_m3s, on block rows",
+    ),
+    (
         "hydro_bus_generation",
         "stage_id",
         "Declared study stage id",
@@ -3694,8 +3719,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 410,
-            "variables.csv must have exactly 410 data rows (one per column across all schemas)"
+            row_count, 415,
+            "variables.csv must have exactly 415 data rows (one per column across all schemas)"
         );
     }
 

@@ -3361,6 +3361,149 @@ mod scenario_constraint_invariance {
     }
 }
 
+#[cfg(feature = "highs")]
+mod spillage_split_invariance {
+    //! The five spillage-split columns are bit-identical when the entities and the unit groups of
+    //! a plant are declared in another order. The parity hash digests none of them, so the values
+    //! are compared as bit patterns, which pins end to end the invariance the builder's canonical
+    //! order provides. The fixture is the two-cell split plant of d51 with inflow large enough
+    //! that part of the spillage is turbinable at some block.
+
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use novomodelo_sddp::SimulationScenarioResult;
+
+    use super::common::parquet_fixtures::write_seasonal_stats;
+    use super::common::permute::permute_case;
+    use super::common::{copy_toy_case, edit_json};
+
+    const SCENARIOS: u32 = 2;
+
+    type SplitBits = BTreeMap<(u32, u32, u32, i32), [Option<u64>; 5]>;
+
+    fn wet_split_plant_case() -> tempfile::TempDir {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/deterministic/d51-split-plant-two-bus");
+        let dir = tempfile::tempdir().expect("tempdir");
+        copy_toy_case(&src, dir.path());
+        write_seasonal_stats(
+            &dir.path().join("scenarios/inflow_seasonal_stats.parquet"),
+            "hydro_id",
+            "mean_m3s",
+            "std_m3s",
+            &[(0, 0, 200.0, 0.0), (0, 1, 200.0, 0.0)],
+        );
+        write_seasonal_stats(
+            &dir.path().join("scenarios/load_seasonal_stats.parquet"),
+            "bus_id",
+            "mean_mw",
+            "std_mw",
+            &[
+                (0, 0, 10.0, 0.0),
+                (0, 1, 10.0, 0.0),
+                (1, 0, 5.0, 0.0),
+                (1, 1, 5.0, 0.0),
+            ],
+        );
+        dir
+    }
+
+    fn split_bits(results: &[SimulationScenarioResult]) -> SplitBits {
+        let mut bits = SplitBits::new();
+        for scenario in results {
+            for stage in &scenario.stages {
+                for row in &stage.hydros {
+                    let Some(block) = row.block_id else { continue };
+                    let s = row.spillage_split;
+                    bits.insert(
+                        (scenario.scenario_id, stage.stage_id, block, row.hydro_id),
+                        [
+                            s.turbinable_spillage_m3s,
+                            s.non_turbinable_spillage_m3s,
+                            s.spillage_energy_mw,
+                            s.turbinable_spillage_energy_mw,
+                            s.non_turbinable_spillage_energy_mw,
+                        ]
+                        .map(|v| v.map(f64::to_bits)),
+                    );
+                }
+            }
+        }
+        bits
+    }
+
+    /// hybrid: the stage-0 block-1 turbinable part is `min(max(S, 0), 32 - Q, (28 - G) / rho_eq)`,
+    /// the room the plant caps of the fixture leave, with S, Q and G read from the row and
+    /// `rho_eq` from its stage row.
+    #[test]
+    fn spillage_split_columns_are_invariant_to_declaration_order() {
+        let base = wet_split_plant_case();
+        let reordered = permute_case(base.path(), super::SHUFFLE_BASE_SEED);
+        edit_json(&reordered.path().join("system/hydros.json"), |value| {
+            let groups = value["hydros"][0]["unit_groups"]
+                .as_array_mut()
+                .expect("hydro 0 declares unit groups");
+            groups.reverse();
+        });
+        let read = |dir: &tempfile::TempDir| {
+            std::fs::read_to_string(dir.path().join("system/hydros.json")).expect("hydros.json")
+        };
+        assert_ne!(
+            read(&base),
+            read(&reordered),
+            "the reorder must change hydros.json"
+        );
+
+        let (_, base_results) =
+            super::train_and_simulate_with_threads(base.path(), 1, SCENARIOS, |_| {});
+        let (_, reordered_results) =
+            super::train_and_simulate_with_threads(reordered.path(), 1, SCENARIOS, |_| {});
+
+        let base_bits = split_bits(&base_results);
+        assert!(!base_bits.is_empty());
+        let stage = &base_results[0].stages[0];
+        let stage_row = stage
+            .hydros
+            .iter()
+            .find(|row| row.hydro_id == 0 && row.block_id.is_none())
+            .expect("stage row");
+        let rho = stage_row
+            .equivalent_productivity_mw_per_m3s
+            .expect("rho_eq");
+        let row = stage
+            .hydros
+            .iter()
+            .find(|row| row.hydro_id == 0 && row.block_id == Some(1))
+            .expect("block row");
+        let (s, q, g) = (
+            row.spillage_m3s.expect("S"),
+            row.turbined_m3s.expect("Q"),
+            row.generation_mw.expect("G"),
+        );
+        let expected = s.max(0.0).min(32.0 - q).min((28.0 - g) / rho);
+        let got = row.spillage_split.turbinable_spillage_m3s.expect("q_t");
+        assert!(
+            (got - expected).abs() <= 1e-9 * expected.abs().max(1.0),
+            "q_t {got} against {expected}"
+        );
+        assert!(
+            base_results
+                .iter()
+                .flat_map(|r| &r.stages)
+                .flat_map(|st| &st.hydros)
+                .any(|row| {
+                    matches!(
+                        (row.spillage_split.turbinable_spillage_m3s, row.spillage_m3s),
+                        (Some(q), Some(s)) if q > 0.0 && q < s
+                    )
+                }),
+            "no row is partly turbinable, so the fold of the turbinable room is not exercised"
+        );
+        assert_eq!(base_bits, split_bits(&reordered_results));
+    }
+}
+
 mod moment_matched_opening_tree {
     use std::fs;
     use std::path::{Path, PathBuf};
