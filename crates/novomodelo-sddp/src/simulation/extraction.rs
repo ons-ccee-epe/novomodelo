@@ -801,6 +801,15 @@ fn col_scale_factor_at(col_scale: &[f64], col: usize) -> f64 {
     }
 }
 
+/// `row_scale[row]` when in range and non-zero; `1.0` otherwise.
+#[inline]
+fn row_scale_factor_at(row_scale: &[f64], row: usize) -> f64 {
+    match row_scale.get(row) {
+        Some(&d) if d != 0.0 => d,
+        _ => 1.0,
+    }
+}
+
 /// Sum a CELL-keyed operational-violation slack family (`turbine_below_slack`/
 /// `generation_below_slack`) over plant `h`'s own cells at block `b`: the
 /// plant-level report for a per-cell-keyed LP family, mirroring the
@@ -2352,12 +2361,7 @@ fn build_row_lower_unscaled<'a>(
         scratch_buf.extend_from_slice(template_row_lower);
     } else {
         for (i, &val) in template_row_lower.iter().enumerate() {
-            let scale = if i < row_scale.len() && row_scale[i] != 0.0 {
-                row_scale[i]
-            } else {
-                1.0
-            };
-            scratch_buf.push(val / scale);
+            scratch_buf.push(val / row_scale_factor_at(row_scale, i));
         }
     }
 
