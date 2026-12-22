@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `cargo install novomodelo-cli` failed to compile 0.24.0 on Windows.
+
 ## [0.24.0] - 2026-12-22
 
 ### Added

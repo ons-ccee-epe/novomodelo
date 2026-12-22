@@ -81,6 +81,8 @@ pub enum ValidationReason {
     Fcf(FcfReason),
 }
 
+// The budget is the Linux layout: `PathBuf` is 8 bytes larger on Windows.
+#[cfg(not(windows))]
 const _: () = assert!(std::mem::size_of::<ValidationReason>() <= 104);
 
 impl fmt::Display for ValidationReason {
@@ -317,6 +319,7 @@ mod tests {
         assert_samples_cover(include_str!("fcf.rs"), "FcfReason", &FcfReason::samples());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn validation_reason_fits_the_size_budget() {
         let size = std::mem::size_of::<ValidationReason>();

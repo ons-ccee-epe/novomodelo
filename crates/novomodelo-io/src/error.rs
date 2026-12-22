@@ -71,6 +71,8 @@ pub enum LoadError {
     },
 }
 
+// The budget is the Linux layout: `PathBuf` is 8 bytes larger on Windows.
+#[cfg(not(windows))]
 const _: () = assert!(std::mem::size_of::<LoadError>() <= 128);
 
 impl LoadError {

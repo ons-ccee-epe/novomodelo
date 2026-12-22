@@ -212,7 +212,10 @@ pub enum ForwardPassExportError {
     },
 }
 
+// The budget is the Linux layout: `PathBuf` is 8 bytes larger on Windows.
+#[cfg(not(windows))]
 const _: () = assert!(std::mem::size_of::<SddpError>() <= 112);
+#[cfg(not(windows))]
 const _: () = assert!(std::mem::size_of::<crate::policy::full_fcf_load::FullFcfLoadError>() < 128);
 
 fn describe_writer(software: Option<&str>, version: &str) -> String {
@@ -375,6 +378,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn sddp_error_fits_the_size_budget() {
         let sddp = std::mem::size_of::<SddpError>();
