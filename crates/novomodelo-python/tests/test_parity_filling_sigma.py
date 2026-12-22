@@ -36,12 +36,12 @@ import pathlib
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from test_parity_hydros import (
-    _collect_hydros_parquet,
-    _make_case_with_simulation,
-    _read_hydros,
-)
 
+from _hydros_parity import (
+    collect_hydros_parquet,
+    make_case_with_simulation,
+    read_hydros,
+)
 from _novomodelo_cli import run_cli
 
 D38_CASE = "examples/deterministic/d38-dead-volume-filling"
@@ -123,7 +123,7 @@ def d38_case_dir(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
     repo_root = pathlib.Path(__file__).parents[3]
     src = repo_root / D38_CASE
     dest = tmp_path_factory.mktemp("d38_case")
-    _make_case_with_simulation(src, dest)
+    make_case_with_simulation(src, dest)
     return dest
 
 
@@ -160,7 +160,7 @@ def test_python_filling_sigma_column_is_float64_nullable(
     d38_python_output: pathlib.Path,
 ) -> None:
     """Python run: ``filling_target_violation_hm3`` is Float64, nullable."""
-    schema = pq.read_schema(_collect_hydros_parquet(d38_python_output)[0])
+    schema = pq.read_schema(collect_hydros_parquet(d38_python_output)[0])
     assert SIGMA_FILL_COLUMN in schema.names, (
         f"hydros.parquet (Python) is missing '{SIGMA_FILL_COLUMN}'.\n"
         f"Actual columns: {schema.names}"
@@ -176,7 +176,7 @@ def test_cli_filling_sigma_column_is_float64_nullable(
     d38_cli_output: pathlib.Path,
 ) -> None:
     """CLI run: ``filling_target_violation_hm3`` is Float64, nullable."""
-    schema = pq.read_schema(_collect_hydros_parquet(d38_cli_output)[0])
+    schema = pq.read_schema(collect_hydros_parquet(d38_cli_output)[0])
     assert SIGMA_FILL_COLUMN in schema.names, (
         f"hydros.parquet (CLI) is missing '{SIGMA_FILL_COLUMN}'.\n"
         f"Actual columns: {schema.names}"
@@ -204,7 +204,7 @@ def test_python_filling_sigma_has_two_distinct_nonzero_values(
     the slack is genuinely per-stage. Filtered to the filling hydro H2 so a
     non-filling hydro's uniform 0.0 cannot mask or satisfy the check.
     """
-    table = _read_hydros(d38_python_output)
+    table = read_hydros(d38_python_output)
     values = _filling_hydro_sigma_values(table, H2_ID)
     distinct = _distinct_nonzero_rounded(values)
     assert len(distinct) >= 2, (
@@ -219,7 +219,7 @@ def test_cli_filling_sigma_has_two_distinct_nonzero_values(
     d38_cli_output: pathlib.Path,
 ) -> None:
     """CLI run: H2's ``sigma_fill`` stage rows hold >=2 distinct non-zero values."""
-    table = _read_hydros(d38_cli_output)
+    table = read_hydros(d38_cli_output)
     values = _filling_hydro_sigma_values(table, H2_ID)
     distinct = _distinct_nonzero_rounded(values)
     assert len(distinct) >= 2, (
@@ -245,8 +245,8 @@ def test_cli_python_filling_sigma_column_bit_for_bit(
     Python write paths produce different per-stage ``sigma_fill``, violating the
     workspace Python-parity rule for this column.
     """
-    cli_table = _read_hydros(d38_cli_output)
-    py_table = _read_hydros(d38_python_output)
+    cli_table = read_hydros(d38_cli_output)
+    py_table = read_hydros(d38_python_output)
     cli_col = cli_table.column(SIGMA_FILL_COLUMN)
     py_col = py_table.column(SIGMA_FILL_COLUMN)
     assert cli_col.equals(py_col), (

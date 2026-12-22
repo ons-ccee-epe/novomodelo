@@ -16,14 +16,17 @@ Run with (from the repo root):
 
 from __future__ import annotations
 
-import json
 import pathlib
-import shutil
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from _hydros_parity import (
+    collect_hydros_parquet,
+    make_case_with_simulation,
+    read_hydros,
+)
 from _novomodelo_cli import run_cli
 
 D02_CASE = "examples/deterministic/d02-single-hydro"
@@ -39,52 +42,6 @@ ENERGY_COLUMNS: list[str] = [
 
 
 # ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _make_case_with_simulation(src: pathlib.Path, dest: pathlib.Path) -> None:
-    """Copy a deterministic case to ``dest`` and enable the simulation pass.
-
-    Several deterministic cases ship with ``simulation.enabled = false`` (the
-    parity harness trains only). The parity tests need the simulation write path
-    exercised, so the copied ``config.json`` is overwritten with
-    ``simulation.enabled = true``. Case-agnostic so any deterministic case
-    (D02, d38, ...) can reuse it.
-    """
-    for item in src.iterdir():
-        dst_item = dest / item.name
-        if item.is_dir():
-            shutil.copytree(item, dst_item)
-        else:
-            shutil.copy2(item, dst_item)
-
-    config = json.loads((src / "config.json").read_text())
-    config.setdefault("simulation", {})["enabled"] = True
-    (dest / "config.json").write_text(json.dumps(config))
-
-
-def _collect_hydros_parquet(output_dir: pathlib.Path) -> list[pathlib.Path]:
-    """Return sorted parquet files under ``simulation/hydros/``."""
-    hydros_dir = output_dir / "simulation" / "hydros"
-    assert hydros_dir.is_dir(), (
-        f"simulation/hydros/ must exist after run; checked {hydros_dir}"
-    )
-    parquets = sorted(hydros_dir.rglob("*.parquet"))
-    assert len(parquets) > 0, f"no parquet files found under {hydros_dir}"
-    return parquets
-
-
-def _read_hydros(output_dir: pathlib.Path) -> pa.Table:
-    """Concatenate all hydros parquet partitions into a single Arrow table."""
-    parquets = _collect_hydros_parquet(output_dir)
-    # ParquetFile (not read_table): scenario_id is both the Hive partition key and
-    # an in-file column, so read_table's dataset path would try to merge them.
-    tables = [pq.ParquetFile(p).read() for p in parquets]
-    return pa.concat_tables(tables)
-
-
-# ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
 
@@ -95,7 +52,7 @@ def d02_case_dir(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
     repo_root = pathlib.Path(__file__).parents[3]
     src = repo_root / D02_CASE
     dest = tmp_path_factory.mktemp("d02_case")
-    _make_case_with_simulation(src, dest)
+    make_case_with_simulation(src, dest)
     return dest
 
 
@@ -130,7 +87,7 @@ def d02_python_output(
 
 def test_python_hydros_has_energy_columns(d02_python_output: pathlib.Path) -> None:
     """Python run: hydros.parquet contains all five energy-conversion columns."""
-    schema = pq.read_schema(_collect_hydros_parquet(d02_python_output)[0])
+    schema = pq.read_schema(collect_hydros_parquet(d02_python_output)[0])
     missing = [col for col in ENERGY_COLUMNS if col not in schema.names]
     assert not missing, (
         f"hydros.parquet (Python) is missing energy columns: {missing}\n"
@@ -142,7 +99,7 @@ def test_python_energy_columns_are_float64_nullable(
     d02_python_output: pathlib.Path,
 ) -> None:
     """Python run: each energy column must be Float64 and nullable."""
-    schema = pq.read_schema(_collect_hydros_parquet(d02_python_output)[0])
+    schema = pq.read_schema(collect_hydros_parquet(d02_python_output)[0])
     for col in ENERGY_COLUMNS:
         field = schema.field(col)
         assert pa.types.is_float64(field.type), (
@@ -160,7 +117,7 @@ def test_python_energy_columns_are_nonzero_on_the_stage_row(
     derived energy columns sit on the stage row (null ``block_id``), so every
     stage row must hold a value and at least one must be non-zero.
     """
-    table = _read_hydros(d02_python_output)
+    table = read_hydros(d02_python_output)
     stage_rows = table.filter(table.column("block_id").is_null())
     assert stage_rows.num_rows > 0, "D02 must write stage rows"
     for col in ENERGY_COLUMNS:
@@ -181,7 +138,7 @@ def test_python_energy_columns_are_nonzero_on_the_stage_row(
 
 def test_cli_hydros_has_energy_columns(d02_cli_output: pathlib.Path) -> None:
     """CLI run: hydros.parquet contains all five energy-conversion columns."""
-    schema = pq.read_schema(_collect_hydros_parquet(d02_cli_output)[0])
+    schema = pq.read_schema(collect_hydros_parquet(d02_cli_output)[0])
     missing = [col for col in ENERGY_COLUMNS if col not in schema.names]
     assert not missing, (
         f"hydros.parquet (CLI) is missing energy columns: {missing}\n"
@@ -198,8 +155,8 @@ def test_cli_python_hydros_schema_identical(
     Identical schema = same field names, same dtypes, same nullability, same
     column order.
     """
-    cli_schema = pq.read_schema(_collect_hydros_parquet(d02_cli_output)[0])
-    py_schema = pq.read_schema(_collect_hydros_parquet(d02_python_output)[0])
+    cli_schema = pq.read_schema(collect_hydros_parquet(d02_cli_output)[0])
+    py_schema = pq.read_schema(collect_hydros_parquet(d02_python_output)[0])
     assert cli_schema.equals(py_schema), (
         "Schema mismatch between CLI and Python hydros.parquet:\n"
         f"  CLI: {cli_schema}\n"
@@ -212,8 +169,8 @@ def test_cli_python_hydros_row_count_identical(
     d02_python_output: pathlib.Path,
 ) -> None:
     """CLI and Python produce the same total number of hydro rows."""
-    cli_table = _read_hydros(d02_cli_output)
-    py_table = _read_hydros(d02_python_output)
+    cli_table = read_hydros(d02_cli_output)
+    py_table = read_hydros(d02_python_output)
     assert cli_table.num_rows == py_table.num_rows, (
         f"Row-count mismatch: CLI={cli_table.num_rows}, Python={py_table.num_rows}"
     )
@@ -230,8 +187,8 @@ def test_cli_python_energy_columns_bit_for_bit(
     If they differ, the CLI and Python paths diverge at some point between
     the LP solve and the Parquet write — which violates the workspace parity rule.
     """
-    cli_table = _read_hydros(d02_cli_output)
-    py_table = _read_hydros(d02_python_output)
+    cli_table = read_hydros(d02_cli_output)
+    py_table = read_hydros(d02_python_output)
 
     mismatches: list[str] = []
     for col in ENERGY_COLUMNS:

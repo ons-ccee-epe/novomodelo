@@ -679,6 +679,33 @@ mod tests {
     }
 
     #[test]
+    fn the_spillage_split_columns_carry_their_published_rules() {
+        let table: &[(&[&str], EntityRule)] = &[
+            (
+                &["turbinable_spillage_m3s", "non_turbinable_spillage_m3s"],
+                EntityRule::NotAggregated,
+            ),
+            (
+                &[
+                    "spillage_energy_mw",
+                    "turbinable_spillage_energy_mw",
+                    "non_turbinable_spillage_energy_mw",
+                ],
+                EntityRule::Sum,
+            ),
+        ];
+        for &(columns, entity) in table {
+            for &column in columns {
+                assert_eq!(
+                    rule_of("hydros", column),
+                    Some((BlockRule::HoursWeightedMean, entity)),
+                    "hydros.{column}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn hydros_and_thermals_rules_read_the_rows_their_column_classes_name() {
         let tables = [
             ("hydros", HYDRO_COLUMN_CLASSES),

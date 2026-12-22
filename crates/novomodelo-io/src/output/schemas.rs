@@ -380,6 +380,11 @@ pub(crate) fn build_hydros_schema() -> Schema {
             true,
         ),
         Field::new("evaporation_marginal_cost_per_hm3", DataType::Float64, true),
+        Field::new("turbinable_spillage_m3s", DataType::Float64, true),
+        Field::new("non_turbinable_spillage_m3s", DataType::Float64, true),
+        Field::new("spillage_energy_mw", DataType::Float64, true),
+        Field::new("turbinable_spillage_energy_mw", DataType::Float64, true),
+        Field::new("non_turbinable_spillage_energy_mw", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -608,6 +613,31 @@ pub(crate) const HYDROS_RULES: &[ColumnRule] = &[
         "evaporation_marginal_cost_per_hm3",
         BlockRule::StageElseHoursWeightedMean,
         EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "turbinable_spillage_m3s",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "non_turbinable_spillage_m3s",
+        BlockRule::HoursWeightedMean,
+        EntityRule::NotAggregated,
+    ),
+    column_rule(
+        "spillage_energy_mw",
+        BlockRule::HoursWeightedMean,
+        EntityRule::Sum,
+    ),
+    column_rule(
+        "turbinable_spillage_energy_mw",
+        BlockRule::HoursWeightedMean,
+        EntityRule::Sum,
+    ),
+    column_rule(
+        "non_turbinable_spillage_energy_mw",
+        BlockRule::HoursWeightedMean,
+        EntityRule::Sum,
     ),
 ];
 
@@ -2924,6 +2954,11 @@ mod tests {
                     true,
                 ),
                 ("evaporation_marginal_cost_per_hm3", DataType::Float64, true),
+                ("turbinable_spillage_m3s", DataType::Float64, true),
+                ("non_turbinable_spillage_m3s", DataType::Float64, true),
+                ("spillage_energy_mw", DataType::Float64, true),
+                ("turbinable_spillage_energy_mw", DataType::Float64, true),
+                ("non_turbinable_spillage_energy_mw", DataType::Float64, true),
             ],
         ),
         (
@@ -3593,7 +3628,7 @@ mod tests {
             .collect();
         let expected: &[(&str, usize)] = &[
             ("costs", 30),
-            ("hydros", 55),
+            ("hydros", 60),
             ("hydro_bus_generation", 13),
             ("thermals", 16),
             ("exchanges", 18),

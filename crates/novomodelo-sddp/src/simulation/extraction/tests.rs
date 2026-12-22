@@ -212,6 +212,13 @@ fn hydros_hold_each_column_on_its_stage_row_or_block_rows() {
     const BLOCK_HOURS: [f64; 3] = [100.0, 200.0, 300.0];
     const STAGE_HOURS: f64 = 600.0;
     const CODES: [&str; 2] = ["storage_binding_code", "operative_state_code"];
+    const FILLED_BY_THE_SPILLAGE_SPLIT_STEP: [&str; 5] = [
+        "turbinable_spillage_m3s",
+        "non_turbinable_spillage_m3s",
+        "spillage_energy_mw",
+        "turbinable_spillage_energy_mw",
+        "non_turbinable_spillage_energy_mw",
+    ];
 
     let k = BLOCK_HOURS.len();
     let named_nulls =
@@ -362,6 +369,9 @@ fn hydros_hold_each_column_on_its_stage_row_or_block_rows() {
                     continue;
                 };
                 value_fields += 1;
+                if FILLED_BY_THE_SPILLAGE_SPLIT_STEP.contains(name) {
+                    continue;
+                }
                 let held = class.held(stage_row, chronological)
                     && !is_named_null(&named_nulls, name, 7, 0);
                 assert_eq!(
@@ -391,7 +401,7 @@ fn hydros_hold_each_column_on_its_stage_row_or_block_rows() {
                 }
                 checked += 1;
             }
-            assert_eq!(value_fields, 38, "the record's value fields");
+            assert_eq!(value_fields, 43, "the record's value fields");
         }
     }
     assert!(checked > 100, "{checked} cells checked");
