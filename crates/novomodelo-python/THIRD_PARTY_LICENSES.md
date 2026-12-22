@@ -2613,13 +2613,13 @@ limitations under the License.
 ## Apache License 2.0
 
 Used by:
-- novomodelo-comm 0.23.2
-- novomodelo-core 0.23.2
-- novomodelo-io 0.23.2
-- novomodelo-python 0.23.2
-- novomodelo-sddp 0.23.2
-- novomodelo-solver 0.23.2
-- novomodelo-stochastic 0.23.2
+- novomodelo-comm 0.24.0
+- novomodelo-core 0.24.0
+- novomodelo-io 0.24.0
+- novomodelo-python 0.24.0
+- novomodelo-sddp 0.24.0
+- novomodelo-solver 0.24.0
+- novomodelo-stochastic 0.24.0
 - android_system_properties 0.1.6
 - dyn-clone 1.0.20
 - flatbuffers 25.12.19

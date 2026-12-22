@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-22
+
 ### Added
 
 #### Inflow model
@@ -2401,7 +2403,8 @@ target_bus)`.
 
 <!-- next-url -->
 
-[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.2...HEAD
+[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.2...v0.24.0
 [0.23.2]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.22.0...v0.23.0
