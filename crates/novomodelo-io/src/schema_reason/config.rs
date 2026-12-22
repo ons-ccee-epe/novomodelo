@@ -1,7 +1,7 @@
 //! Reasons a `config.json` fails the schema check.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::Path;
 
 /// How a `policy.path` stands to a directory a run clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,9 +67,9 @@ pub enum ConfigReason {
     /// there.
     CheckpointForeignEntry {
         /// The directory holding `entry`.
-        dir: PathBuf,
+        dir: Box<Path>,
         /// The first refused entry, in sorted order.
-        entry: PathBuf,
+        entry: Box<Path>,
     },
     /// A `policy.path` that names the output directory or one of its ancestors.
     PolicyPathCoversOutputDir {
@@ -283,8 +283,8 @@ impl ConfigReason {
             (
                 "CheckpointForeignEntry",
                 Self::CheckpointForeignEntry {
-                    dir: PathBuf::from("out/policy"),
-                    entry: PathBuf::from("out/policy/notes.txt"),
+                    dir: Path::new("out/policy").into(),
+                    entry: Path::new("out/policy/notes.txt").into(),
                 },
             ),
             (
@@ -349,7 +349,7 @@ impl ConfigReason {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use super::ConfigReason::{
         CheckpointForeignEntry, CheckpointIntervalZero, DualFamilyListEmpty, DualFamilyListedTwice,
@@ -442,8 +442,8 @@ mod tests {
             ),
             (
                 CheckpointForeignEntry {
-                    dir: PathBuf::from("out/policy"),
-                    entry: PathBuf::from("out/policy/notes.txt"),
+                    dir: Path::new("out/policy").into(),
+                    entry: Path::new("out/policy/notes.txt").into(),
                 },
                 "refusing to write a checkpoint: out/policy/notes.txt, found in out/policy, is \
                  not part of a checkpoint (manifest.bin, metadata.json, cuts/, basis/, states/); \

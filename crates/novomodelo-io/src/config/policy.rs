@@ -206,7 +206,10 @@ impl PolicyConfig {
             OutputError::ForeignEntry { dir, entry } => LoadError::SchemaError {
                 path: config_path.to_path_buf(),
                 field: "policy.path".to_string(),
-                reason: SchemaReason::Config(ConfigReason::CheckpointForeignEntry { dir, entry }),
+                reason: SchemaReason::Config(ConfigReason::CheckpointForeignEntry {
+                    dir: dir.into_boxed_path(),
+                    entry: entry.into_boxed_path(),
+                }),
             },
             err @ (OutputError::SerializationError { .. }
             | OutputError::SchemaError { .. }
