@@ -330,9 +330,10 @@ def test_study_docstrings_describe_the_statistics_step() -> None:
         "forward statistics tree at `INFO`."
     ) in train
     assert (
-        "at `WARNING`; the start and elapsed lines of the simulation statistics tree "
-        "go to the same logger at `INFO`."
+        "The start and elapsed lines of the simulation statistics tree go to the "
+        "`novomodelo` logger of the `logging` module at `INFO`."
     ) in simulate
+    assert "WARNING" not in simulate
     for doc in (train, simulate):
         assert _CTRL_C_SENTENCE in doc
 
@@ -375,6 +376,7 @@ def test_run_docstring_describes_the_statistics_step() -> None:
         "the boundary cut summary at `INFO`, and the start and elapsed lines of "
         "each statistics tree at `INFO`."
     ) in doc
+    assert "simulation write" not in doc
     assert "is handled once the step finishes" not in doc
     for name in ("CaseIoError", "FileNotFoundError", "InternalError"):
         assert name in doc

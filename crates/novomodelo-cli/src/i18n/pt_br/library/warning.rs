@@ -1,8 +1,9 @@
+use novomodelo_core::{EntityId, EntityLabel};
 use novomodelo_stochastic::correlation::partial_groups::{PartialGroup, decode_partial_groups};
 
 use super::super::super::{NumberText, WarningValue};
 use super::super::{PtBr, plural};
-use super::rendered_entity;
+use super::{cite, rendered_entity};
 
 pub(super) struct WarningArgs<'a>(pub(super) &'a [(&'static str, WarningValue)]);
 
@@ -20,6 +21,16 @@ impl WarningArgs<'_> {
             WarningValue::Int(v) => u64::try_from(*v).ok(),
             _ => None,
         }
+    }
+
+    fn hydro_label(&self) -> Option<String> {
+        let id = match self.get("hydro_id")? {
+            WarningValue::Int(v) => i32::try_from(*v).ok()?,
+            WarningValue::UInt(v) => i32::try_from(*v).ok()?,
+            _ => return None,
+        };
+        let name = self.get("hydro_name")?.to_string();
+        Some(cite(&EntityLabel::hydro(&name, EntityId(id))))
     }
 
     #[allow(
@@ -46,13 +57,12 @@ impl PtBr {
                 node = args.get("node")?,
             ),
             "sddp.lp.inert_plant_floor_override" => format!(
-                "usina hidrelétrica {id} ({name}): hydro_bounds reduz {field} abaixo da soma de \
+                "{hydro}: hydro_bounds reduz {field} abaixo da soma de \
                  {field} dos seus grupos de unidades geradoras em {n_stages} {stage_word}, a \
                  começar pelo estágio {first_stage_id}; os mínimos dos grupos de unidades \
                  geradoras continuam valendo, então a sobrescrita não tem efeito — reduza-os em \
                  hydro_unit_group_bounds",
-                id = args.get("hydro_id")?,
-                name = args.get("hydro_name")?,
+                hydro = args.hydro_label()?,
                 field = args.get("field")?,
                 n_stages = args.get("n_stages")?,
                 stage_word = plural(args.count("n_stages")?, "estágio", "estágios"),
@@ -125,48 +135,43 @@ impl PtBr {
                  exato não está, pois o treinamento amostra seus cenários"
                 .to_owned(),
             "sddp.production.fpha_no_turbine_capacity" => format!(
-                "a usina hidrelétrica {name} (id={id}) solicita FPHA, mas não tem capacidade de \
+                "{hydro} solicita FPHA, mas não tem capacidade de \
                  turbinamento (max_turbined_m3s = {max_turbined_m3s}, max_generation_mw = \
                  {max_generation_mw}); modelando-a com produtibilidade zero",
-                name = args.get("hydro_name")?,
-                id = args.get("hydro_id")?,
+                hydro = args.hydro_label()?,
                 max_turbined_m3s = args.get("max_turbined_m3s")?,
                 max_generation_mw = args.get("max_generation_mw")?,
             ),
             "sddp.production.fpha_fit_deviation" => format!(
-                "o ajuste da FPHA da usina hidrelétrica {name} (id={id}) (estágio {stage_id}) desvia \
+                "o ajuste da FPHA da {hydro} (estágio {stage_id}) desvia \
                  {deviation}% da função de produção exata (|Δ| médio {mean} MW, máx {max} MW); a \
                  aproximação por envoltória convexa é ruim aqui — tipicamente uma superfície de \
                  produção fortemente não côncava que nenhuma correção α única consegue acompanhar",
-                name = args.get("hydro_name")?,
-                id = args.get("hydro_id")?,
+                hydro = args.hydro_label()?,
                 stage_id = args.get("stage_id")?,
                 deviation = self.num_fixed(args.float("deviation_percent")?, 1),
                 mean = self.num_fixed(args.float("mean_abs_mw")?, 1),
                 max = self.num_fixed(args.float("max_abs_mw")?, 1),
             ),
             "sddp.production.fpha_volume_projection" => format!(
-                "o ajuste da FPHA da usina hidrelétrica {name} (id={id}) trata a geração como \
+                "o ajuste da FPHA da {hydro} trata a geração como \
                  independente do armazenamento, embora ela varie com o armazenamento em até \
                  {ratio} da maior geração na grade de ajuste; os planos ajustados têm gamma_v = 0",
-                name = args.get("hydro_name")?,
-                id = args.get("hydro_id")?,
+                hydro = args.hydro_label()?,
                 ratio = self.num_sci(args.float("volume_spread_ratio")?),
             ),
             "sddp.production.evaporation_without_geometry" => format!(
-                "a usina hidrelétrica {name} (id={id}) tem evaporation_coefficients_mm, mas não \
+                "{hydro} tem evaporation_coefficients_mm, mas não \
                  tem dados de geometria em hydro_geometry.parquet; desabilitando a evaporação \
                  para esta usina hidrelétrica",
-                name = args.get("hydro_name")?,
-                id = args.get("hydro_id")?,
+                hydro = args.hydro_label()?,
             ),
             "sddp.production.evaporation_zero_area" => format!(
-                "a usina hidrelétrica {name} (id={id}) tem evaporation_coefficients_mm, mas todos \
+                "{hydro} tem evaporation_coefficients_mm, mas todos \
                  os valores de area_km2 em hydro_geometry.parquet são zero; desabilitando a \
                  evaporação para esta usina hidrelétrica (área de superfície zero produz \
                  evaporação zero)",
-                name = args.get("hydro_name")?,
-                id = args.get("hydro_id")?,
+                hydro = args.hydro_label()?,
             ),
             "sddp.solve.stage_lp_hard_generic_constraints" => format!(
                 "o PL inviável do estágio {stage} (cenário {scenario}, iteração {iteration}) \
