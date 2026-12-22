@@ -9,14 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-22
+
 ### Added
 
 #### Inflow model
 
 - `modeling.inflow_residual.distribution = "lognormal_3p"` accepts `external`
   and `historical` as the inflow scheme of `simulation.scenario_source`, with
-  any `simulation.selection`. The simulation takes the inflows of the series,
-  as under `normal`. Training with those schemes is still refused.
+  a `sampled` or `replay` `simulation.selection`. The simulation takes the
+  series' inflows. Training with those schemes is still refused.
 
 #### Policy
 
@@ -45,9 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `direct_capacity_mw`, `reverse_capacity_mw` and `loading_percent` in
   `exchanges`: the line's capacity in each direction for the block and its
   loading in percent of that capacity.
-- `cargo build -p novomodelo-cli --release --features pt-br` builds a
-  `novomodelo` binary whose terminal messages, `--help` text included, are
-  in Portuguese. The default build is unchanged.
+- The `novomodelo` and `novomodelo-mpi` binaries of the release archives and
+  installers print their terminal messages, `--help` text included, in
+  Portuguese. `cargo install` and `cargo build` give the English binary unless
+  passed `--features pt-br`.
 - `simulation/hydros` and `training/forward_passes/hydros` split each block's
   spillage into `turbinable_spillage_m3s` and `non_turbinable_spillage_m3s`.
   `spillage_energy_mw`, `turbinable_spillage_energy_mw` and
@@ -2400,7 +2403,8 @@ target_bus)`.
 
 <!-- next-url -->
 
-[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.2...HEAD
+[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.2...v0.24.0
 [0.23.2]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.22.0...v0.23.0

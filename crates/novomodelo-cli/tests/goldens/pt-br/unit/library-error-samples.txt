@@ -59,7 +59,7 @@ SddpError::UnresolvedGenericCapacity = a restrição genérica 7 lê a capacidad
 SddpError::Simulation = erro de simulação: o canal de saída da simulação foi fechado inesperadamente
 SddpError::BasisShapeMismatch = a base armazenada foi capturada para um PL de dimensões diferentes: num_row=10, mas total_basic=9 (col_basic=4, row_basic=5); um déficit na contagem de variáveis básicas não pode ocorrer em uma base armazenada compatível com o número de colunas e o número de linhas de base deste PL
 SddpError::WireVersionMismatch = versão do formato de serialização incompatível: encoded=3, expected=4; reinicie todos os processos (ranks) com o mesmo binário
-SddpError::PolicySoftwareMismatch = a política foi gravada por um software que não registrou nome, versão 0.1.0, mas este é o novomodelo 0.23.2; uma política só pode ser carregada pelo software e pela versão que a gravaram: execute novamente o programa que a produziu com novomodelo 0.23.2; para uma política de fronteira convertida, converta-a novamente
+SddpError::PolicySoftwareMismatch = a política foi gravada por um software que não registrou nome, versão 0.1.0, mas este é o novomodelo 0.24.0; uma política só pode ser carregada pelo software e pela versão que a gravaram: execute novamente o programa que a produziu com novomodelo 0.24.0; para uma política de fronteira convertida, converta-a novamente
 SddpError::CheckpointWrite = a gravação do checkpoint na iteração 2 falhou: erro de serialização da entidade stage_cuts: buffer too large
 SddpError::ForwardPassExport::ReceiverClosed = erro na exportação das simulações forward: o receptor da exportação foi fechado na iteração 2, simulação forward 5
 SddpError::ForwardPassExport::WriteFailed = a gravação da exportação das simulações forward na iteração 2 falhou: erro de serialização da entidade forward_pass_paths: buffer too large
@@ -86,7 +86,7 @@ FullFcfLoadError::MissingPolicyDirectory(WarmStart) = Diretório da política n�
 FullFcfLoadError::MissingPolicyDirectory(Resume) = Diretório da política não encontrado: out/policy. Não é possível retomar sem um checkpoint anterior.
 FullFcfLoadError::MissingPolicyDirectory(SimulationOnly) = Diretório da política não encontrado: out/policy. Não é possível executar o modo somente simulação sem uma política treinada.
 FullFcfLoadError::Read = falha ao ler o checkpoint da política: erro de serialização da entidade checkpoint_manifest: missing file identifier
-FullFcfLoadError::Refused = a política foi gravada por um software que não registrou nome, versão 0.1.0, mas este é o novomodelo 0.23.2; uma política só pode ser carregada pelo software e pela versão que a gravaram: execute novamente o programa que a produziu com novomodelo 0.23.2; para uma política de fronteira convertida, converta-a novamente
+FullFcfLoadError::Refused = a política foi gravada por um software que não registrou nome, versão 0.1.0, mas este é o novomodelo 0.24.0; uma política só pode ser carregada pelo software e pela versão que a gravaram: execute novamente o programa que a produziu com novomodelo 0.24.0; para uma política de fronteira convertida, converta-a novamente
 FullFcfLoadError::FcfConstruction = erro de validação da configuração: state_dimension mismatch
 
 # case: extra

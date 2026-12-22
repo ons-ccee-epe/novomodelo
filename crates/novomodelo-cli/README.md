@@ -72,6 +72,9 @@ schedulers by inspecting the process exit code. `CliError` also carries the
 
 ## Portuguese (pt-BR) build
 
+The archives and installers attached to each GitHub release, `novomodelo-mpi`
+included, are this build. To build it from source:
+
 ```bash
 cargo build -p novomodelo-cli --release --features pt-br
 ```
@@ -83,8 +86,9 @@ Portuguese.
 
 Nothing else changes. Files written to disk, `validate --json` stdout, and the
 case files `init` generates are identical to the English build. There is no
-runtime language switch: the language is fixed when the binary is compiled.
-Published release binaries are English.
+runtime language switch: the language is fixed when the binary is compiled, and
+a build without `--features pt-br`, `cargo install --locked novomodelo-cli`
+included, prints English.
 
 ### Text that stays in English
 

@@ -59,7 +59,7 @@ SddpError::UnresolvedGenericCapacity = generic constraint 7 reads the capacity o
 SddpError::Simulation = simulation error: simulation output channel closed unexpectedly
 SddpError::BasisShapeMismatch = stored basis was captured against a different LP shape: num_row=10 but total_basic=9 (col_basic=4, row_basic=5); a basic-count deficit is unreachable for a stored basis matching this LP's column count and base row count
 SddpError::WireVersionMismatch = wire format version mismatch: encoded=3, expected=4; restart all ranks with the same binary
-SddpError::PolicySoftwareMismatch = policy was written by software that recorded no name, version 0.1.0, but this is novomodelo 0.23.2; a policy loads only in the software and version that wrote it: re-run the program that produced it with novomodelo 0.23.2; for a converted boundary policy, convert it again
+SddpError::PolicySoftwareMismatch = policy was written by software that recorded no name, version 0.1.0, but this is novomodelo 0.24.0; a policy loads only in the software and version that wrote it: re-run the program that produced it with novomodelo 0.24.0; for a converted boundary policy, convert it again
 SddpError::CheckpointWrite = checkpoint write at iteration 2 failed: serialization error for entity stage_cuts: buffer too large
 SddpError::ForwardPassExport::ReceiverClosed = forward-pass export error: forward-pass export receiver closed at iteration 2, forward pass 5
 SddpError::ForwardPassExport::WriteFailed = forward-pass export error: forward-pass export write failed at iteration 2
@@ -86,7 +86,7 @@ FullFcfLoadError::MissingPolicyDirectory(WarmStart) = Policy directory not found
 FullFcfLoadError::MissingPolicyDirectory(Resume) = Policy directory not found: out/policy. Cannot resume without a prior checkpoint.
 FullFcfLoadError::MissingPolicyDirectory(SimulationOnly) = Policy directory not found: out/policy. Cannot run simulation-only mode without a trained policy.
 FullFcfLoadError::Read = failed to read policy checkpoint: serialization error for entity checkpoint_manifest: missing file identifier
-FullFcfLoadError::Refused = policy was written by software that recorded no name, version 0.1.0, but this is novomodelo 0.23.2; a policy loads only in the software and version that wrote it: re-run the program that produced it with novomodelo 0.23.2; for a converted boundary policy, convert it again
+FullFcfLoadError::Refused = policy was written by software that recorded no name, version 0.1.0, but this is novomodelo 0.24.0; a policy loads only in the software and version that wrote it: re-run the program that produced it with novomodelo 0.24.0; for a converted boundary policy, convert it again
 FullFcfLoadError::FcfConstruction = configuration validation error: state_dimension mismatch
 
 # case: extra
