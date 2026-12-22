@@ -40,55 +40,27 @@
  * perturbation. See the header's determinism contract. */
 static const char NOVOMODELO_QHULL_FLAGS[] = "qhull Qt Pp";
 
-/* Map a qhull errexit code (qh_ERR*, libqhull_r.h) to a shim status code.
- * Called only on the error path (exitcode != 0). */
-static int novomodelo_qhull_map_error(int exitcode) {
-    switch (exitcode) {
-        case qh_ERRmem:
-            /* Insufficient memory inside qhull. */
-            return NOVOMODELO_QHULL_ERR_ALLOC;
-        case qh_ERRsingular:
-        case qh_ERRprec:
-        case qh_ERRtopology:
-        case qh_ERRwide:
-            /* Singular / precision / nearly-degenerate input: too few
-             * affinely-independent points to form a full 3-D hull, or a
-             * geometry too thin for qhull to resolve. */
-            return NOVOMODELO_QHULL_ERR_DEGENERATE;
-        case qh_ERRinput:
-        case qh_ERRqhull:
-        case qh_ERRother:
-        default:
-            /* Bad input dimensions, internal qhull error, or anything else. */
-            return NOVOMODELO_QHULL_ERR_COMPUTE;
-    }
-}
-
 int novomodelo_qhull_convex_hull_3d(
     const double* points,
     int           n_points,
     double**      out_planes,
-    int*          out_n_facets
+    size_t*       out_n_facets,
+    int*          out_qhull_exit
 ) {
     /* Establish the failure post-condition up front: on every non-OK return the
-     * out-params are NULL/0 so the caller never frees a dangling buffer. */
+     * plane out-params are NULL/0 so the caller never frees a dangling buffer. */
     if (out_planes != NULL) {
         *out_planes = NULL;
     }
     if (out_n_facets != NULL) {
         *out_n_facets = 0;
     }
-
-    if (points == NULL || out_planes == NULL || out_n_facets == NULL) {
-        return NOVOMODELO_QHULL_ERR_COMPUTE;
+    if (out_qhull_exit != NULL) {
+        *out_qhull_exit = 0;
     }
 
-    /* A 3-D hull needs at least DIM+1 = 4 points; reject smaller clouds before
-     * calling qhull so the caller gets the degenerate status without paying for
-     * a guaranteed-failing qhull run. (qhull would also reject these, mapped to
-     * the same code, but this keeps the contract explicit.) */
-    if (n_points < NOVOMODELO_QHULL_DIM + 1) {
-        return NOVOMODELO_QHULL_ERR_DEGENERATE;
+    if (points == NULL || out_planes == NULL || out_n_facets == NULL || out_qhull_exit == NULL) {
+        return NOVOMODELO_QHULL_ERR_ARGUMENT;
     }
 
     /* Verify the linked libqhull_r matches the headers this shim compiled
@@ -97,18 +69,13 @@ int novomodelo_qhull_convex_hull_3d(
     QHULL_LIB_CHECK
 
     /* Capture qhull's error stream instead of leaking it to the process's
-     * stderr: a near-coplanar cloud's QH6154 precision diagnostic (and any
-     * other qh_fprintf(qh, qh->ferr, ...) text) is written here instead, from
-     * every parallel per-hydro worker. `open_memstream` grows as needed, so a
-     * multi-line diagnostic never overflows a fixed buffer. On `ERRmem`
-     * exhaustion (the only realistic `open_memstream` failure) fall back to
-     * `tmpfile()`, and only if THAT also fails fall back to `stderr` — never
-     * NULL, which `qh_fprintf` treats as a fatal internal abort (see the
-     * header's error-trapping contract). The captured text is discarded
-     * unread once qhull returns, on both outcomes: the soft-recovery path's
-     * fit already succeeded (see below), and the hard-failure path already
-     * returns a typed status the Rust caller maps to a hydro-naming error,
-     * without needing the raw qhull text. */
+     * stderr from every parallel per-hydro worker. `open_memstream` grows as
+     * needed, so a multi-line diagnostic never overflows a fixed buffer. On
+     * `ERRmem` exhaustion (the only realistic `open_memstream` failure) fall
+     * back to `tmpfile()`, and only if THAT also fails fall back to `stderr` —
+     * never NULL, which `qh_fprintf` treats as a fatal internal abort (see the
+     * header's error-trapping contract). The captured text is discarded unread:
+     * a failure reaches the caller as qhull's exit code. */
     char*  diag_buf = NULL;
     size_t diag_size = 0;
     FILE*  diag_stream = NULL;
@@ -135,23 +102,16 @@ int novomodelo_qhull_convex_hull_3d(
     double* planes = NULL;
     int     status = NOVOMODELO_QHULL_OK;
 
-    /* Install qhull's longjmp error target. A qhull error (degenerate input,
-     * precision failure, OOM, internal error) jumps back here with a non-zero
-     * exitcode instead of aborting the process. */
+    /* Install qhull's longjmp error target, so a qhull error outside
+     * qh_new_qhull (which traps its own) returns here instead of aborting. */
     int exitcode = setjmp(qh->errexit);
     if (!exitcode) {
-        /* errexit is now valid: clear the "no errexit available" guard so
-         * qh_errexit uses our setjmp target. */
         qh->NOerrexit = False;
 
         /* ismalloc = False: `points` is borrowed; qhull must not free or take
          * ownership of it. The cast drops const because qh_new_qhull takes a
          * non-const coordT*; qhull does not mutate the array when joggle is off
-         * (no "QJ"), so this is sound. NULL outfile suppresses result printing;
-         * `err_stream` (never NULL, see above) is the error sink qhull's
-         * QH6154-class diagnostics land on instead of the process's stderr;
-         * the "Pp" flag additionally suppresses the separate precision-warning
-         * text qhull emits outside the hard errexit path. */
+         * (no "QJ"), so this is sound. NULL outfile suppresses result printing. */
         int qhull_exit = qh_new_qhull(
             qh,
             NOVOMODELO_QHULL_DIM,
@@ -163,69 +123,46 @@ int novomodelo_qhull_convex_hull_3d(
             err_stream
         );
 
-        /* qh_new_qhull installs its OWN setjmp over qh->errexit for the duration
-         * of hull construction and RETURNS a non-zero qh_ERR* code on failure
-         * instead of long-jumping back to the setjmp above; `qhull_exit` captures
-         * it. We do NOT reject outright on a non-zero code: a flat / coplanar
-         * cloud — e.g. a constant-head production surface, whose generation is
-         * linear in turbined flow — makes qhull raise a precision error ("initial
-         * simplex is flat") yet leaves the correct narrow-hull facet in
-         * facet_list, and that facet IS the plane the data lies in (the fit we
-         * want; deterministic case D05 depends on it). Instead we read whatever
-         * usable facets qhull produced and surface the error code only when none
-         * exist. Skipping any facet with facet->normal == NULL makes a
-         * partially-built list safe to read: a freshly allocated facet on the
-         * precision-error path has a NULL normal, and dereferencing it is the
-         * wrong-but-compiling hazard this guards. */
-        facetT* facet = NULL;
-        int     n_facets = 0;
-        FORALLfacets {
-            if (facet->upperdelaunay || facet->normal == NULL) {
-                continue;
-            }
-            n_facets++;
-        }
-
-        if (n_facets == 0) {
-            /* No usable hyperplane facet. If qhull reported an error, surface its
-             * mapped code; otherwise the cloud is degenerate (too thin to hull). */
-            status = (qhull_exit != 0)
-                ? novomodelo_qhull_map_error(qhull_exit)
-                : NOVOMODELO_QHULL_ERR_DEGENERATE;
+        /* Any non-zero exit is a failure, precision exits included: a facet
+         * list left by a failed run is partial, so none of it is read. */
+        if (qhull_exit != 0) {
+            *out_qhull_exit = qhull_exit;
+            status = NOVOMODELO_QHULL_ERR_QHULL;
         } else {
-            /* Allocate the output buffer with the shim's allocator so the Rust
-             * side releases it via novomodelo_qhull_free (same allocator). */
-            size_t count = (size_t)n_facets * (size_t)NOVOMODELO_QHULL_PLANE_STRIDE;
-            planes = (double*)malloc(count * sizeof(double));
-            if (planes == NULL) {
-                status = NOVOMODELO_QHULL_ERR_ALLOC;
-            } else {
-                /* Second pass: write [nx, ny, nz, d] per facet. qhull's
-                 * facet->normal is already unit-length and facet->offset is d
-                 * for the hyperplane normal·x + offset = 0, so the values are
-                 * copied through unchanged. The skip predicate matches the
-                 * counting pass so idx stays in lockstep with n_facets. */
-                int idx = 0;
-                FORALLfacets {
-                    if (facet->upperdelaunay || facet->normal == NULL) {
-                        continue;
-                    }
-                    double* dst = planes + (size_t)idx * NOVOMODELO_QHULL_PLANE_STRIDE;
-                    dst[0] = (double)facet->normal[0];
-                    dst[1] = (double)facet->normal[1];
-                    dst[2] = (double)facet->normal[2];
-                    dst[3] = (double)facet->offset;
-                    idx++;
-                }
+            facetT* facet = NULL;
+            size_t  n_facets = 0;
+            FORALLfacets {
+                n_facets++;
+            }
 
-                *out_planes = planes;
-                *out_n_facets = n_facets;
+            if (n_facets > 0) {
+                /* Allocate the output buffer with the shim's allocator so the
+                 * Rust side releases it via novomodelo_qhull_free. */
+                planes = (double*)malloc(n_facets * NOVOMODELO_QHULL_PLANE_STRIDE * sizeof(double));
+                if (planes == NULL) {
+                    status = NOVOMODELO_QHULL_ERR_ALLOC;
+                } else {
+                    /* qhull's facet->normal is already unit-length and
+                     * facet->offset is d for normal·x + offset = 0, so the values
+                     * are copied through unchanged. */
+                    size_t idx = 0;
+                    FORALLfacets {
+                        double* dst = planes + idx * NOVOMODELO_QHULL_PLANE_STRIDE;
+                        dst[0] = (double)facet->normal[0];
+                        dst[1] = (double)facet->normal[1];
+                        dst[2] = (double)facet->normal[2];
+                        dst[3] = (double)facet->offset;
+                        idx++;
+                    }
+
+                    *out_planes = planes;
+                    *out_n_facets = n_facets;
+                }
             }
         }
     } else {
-        /* An error from a qhull call OTHER than qh_new_qhull (e.g. resource
-         * teardown) long-jumped here; map its exit code to a status. */
-        status = novomodelo_qhull_map_error(exitcode);
+        *out_qhull_exit = exitcode;
+        status = NOVOMODELO_QHULL_ERR_QHULL;
     }
 
     /* Block further longjmp-based error handling while we tear down: any error
@@ -240,16 +177,6 @@ int novomodelo_qhull_convex_hull_3d(
     int curlong = 0;
     int totlong = 0;
     qh_memfreeshort(qh, &curlong, &totlong);
-
-    /* If we hit an error after allocating the output buffer, drop it so we do
-     * not leak and so the out-params stay NULL/0 (set above). With the current
-     * control flow `planes` is only non-NULL on the success path, but free the
-     * buffer defensively if a future edit allocates before a later failure. */
-    if (status != NOVOMODELO_QHULL_OK && planes != NULL) {
-        free(planes);
-        *out_planes = NULL;
-        *out_n_facets = 0;
-    }
 
     /* Close and discard the captured diagnostic stream on every path. Closing
      * an `open_memstream` finalizes `diag_buf`/`diag_size`, which we then free

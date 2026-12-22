@@ -27,12 +27,6 @@ pub(crate) struct FittingBounds {
     pub n_volume_points: usize,
     /// Number of turbined-flow grid points (>= 2).
     pub n_flow_points: usize,
-    /// Run-of-river marker: the requested volume range collapsed to a single
-    /// point, so `[v_min, v_max]` are the two synthesized tangent-in-volume
-    /// samples (see [`resolve_fitting_bounds`]) rather than a genuine storage
-    /// window. The hull fitter reads this to zero `γ_V` exactly on the emitted
-    /// planes — generation does not vary with storage for a run-of-river plant.
-    pub single_volume: bool,
 }
 
 /// Absolute single-point detection tolerance for the volume range (hm³).
@@ -46,10 +40,8 @@ const V_EPS: f64 = 1e-9;
 /// Absolute fallback half-width for the synthesized volume samples (hm³).
 ///
 /// When the entity's useful storage is itself zero, the `0.005·ΔV_useful` tangent
-/// half-width collapses and the two synthesized samples would coincide, leaving
-/// the cloud coplanar in `V`. This floor opens the `V` axis just enough for a
-/// non-degenerate 3-D hull; `γ_V` is zeroed afterward, so its magnitude never
-/// reaches the emitted planes.
+/// half-width collapses; this floor keeps the two synthesized samples distinct.
+/// Both read the pinned head, so the width reaches no plane coefficient.
 const V_SYNTH_ABS: f64 = 1.0;
 
 /// Resolve the fitting volume range and discretization counts from configuration.
@@ -64,10 +56,11 @@ const V_SYNTH_ABS: f64 = 1.0;
 /// A range collapsing to a single point (`0 <= v_max - v_min <= V_EPS`) or a
 /// config requesting `NPTV = 1` is a run-of-river plant: rather than rejecting it,
 /// the function synthesizes two samples `v0 ± half_width` around the window's lower
-/// bound `v0` and flags `single_volume = true`. It returns the table pinned at `v0`
-/// (`ForebayTable::pinned_at`), so both samples see the head of `v0` and `γ_V` is 0 by
-/// construction. The multi-volume `n_volume_points >= 2` guard does NOT apply to this
-/// path. Every other path returns the table it was given.
+/// bound `v0`. It returns the table pinned at `v0` (`ForebayTable::pinned_at`), so
+/// both samples see the head of `v0`, the cloud does not vary with storage and the
+/// hull fitter takes its volume-independent path, with `γ_V = +0.0`. The
+/// multi-volume `n_volume_points >= 2` guard does NOT apply to this path. Every
+/// other path returns the table it was given.
 ///
 /// # Errors
 ///
@@ -124,9 +117,14 @@ pub(crate) fn resolve_fitting_bounds(
             v_max: v0 + half_width,
             n_volume_points: 2,
             n_flow_points,
-            single_volume: true,
         };
-        return Ok((bounds, forebay.pinned_at(v0)));
+        let pinned = forebay.pinned_at(v0);
+        debug_assert_eq!(
+            pinned.height(bounds.v_min).to_bits(),
+            pinned.height(bounds.v_max).to_bits(),
+            "a single-volume cloud must not vary with storage"
+        );
+        return Ok((bounds, pinned));
     }
 
     let n_volume_points = requested_volume_points;
@@ -144,7 +142,6 @@ pub(crate) fn resolve_fitting_bounds(
         v_max,
         n_volume_points,
         n_flow_points,
-        single_volume: false,
     };
     Ok((bounds, forebay))
 }
@@ -208,8 +205,8 @@ impl ForebayTable {
     /// A single row is accepted: a run-of-river plant has one operating volume
     /// (`v_min == v_max`), so its VHA curve is one row defining a CONSTANT forebay
     /// (`height()` returns that row's elevation for any query). Rejecting it here
-    /// would make the single-volume FPHA fit (`resolve_fitting_bounds` →
-    /// `single_volume`) unreachable end-to-end. Only an empty table is an error.
+    /// would make the single-volume FPHA fit (`resolve_fitting_bounds`)
+    /// unreachable end-to-end. Only an empty table is an error.
     ///
     /// # Errors
     ///

@@ -7,13 +7,13 @@ use super::hull_fit::RawPlane;
 
 /// Validate a fitted plane set and its `α_FPHA` correction factor — the physical
 /// sign contract `γ_v ≥ 0`, `γ_q ≥ 0`, `γ_s ≤ 0` (each within a `1e-10` rounding
-/// tolerance), plus a non-empty set and `α_FPHA > 0`.
+/// tolerance), plus `α_FPHA > 0`. The hull fitter's post-fit check owns the
+/// non-empty set, and the plane reduction never empties one.
 ///
 /// # Errors
 ///
 /// | Condition | Error variant |
 /// |-----------|---------------|
-/// | `planes` is empty | [`FphaFittingError::NoHyperplanesProduced`] |
 /// | `alpha <= 0` | [`FphaFittingError::NonPositiveAlpha`] |
 /// | `gamma_v < -1e-10` for any plane | [`FphaFittingError::InvalidCoefficient`] |
 /// | `gamma_q < -1e-10` for any plane | [`FphaFittingError::InvalidCoefficient`] |
@@ -23,10 +23,6 @@ pub(crate) fn validate_fitted_planes(
     alpha: f64,
     hydro: EntityLabel,
 ) -> Result<(), FphaFittingError> {
-    if planes.is_empty() {
-        return Err(FphaFittingError::NoHyperplanesProduced { hydro });
-    }
-
     if alpha <= 0.0 {
         return Err(FphaFittingError::NonPositiveAlpha { hydro, alpha });
     }

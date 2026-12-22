@@ -180,8 +180,11 @@ pub fn resolve_production_models_from_artifacts(
     let mut fpha_deviation_point_rows: Vec<FphaDeviationPointRow> = Vec::new();
 
     // Determinism: `par_iter().collect()` reassembles the fits in canonical
-    // hydro order regardless of thread scheduling, then the SEQUENTIAL flatten
-    // below preserves `(hydro_id, stage_id, plane_id)` export ordering bit-for-bit.
+    // hydro order regardless of thread scheduling, and the sequential `Result`
+    // collect returns the first failing hydro in that order (a parallel `Result`
+    // collect returns whichever failure a thread reached first). The SEQUENTIAL
+    // flatten below preserves `(hydro_id, stage_id, plane_id)` export ordering
+    // bit-for-bit.
     // Collecting into a shared `Mutex<Vec>`, pushing rows from worker threads, or
     // keying the reduction seed on merge history would reorder the stream and break
     // bit-determinism.
@@ -205,6 +208,8 @@ pub fn resolve_production_models_from_artifacts(
                 &long_term_mean_inflow_table,
             )
         })
+        .collect::<Vec<Result<PerHydroFit, SddpError>>>()
+        .into_iter()
         .collect::<Result<Vec<_>, SddpError>>()?;
     for (hydro, fit) in system.hydros().iter().zip(fits) {
         if fit.provenance.1 == ProductionModelSource::NoTurbineCapacity {
@@ -228,7 +233,12 @@ pub fn resolve_production_models_from_artifacts(
         all_models.push(fit.stage_models);
         all_production_functions.push(fit.fpha_production_functions);
         all_declared_plane_ids.push(fit.declared_plane_ids);
+        let mut largest_volume_spread: Option<f64> = None;
         for diag in fit.fpha_deviations {
+            if let Some(ratio) = diag.volume_spread_ratio {
+                largest_volume_spread =
+                    Some(largest_volume_spread.map_or(ratio, |largest| largest.max(ratio)));
+            }
             fpha_fit_deviations.push(FphaFitDeviationEntry {
                 hydro_id: hydro.id,
                 stage_id: diag.stage_id,
@@ -251,6 +261,16 @@ pub fn resolve_production_models_from_artifacts(
                 );
             }
         }
+        if let Some(ratio) = largest_volume_spread {
+            tracing::warn!(
+                code = "sddp.production.fpha_volume_projection",
+                arg.hydro_name = %hydro.name,
+                arg.hydro_id = hydro.id.0,
+                arg.volume_spread_ratio = ratio,
+                "{}",
+                volume_projection_warning(&hydro.label(), ratio)
+            );
+        }
     }
 
     let set = ProductionModelSet::new(all_models, system.hydros(), n_stages)
@@ -272,6 +292,15 @@ pub fn resolve_production_models_from_artifacts(
 struct FphaDeviationDiagnostic {
     stage_id: i32,
     deviation: FphaFitDeviation,
+    volume_spread_ratio: Option<f64>,
+}
+
+fn volume_projection_warning(hydro: &EntityLabel, volume_spread_ratio: f64) -> String {
+    format!(
+        "the FPHA fit for {hydro} treats generation as independent of storage, although \
+         it varies with storage by up to {volume_spread_ratio:.5e} of the largest \
+         generation on the fitting grid; the fitted planes have gamma_v = 0"
+    )
 }
 
 fn poor_fit_warning(hydro: &EntityLabel, stage_id: i32, deviation: &FphaFitDeviation) -> String {
@@ -533,7 +562,8 @@ fn resolve_downstream_level(
 ///
 /// `tailrace_source` changes only the `tailrace_level` the secant reads — never
 /// the hull/α/secant procedure. `plane_reduction` `None` skips the merge pass.
-/// `entry_level_bits` seeds the `Distance` reduction arm (with `hydro.id.0`).
+/// `entry_level_bits` seeds the `Distance` reduction arm (with `hydro.id.0`);
+/// `stage_id` is the stage the fit errors name.
 fn fit_planes_for_hydro(
     hydro: &Hydro,
     config: &FphaColumnLayout,
@@ -541,6 +571,7 @@ fn fit_planes_for_hydro(
     long_term_mean_inflow_m3s: f64,
     tailrace_source: TailraceSource,
     plane_reduction: Option<&PlaneReductionConfig>,
+    stage_id: i32,
     entry_level_bits: u64,
     collect_deviation_points: bool,
 ) -> Result<FphaFitResult, SddpError> {
@@ -560,7 +591,7 @@ fn fit_planes_for_hydro(
         long_term_mean_inflow_m3s,
         tailrace_source,
         plane_reduction,
-        hydro.id.0,
+        stage_id,
         entry_level_bits,
         collect_deviation_points,
     )?)
@@ -708,6 +739,7 @@ fn fit_computed_planes_per_stage(
                     long_term_mean_inflow_m3s,
                     tailrace_source,
                     plane_reduction,
+                    stage.id,
                     // Level bits double as the `Distance`-arm seed; `None` → 0.
                     level_bits.unwrap_or(0),
                     collect_deviation_points,
@@ -716,6 +748,7 @@ fn fit_computed_planes_per_stage(
                 diagnostics.push(FphaDeviationDiagnostic {
                     stage_id: stage.id,
                     deviation: fit_result.deviation,
+                    volume_spread_ratio: fit_result.volume_spread_ratio,
                 });
                 fitted.push((
                     key,

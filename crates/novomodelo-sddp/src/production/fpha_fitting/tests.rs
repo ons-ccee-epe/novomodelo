@@ -18,6 +18,7 @@ use super::production::{ProductionFunction, TailraceSource};
 use super::selection::validate_fitted_planes;
 use super::tailrace::TailraceFamilies;
 use super::{FphaFitResult, fit_fpha_planes};
+use crate::hull::HullError;
 use crate::hydro_models::FphaPlane;
 use crate::test_support::builders::HydroSpec;
 
@@ -803,7 +804,7 @@ fn window_past_the_coverage_tolerance_is_refused() {
 
 /// Equal absolute bounds (v_min == v_max) are a run-of-river plant: rerouted
 /// through the single-volume path, NOT rejected. The window must resolve to two
-/// synthesized samples with `single_volume = true` and exactly 2 volume points.
+/// synthesized samples over a forebay pinned at the plant volume.
 #[test]
 fn equal_absolute_bounds_reroutes_to_single_volume() {
     let config = FphaColumnLayout {
@@ -818,11 +819,12 @@ fn equal_absolute_bounds_reroutes_to_single_volume() {
     let hydro = make_hydro(0.0, 34_116.0);
     let forebay = sobradinho_forebay();
 
-    let bounds =
-        resolve_bounds(&config, &hydro, forebay).expect("equal bounds must reroute, not error");
-    assert!(
-        bounds.single_volume,
-        "equal bounds must be flagged single-volume"
+    let (bounds, pinned) = resolve_fitting_bounds(&config, &hydro, forebay)
+        .expect("equal bounds must reroute, not error");
+    assert_eq!(
+        pinned.v_min(),
+        pinned.v_max(),
+        "equal bounds must pin the forebay at one volume"
     );
     assert_eq!(
         bounds.n_volume_points, 2,
@@ -848,11 +850,12 @@ fn explicit_single_volume_point_reroutes_not_rejected() {
     let hydro = make_hydro(0.0, 34_116.0);
     let forebay = sobradinho_forebay();
 
-    let bounds =
-        resolve_bounds(&config, &hydro, forebay).expect("NPTV = 1 must reroute, not error");
-    assert!(
-        bounds.single_volume,
-        "NPTV = 1 must be flagged single-volume"
+    let (bounds, pinned) =
+        resolve_fitting_bounds(&config, &hydro, forebay).expect("NPTV = 1 must reroute, not error");
+    assert_eq!(
+        pinned.v_min(),
+        pinned.v_max(),
+        "NPTV = 1 must pin the forebay at one volume"
     );
     assert_eq!(
         bounds.n_volume_points, 2,
@@ -869,7 +872,6 @@ fn single_volume_pins_the_forebay_at_the_plant_volume() {
 
     let (bounds, pinned) = resolve_fitting_bounds(&config, &hydro, small_forebay()).unwrap();
 
-    assert!(bounds.single_volume);
     assert_eq!(bounds.v_min, 999.0);
     assert_eq!(bounds.v_max, 1_001.0);
     assert_eq!(pinned.v_min(), 1_000.0);
@@ -1051,17 +1053,6 @@ fn validate_fitted_planes_alpha_above_one_passes() {
     let result =
         validate_fitted_planes(&planes, 1.25, EntityLabel::hydro("TestHydro", EntityId(1)));
     assert!(result.is_ok(), "alpha > 1 should pass: {result:?}");
-}
-
-/// Empty planes returns NoHyperplanesProduced.
-#[test]
-fn validate_fitted_planes_empty_planes_returns_no_hyperplanes() {
-    let err = validate_fitted_planes(&[], 0.99, EntityLabel::hydro("TestHydro", EntityId(1)))
-        .unwrap_err();
-    assert!(
-        matches!(err, FphaFittingError::NoHyperplanesProduced { .. }),
-        "expected NoHyperplanesProduced, got: {err:?}"
-    );
 }
 
 /// Plane with gamma_v significantly below zero returns InvalidCoefficient.
@@ -1583,7 +1574,7 @@ fn reduce_planes_keeps_the_merged_secant_slope_below_zero_at_the_window_corner()
             0.0,
             TailraceSource::Entity(hydro.tailrace.clone()),
             reduction,
-            hydro.id.0,
+            1,
             0,
             false,
         )
@@ -1830,14 +1821,9 @@ fn fit_fpha_planes_propagates_forebay_error_on_empty_rows() {
     );
 }
 
-/// A run-of-river plant — ONE VHA row at a single operating volume — fits
-/// end-to-end through the single-volume path and yields `γ_V = 0` exactly.
-///
-/// This exercises the full chain a bridge-converted run-of-river plant takes:
-/// 1-row geometry → `ForebayTable` (constant) → `resolve_fitting_bounds` detects
-/// the single-volume case → synthesis spreads two distinct V samples (unclamped
-/// past the degenerate forebay) → hull fit → `γ_V = 0`. No `InsufficientPoints`,
-/// no `DegenerateProductionCloud`.
+/// A run-of-river plant (one VHA row at a single operating volume) fits end to
+/// end through the single-volume path: 1-row geometry, constant `ForebayTable`,
+/// two synthesized volume samples, the volume-independent fit, `γ_V = +0.0`.
 #[test]
 fn single_volume_run_of_river_fits_with_zero_gamma_v() {
     let rows = vec![row(1500.0, 386.5)];
@@ -1865,8 +1851,9 @@ fn single_volume_run_of_river_fits_with_zero_gamma_v() {
     );
     for plane in &result.planes {
         assert_eq!(
-            plane.gamma_v, 0.0,
-            "constant forebay must yield exactly zero volume gradient, got {}",
+            plane.gamma_v.to_bits(),
+            0.0_f64.to_bits(),
+            "constant forebay must yield a +0.0 volume gradient, got {}",
             plane.gamma_v
         );
         assert!(
@@ -1993,19 +1980,57 @@ fn display_cites_the_plant_by_name_and_id() {
             r#"Hydro "D'OESTE" (id=6): discretization count for 'turbine' is 1, which is below the minimum required"#,
         ),
         (
+            FphaFittingError::InvalidProductionGrid {
+                hydro: hydro(),
+                stage_id: 3,
+                non_finite_points: 0,
+                max_generation_mw: 0.0,
+            },
+            r#"Hydro "D'OESTE" (id=6): on the fitting grid of stage 3 the production function has 0 non-finite point(s) and a largest generation of 0 MW; the fit needs every point finite and a positive largest generation. Check that net head is positive over the fitting grid"#,
+        ),
+        (
+            FphaFittingError::ConvexHullFailed {
+                hydro: hydro(),
+                stage_id: 3,
+                cause: HullError::Qhull { exit_code: 2 },
+            },
+            r#"Hydro "D'OESTE" (id=6): the convex hull of the production cloud of stage 3 failed: qhull exited with code 2"#,
+        ),
+        (
+            FphaFittingError::FitWithoutPlanes {
+                hydro: hydro(),
+                stage_id: 3,
+            },
+            r#"Hydro "D'OESTE" (id=6): the fit of stage 3 produced no plane bounding the production cloud from above"#,
+        ),
+        (
+            FphaFittingError::NonFiniteFitCoefficient {
+                hydro: hydro(),
+                stage_id: 3,
+                plane_index: 1,
+                gamma_0: 10.0,
+                gamma_v: f64::NAN,
+                gamma_q: 0.5,
+            },
+            r#"Hydro "D'OESTE" (id=6): plane 1 of the fit of stage 3 has a non-finite coefficient: gamma_0=10, gamma_v=NaN, gamma_q=0.5"#,
+        ),
+        (
+            FphaFittingError::FitBelowGrid {
+                hydro: hydro(),
+                stage_id: 3,
+                volume_hm3: 100.0,
+                flow_m3s: 250.0,
+                generation_mw: 80.0,
+                envelope_mw: 79.5,
+            },
+            r#"Hydro "D'OESTE" (id=6): the fitted planes of stage 3 pass below the production function at volume 100 hm³ and turbined flow 250 m³/s: 79.5 MW against 80 MW, beyond the fit tolerance"#,
+        ),
+        (
             FphaFittingError::NonPositiveAlpha {
                 hydro: hydro(),
                 alpha: 0.0,
             },
             r#"Hydro "D'OESTE" (id=6): least-squares alpha_FPHA 0 is not strictly positive; alpha_FPHA must be > 0"#,
-        ),
-        (
-            FphaFittingError::NoHyperplanesProduced { hydro: hydro() },
-            r#"Hydro "D'OESTE" (id=6): fitting pipeline produced zero valid hyperplanes; check that net head is positive over the fitting grid"#,
-        ),
-        (
-            FphaFittingError::DegenerateProductionCloud { hydro: hydro() },
-            r#"Hydro "D'OESTE" (id=6): production cloud is degenerate (collinear or coplanar); a 3-D convex hull needs at least 4 affinely-independent points"#,
         ),
         (
             FphaFittingError::InvalidCoefficient {
@@ -2076,9 +2101,25 @@ fn rejections_cite_the_plant_they_were_handed() {
     };
     let sobradinho = make_hydro(0.0, 34_116.0);
     let falling_volume = [row(0.0, 386.5), row(2000.0, 390.0), row(1500.0, 392.0)];
+    let drowned = ProductionFunction::new(
+        small_forebay(),
+        TailraceSource::Entity(Some(TailraceModel::Polynomial {
+            coefficients: vec![10_000.0],
+        })),
+        None,
+        None,
+        3_000.0,
+        "TestHydro".to_owned(),
+    );
+    let drowned_bounds = FittingBounds {
+        v_min: 100.0,
+        v_max: 2_000.0,
+        n_volume_points: 5,
+        n_flow_points: 5,
+    };
 
     let errors = [
-        validate_fitted_planes(&[], 0.99, plant()).unwrap_err(),
+        fit_hull_planes(&drowned, &drowned_bounds, &plant(), 1).unwrap_err(),
         validate_fitted_planes(&plane(0.001, 3.5, -0.01), -0.1, plant()).unwrap_err(),
         validate_fitted_planes(&plane(-0.01, 3.5, -0.01), 0.98, plant()).unwrap_err(),
         validate_fitted_planes(&plane(0.001, -0.01, -0.01), 0.98, plant()).unwrap_err(),
@@ -2155,7 +2196,9 @@ fn alpha_scaled_planes_are_outer_approximation_and_not_double_scaled() {
     .with_max_generation_mw(hydro.max_generation_mw);
     let bounds = resolve_bounds(&config, &hydro, forebay).expect("bounds resolve");
 
-    let raw_planes = fit_hull_planes(&pf, &bounds).expect("hull fit succeeds");
+    let raw_planes = fit_hull_planes(&pf, &bounds, &hydro.label(), 1)
+        .expect("hull fit succeeds")
+        .planes;
 
     let alpha = compute_alpha_fpha(&raw_planes, &pf, &bounds);
     assert!(
@@ -2525,7 +2568,7 @@ fn fit_fpha_planes_distance_reduction_is_deterministic() {
         0.0,
         TailraceSource::Entity(hydro.tailrace.clone()),
         Some(&reduction),
-        hydro.id.0,
+        1,
         0,
         false,
     )
@@ -2538,7 +2581,7 @@ fn fit_fpha_planes_distance_reduction_is_deterministic() {
         0.0,
         TailraceSource::Entity(hydro.tailrace.clone()),
         Some(&reduction),
-        hydro.id.0,
+        1,
         0,
         false,
     )
@@ -2622,7 +2665,7 @@ fn reduced_sobradinho_planes(reduction: &PlaneReductionConfig) -> Vec<FphaPlane>
         0.0,
         TailraceSource::Entity(hydro.tailrace.clone()),
         Some(reduction),
-        hydro.id.0,
+        1,
         0,
         false,
     )
@@ -2737,7 +2780,6 @@ fn reduce_planes_huge_tolerance_preserves_origin_plane_both_methods() {
         v_max: 30_000.0,
         n_volume_points: 6,
         n_flow_points: 6,
-        single_volume: false,
     };
 
     // The origin plane plus two near-parallel non-origin planes that WOULD all
@@ -2842,10 +2884,16 @@ fn hull_fit_emits_exactly_one_origin_plane() {
         v_max: 30_000.0,
         n_volume_points: 6,
         n_flow_points: 6,
-        single_volume: false,
     };
 
-    let planes = fit_hull_planes(&pf, &bounds).expect("hull fit succeeds");
+    let planes = fit_hull_planes(
+        &pf,
+        &bounds,
+        &EntityLabel::hydro("OriginFit", EntityId(1)),
+        1,
+    )
+    .expect("hull fit succeeds")
+    .planes;
 
     let origin: Vec<_> = planes.iter().filter(|p| is_origin_plane(p)).collect();
     assert_eq!(
@@ -2869,4 +2917,215 @@ fn hull_fit_emits_exactly_one_origin_plane() {
          count above cannot distinguish the two-condition predicate from an \
          intercept-only one"
     );
+}
+
+// ── Coplanar production clouds of a converted deck ───────────────────────
+
+/// A single-volume plant of a converted NEWAVE deck whose production cloud is
+/// coplanar: constant tailrace, losses and efficiency make generation `c·q`
+/// below the cap. The values are the deck's `hydros.json`,
+/// `hydro_geometry.parquet` and `hydro_production_models.json` entries.
+struct DeckRunOfRiverPlant {
+    id: i32,
+    name: &'static str,
+    storage_hm3: f64,
+    forebay_volume_bits: u64,
+    forebay_height_bits: u64,
+    tailrace_m: f64,
+    losses_m: f64,
+    efficiency: f64,
+    max_turbined_m3s: f64,
+    max_generation_mw: f64,
+    turbined_fit_max_m3s: f64,
+    spillage_fit_max_m3s: f64,
+}
+
+const DECK_RUN_OF_RIVER_PLANTS: [DeckRunOfRiverPlant; 4] = [
+    DeckRunOfRiverPlant {
+        id: 12,
+        name: "A.S.OLIVEIRA",
+        storage_hm3: 22.750_415_802_002,
+        forebay_volume_bits: 0x4036_c01b_4000_0000,
+        forebay_height_bits: 0x4081_e3dc_e000_0000,
+        tailrace_m: 546.606_140_136_719,
+        losses_m: 0.186_000_004_410_744,
+        efficiency: 0.876_523_212_555_352,
+        max_turbined_m3s: 137.868_585_905_434,
+        max_generation_mw: 32.0,
+        turbined_fit_max_m3s: 144.857_658_056_551,
+        spillage_fit_max_m3s: 320.25,
+    },
+    DeckRunOfRiverPlant {
+        id: 54,
+        name: "SALTO OSORIO",
+        storage_hm3: 1_090.901_489_257_81,
+        forebay_volume_bits: 0x4091_0b9b_2000_0000,
+        forebay_height_bits: 0x4078_c68e_e000_0000,
+        tailrace_m: 327.113_555_908_203,
+        losses_m: 1.593_000_054_359_44,
+        efficiency: 0.865_284_399_063_944,
+        max_turbined_m3s: 1_822.281_484_767_42,
+        max_generation_mw: 1_103.670_013_427_73,
+        turbined_fit_max_m3s: 1_906.067_287_505_17,
+        spillage_fit_max_m3s: 3_073.957_894_736_84,
+    },
+    DeckRunOfRiverPlant {
+        id: 109,
+        name: "COMP PAF-MOX",
+        storage_hm3: 1_212.0,
+        forebay_volume_bits: 0x4092_f000_0000_0000,
+        forebay_height_bits: 0x406f_6c91_8000_0000,
+        tailrace_m: 137.758_209_228_516,
+        losses_m: 0.600_000_023_841_858,
+        efficiency: 0.920_998_944_571_502,
+        max_turbined_m3s: 3_765.149_023_408_4,
+        max_generation_mw: 4_209.599_963_378_91,
+        turbined_fit_max_m3s: 4_121.938_139_696_45,
+        spillage_fit_max_m3s: 9_601.5,
+    },
+    DeckRunOfRiverPlant {
+        id: 111,
+        name: "BARRA BRAUNA",
+        storage_hm3: 34.0,
+        forebay_volume_bits: 0x4041_0000_0000_0000,
+        forebay_height_bits: 0x4062_c38b_1c58_0000,
+        tailrace_m: 125.629_997_253_418,
+        losses_m: 0.5,
+        efficiency: 0.890_010_206_463_626,
+        max_turbined_m3s: 172.402_176_523_545,
+        max_generation_mw: 39.0,
+        turbined_fit_max_m3s: 186.267_952_238_595,
+        spillage_fit_max_m3s: 433.020_833_333_333,
+    },
+];
+
+impl DeckRunOfRiverPlant {
+    fn hydro(&self) -> Hydro {
+        crate::test_support::builders::make_hydro(
+            EntityId::from(self.id),
+            HydroSpec {
+                name: self.name.to_owned(),
+                min_storage_hm3: self.storage_hm3,
+                max_storage_hm3: self.storage_hm3,
+                generation_model: HydroGenerationModel::Fpha,
+                max_turbined_m3s: self.max_turbined_m3s,
+                max_generation_mw: self.max_generation_mw,
+                tailrace: Some(TailraceModel::Polynomial {
+                    coefficients: vec![self.tailrace_m],
+                }),
+                hydraulic_losses: Some(HydraulicLossesModel::Constant {
+                    value_m: self.losses_m,
+                }),
+                efficiency: Some(EfficiencyModel::Constant {
+                    value: self.efficiency,
+                }),
+                ..HydroSpec::default()
+            },
+        )
+    }
+
+    fn config(&self) -> FphaColumnLayout {
+        FphaColumnLayout {
+            fitting_window: Some(FittingWindow {
+                volume_min_hm3: Some(self.storage_hm3),
+                volume_max_hm3: Some(self.storage_hm3),
+                volume_min_percentile: None,
+                volume_max_percentile: None,
+            }),
+            spillage_fit_max_m3s: Some(self.spillage_fit_max_m3s),
+            turbined_fit_max_m3s: Some(self.turbined_fit_max_m3s),
+            ..default_config()
+        }
+    }
+
+    fn geometry_at(&self, height_ulp_offset: i64) -> [HydroGeometryRow; 1] {
+        let height_bits = self
+            .forebay_height_bits
+            .checked_add_signed(height_ulp_offset)
+            .expect("the offset stays inside the positive finite range");
+        [HydroGeometryRow {
+            hydro_id: EntityId::from(self.id),
+            volume_hm3: f64::from_bits(self.forebay_volume_bits),
+            height_m: f64::from_bits(height_bits),
+            area_km2: 0.0,
+        }]
+    }
+}
+
+#[test]
+fn coplanar_deck_plants_fit_the_same_planes_at_every_forebay_level_within_300_ulp() {
+    for plant in &DECK_RUN_OF_RIVER_PLANTS {
+        let hydro = plant.hydro();
+        let config = plant.config();
+        let mut plane_counts = std::collections::BTreeSet::new();
+        for offset in -300_i64..=300 {
+            let result = fit_fpha_planes(
+                &plant.geometry_at(offset),
+                &hydro,
+                &config,
+                0.0,
+                TailraceSource::Entity(hydro.tailrace.clone()),
+                None,
+                0,
+                0,
+                false,
+            )
+            .unwrap_or_else(|err| panic!("{} at {offset} ulp: {err}", plant.name));
+            assert!(
+                result.planes.iter().all(|p| p.gamma_v.to_bits() == 0),
+                "{} at {offset} ulp: {:?}",
+                plant.name,
+                result.planes
+            );
+            plane_counts.insert(result.planes.len());
+        }
+        assert_eq!(
+            plane_counts.len(),
+            1,
+            "{}: the plane count moves with the forebay level: {plane_counts:?}",
+            plant.name
+        );
+    }
+}
+
+/// A tailrace that rises faster than generation grows makes generation fall at
+/// the top of the flow grid. The fit refuses it with the same γ_q sign error on
+/// the volume-independent path (flat forebay) and on the hull path (sloped
+/// forebay).
+#[test]
+fn falling_generation_at_the_top_flow_is_a_gamma_q_sign_error_on_both_fit_paths() {
+    let mut hydro = make_sobradinho_hydro();
+    hydro.tailrace = Some(TailraceModel::Polynomial {
+        coefficients: vec![0.0, 0.1],
+    });
+    hydro.max_generation_mw = 1_000_000.0;
+    let flat_forebay = vec![row(0.0, 400.0), row(34_116.0, 400.0)];
+
+    for (path, rows) in [
+        ("volume-independent", flat_forebay),
+        ("hull", sobradinho_rows()),
+    ] {
+        let err = fit_fpha_planes(
+            &rows,
+            &hydro,
+            &default_config(),
+            0.0,
+            TailraceSource::Entity(hydro.tailrace.clone()),
+            None,
+            0,
+            0,
+            false,
+        )
+        .expect_err("a falling generation must not fit");
+        assert!(
+            matches!(
+                err,
+                FphaFittingError::InvalidCoefficient {
+                    coefficient: FphaCoefficient::GammaQ,
+                    ..
+                }
+            ),
+            "{path} path: expected a gamma_q sign error, got {err:?}"
+        );
+    }
 }

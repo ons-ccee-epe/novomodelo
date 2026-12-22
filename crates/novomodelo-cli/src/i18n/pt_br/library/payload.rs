@@ -31,7 +31,7 @@ use novomodelo_io::{
 use novomodelo_sddp::cut_selection::CutSelectionConfigError;
 use novomodelo_sddp::energy_conversion::EnergyConversionError;
 use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
-use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
+use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError, HullError};
 use novomodelo_sddp::resolved_parameters::{PerStageBlockCoverageIssue, ResolvedParametersError};
 use novomodelo_sddp::validation_reason::{
     BackwardLpSetupReason, BackwardPassReason, BasisPayload, BoundaryDifference,
@@ -1268,14 +1268,57 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
              positivo; alpha_FPHA deve ser > 0",
             hydro = cite(hydro)
         ),
-        FphaFittingError::NoHyperplanesProduced { hydro } => format!(
-            "{hydro}: o ajuste da FPHA não produziu nenhum hiperplano válido; \
-             verifique se a queda líquida é positiva em toda a grade de ajuste",
+        FphaFittingError::InvalidProductionGrid {
+            hydro,
+            stage_id,
+            non_finite_points,
+            max_generation_mw,
+        } => format!(
+            "{hydro}: na grade de ajuste do estágio {stage_id}, a função de produção tem \
+             {non_finite_points} {points} e geração máxima de {max_generation_mw} MW; o ajuste \
+             exige todos os pontos finitos e geração máxima positiva. Verifique se a queda \
+             líquida é positiva em toda a grade de ajuste",
+            hydro = cite(hydro),
+            points = plural(*non_finite_points, "ponto não finito", "pontos não finitos"),
+        ),
+        FphaFittingError::ConvexHullFailed {
+            hydro,
+            stage_id,
+            cause,
+        } => format!(
+            "{hydro}: a envoltória convexa da nuvem de produção do estágio {stage_id} falhou: \
+             {cause}",
+            hydro = cite(hydro),
+            cause = hull_error(*cause),
+        ),
+        FphaFittingError::FitWithoutPlanes { hydro, stage_id } => format!(
+            "{hydro}: o ajuste do estágio {stage_id} não produziu nenhum plano que limite a \
+             nuvem de produção por cima",
             hydro = cite(hydro)
         ),
-        FphaFittingError::DegenerateProductionCloud { hydro } => format!(
-            "{hydro}: a nuvem de produção é degenerada (colinear ou coplanar); uma \
-             envoltória convexa 3-D exige pelo menos 4 pontos afinamente independentes",
+        FphaFittingError::NonFiniteFitCoefficient {
+            hydro,
+            stage_id,
+            plane_index,
+            gamma_0,
+            gamma_v,
+            gamma_q,
+        } => format!(
+            "{hydro}: o plano {plane_index} do ajuste do estágio {stage_id} tem um coeficiente \
+             não finito: gamma_0={gamma_0}, gamma_v={gamma_v}, gamma_q={gamma_q}",
+            hydro = cite(hydro)
+        ),
+        FphaFittingError::FitBelowGrid {
+            hydro,
+            stage_id,
+            volume_hm3,
+            flow_m3s,
+            generation_mw,
+            envelope_mw,
+        } => format!(
+            "{hydro}: os planos ajustados do estágio {stage_id} passam abaixo da função de \
+             produção no volume {volume_hm3} hm³ e vazão turbinada {flow_m3s} m³/s: \
+             {envelope_mw} MW contra {generation_mw} MW, além da tolerância do ajuste",
             hydro = cite(hydro)
         ),
         FphaFittingError::InvalidCoefficient {
@@ -1332,6 +1375,22 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
              com uma única família",
             hydro = cite(hydro)
         ),
+    }
+}
+
+fn hull_error(err: HullError) -> String {
+    match err {
+        HullError::NonFiniteInput => {
+            "a entrada da envoltória convexa contém uma coordenada não finita".to_owned()
+        }
+        HullError::TooManyPoints { count } => format!(
+            "a entrada da envoltória convexa tem {count} pontos, mais do que o qhull aceita"
+        ),
+        HullError::Qhull { exit_code } => format!("o qhull saiu com o código {exit_code}"),
+        HullError::Alloc => "não foi possível alocar a saída da envoltória convexa".to_owned(),
+        HullError::UnknownStatus(status) => {
+            format!("a interface com o qhull retornou o status desconhecido {status}")
+        }
     }
 }
 
