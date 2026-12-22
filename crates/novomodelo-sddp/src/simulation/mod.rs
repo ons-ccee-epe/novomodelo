@@ -12,6 +12,7 @@ pub mod extraction;
 pub mod pipeline;
 pub(crate) mod prices;
 pub mod result_channel;
+pub(crate) mod spillage_split;
 pub(crate) mod state;
 pub mod tailrace;
 pub mod types;

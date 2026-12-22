@@ -171,7 +171,7 @@ mod tests {
         held, hydro_block_rows, hydro_stage_value, hydro_value_at_block, thermal_stage_value,
     };
     use crate::simulation::types::{SimulationHydroResult, SimulationThermalResult};
-    use novomodelo_io::output::simulation_writer::HydroLimitPrices;
+    use novomodelo_io::output::simulation_writer::{HydroLimitPrices, HydroSpillageSplit};
 
     fn row(block_id: Option<u32>, evaporation_m3s: Option<f64>) -> SimulationHydroResult {
         SimulationHydroResult {
@@ -217,6 +217,7 @@ mod tests {
             tailrace_level_m: None,
             net_head_m: None,
             limit_prices: HydroLimitPrices::default(),
+            spillage_split: HydroSpillageSplit::default(),
         }
     }
 

@@ -20,6 +20,8 @@ use novomodelo_io::config::{
     StoppingRuleConfig,
 };
 use novomodelo_io::constraints::ScenarioLayer;
+use novomodelo_io::output::simulation_writer::HydroSpillageSplit;
+use novomodelo_io::test_support::column_classes::ColumnClass;
 use novomodelo_io::test_support::{producer_block_defaults, stage_cuts_payload_defaults};
 use novomodelo_sddp::scenario_result_channel;
 use std::num::NonZeroU32;
@@ -5990,6 +5992,12 @@ fn d39_prefilling_min_outflow_adds_no_penalty() {
 /// so the minimum leaves `min − cap` of slack at every block, priced over the
 /// stage's hours; its free rows while `PreFilling` and its turbines while
 /// `Operating` leave none.
+///
+/// derived: with the turbines pinned at 0 the turbinable room is 0, so the whole spillage, the
+/// cap, is non-turbinable and its energy is the stage row's equivalent productivity times it. At
+/// every block `0 <= q_t <= max(S, 0)`, the non-turbinable part is `S - q_t` and the two
+/// energies add to the total within rounding. The stage rows hold none of the five values, and
+/// the serialized rows hold their names at the top level, non-null on block rows only.
 #[test]
 fn d39_filling_min_outflow_binds_through_the_spillage_cap() {
     let case = d39_with_an_upstream_min_outflow(Some(D39_UPSTREAM_MAX_SPILLAGE_M3S));
@@ -6027,6 +6035,102 @@ fn d39_filling_min_outflow_binds_through_the_spillage_cap() {
             (stage_cost - expected_cost).abs() < 1e-2,
             "stage {stage_id}: outflow_violation_below_cost {stage_cost}, expected {expected_cost}"
         );
+    }
+    assert_spillage_split_of_every_hydro_row(scenario);
+}
+
+const SPILLAGE_SPLIT_COLUMNS: [&str; 5] = [
+    "turbinable_spillage_m3s",
+    "non_turbinable_spillage_m3s",
+    "spillage_energy_mw",
+    "turbinable_spillage_energy_mw",
+    "non_turbinable_spillage_energy_mw",
+];
+
+fn assert_spillage_split_of_every_hydro_row(scenario: &novomodelo_sddp::SimulationScenarioResult) {
+    for stage in &scenario.stages {
+        let stage_id = stage.stage_id;
+        for row in &stage.hydros {
+            let split = row.spillage_split;
+            if row.block_id.is_none() {
+                assert_eq!(
+                    split,
+                    HydroSpillageSplit::default(),
+                    "stage {stage_id} hydro {}: the stage row holds a split value",
+                    row.hydro_id
+                );
+                continue;
+            }
+            let spillage = held(row.spillage_m3s);
+            let turbinable = held(split.turbinable_spillage_m3s);
+            let non_turbinable = held(split.non_turbinable_spillage_m3s);
+            let energy = held(split.spillage_energy_mw);
+            let energy_sum = held(split.turbinable_spillage_energy_mw)
+                + held(split.non_turbinable_spillage_energy_mw);
+            assert!(
+                (0.0..=spillage.max(0.0)).contains(&turbinable),
+                "stage {stage_id} hydro {}: q_t {turbinable}, S {spillage}",
+                row.hydro_id
+            );
+            assert_eq!(
+                non_turbinable.to_bits(),
+                (spillage - turbinable).to_bits(),
+                "stage {stage_id} hydro {}",
+                row.hydro_id
+            );
+            assert!(
+                (energy_sum - energy).abs() <= 1e-12 * energy.abs().max(1.0),
+                "stage {stage_id} hydro {}: {energy_sum} against {energy}",
+                row.hydro_id
+            );
+        }
+        let stage_rho = hydro_stage_value(&stage.hydros, D39_UPSTREAM_ID, |row| {
+            row.equivalent_productivity_mw_per_m3s
+        });
+        let filling = D39_UPSTREAM_FILLING_STAGES.contains(&stage_id);
+        for row in hydro_block_rows(&stage.hydros, D39_UPSTREAM_ID).filter(|_| filling) {
+            let split = row.spillage_split;
+            assert_eq!(
+                held(split.turbinable_spillage_m3s),
+                0.0,
+                "stage {stage_id}: U_up turbines nothing while Filling"
+            );
+            assert!(
+                (held(split.non_turbinable_spillage_m3s) - D39_UPSTREAM_MAX_SPILLAGE_M3S).abs()
+                    < 1e-6,
+                "stage {stage_id}: non-turbinable {:?}",
+                split.non_turbinable_spillage_m3s
+            );
+            assert_eq!(
+                held(split.spillage_energy_mw).to_bits(),
+                (stage_rho * held(row.spillage_m3s)).to_bits(),
+                "stage {stage_id}"
+            );
+        }
+        for row in stage
+            .hydros
+            .iter()
+            .filter(|row| row.hydro_id == D39_UPSTREAM_ID)
+        {
+            let value = serde_json::to_value(row).expect("a hydro row serializes");
+            let object = value.as_object().expect("a row serializes as an object");
+            assert!(
+                !object.contains_key("spillage_split"),
+                "stage {stage_id}: the split is flattened"
+            );
+            let on_block_rows = ColumnClass::Block.held(row.block_id.is_none(), false);
+            for name in SPILLAGE_SPLIT_COLUMNS {
+                let field = object
+                    .get(name)
+                    .unwrap_or_else(|| panic!("stage {stage_id}: no top-level key {name}"));
+                assert_eq!(
+                    !field.is_null(),
+                    on_block_rows,
+                    "stage {stage_id} block {:?}: {name}",
+                    row.block_id
+                );
+            }
+        }
     }
 }
 
