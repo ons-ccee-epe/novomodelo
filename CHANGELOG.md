@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `modeling.inflow_residual.distribution = "lognormal_3p"` accepts `external`
   and `historical` as the inflow scheme of `simulation.scenario_source`, with
-  any `simulation.selection`. The simulation takes the inflows of the series,
-  as under `normal`. Training with those schemes is still refused.
+  a `sampled` or `replay` `simulation.selection`. The simulation takes the
+  series' inflows. Training with those schemes is still refused.
 
 #### Policy
 
