@@ -325,11 +325,6 @@ pub enum LognormalConflict {
         /// The configured scheme.
         scheme: LibraryScheme,
     },
-    /// An `external` or `historical` scheme on the simulation inflow class, differing from training.
-    SimulationInflowScheme {
-        /// The configured scheme.
-        scheme: LibraryScheme,
-    },
     /// A stage sampled with `historical_residuals`.
     HistoricalResiduals {
         /// The declared stage id.
@@ -350,9 +345,6 @@ impl fmt::Display for LognormalConflict {
             ),
             Self::TrainingInflowScheme { scheme } => {
                 write!(f, "training.scenario_source.inflow.scheme = \"{scheme}\"")
-            }
-            Self::SimulationInflowScheme { scheme } => {
-                write!(f, "simulation.scenario_source.inflow.scheme = \"{scheme}\"")
             }
             Self::HistoricalResiduals { stage } => write!(
                 f,
@@ -572,9 +564,6 @@ impl SetupReason {
                         },
                         LognormalConflict::TrainingInflowScheme {
                             scheme: LibraryScheme::External,
-                        },
-                        LognormalConflict::SimulationInflowScheme {
-                            scheme: LibraryScheme::Historical,
                         },
                         LognormalConflict::HistoricalResiduals { stage: 3 },
                         LognormalConflict::TrainingEnumerated,
@@ -818,7 +807,6 @@ mod tests {
                 "modeling.inflow_residual.distribution = \"lognormal_3p\" does not support \
                  policy_graph.nodes[].scenario_id (node 4, stage 2); \
                  training.scenario_source.inflow.scheme = \"external\"; \
-                 simulation.scenario_source.inflow.scheme = \"historical\"; \
                  stages[].sampling_method = \"historical_residuals\" (stage 3); \
                  training.selection.method = \"enumerated\"; \
                  simulation.selection.method = \"enumerated\"",

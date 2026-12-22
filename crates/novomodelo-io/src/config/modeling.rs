@@ -98,10 +98,11 @@ impl Default for InflowNonNegativityConfig {
 ///   normal residual, and `modeling.inflow_non_negativity.method` applies as under
 ///   `"normal"`.
 ///
-/// `"lognormal_3p"` is refused with the `external` and `historical` inflow schemes,
-/// `enumerated` selection, `historical_residuals` stages and nodes that declare
-/// `scenario_id`. As under the truncation methods, the lower bound can exceed the upper
-/// bound.
+/// `"lognormal_3p"` is refused with the `external` and `historical` inflow schemes of
+/// training, `enumerated` selection, `historical_residuals` stages and nodes that declare
+/// `scenario_id`. A simulation whose inflow scheme is `external` or `historical` is accepted
+/// and realizes the inflows of the series under either value. As under the truncation
+/// methods, the lower bound can exceed the upper bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

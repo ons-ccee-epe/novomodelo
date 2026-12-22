@@ -1965,9 +1965,6 @@ fn lognormal_conflict(conflict: &LognormalConflict) -> String {
         LognormalConflict::TrainingInflowScheme { scheme } => {
             format!("training.scenario_source.inflow.scheme = \"{scheme}\"")
         }
-        LognormalConflict::SimulationInflowScheme { scheme } => {
-            format!("simulation.scenario_source.inflow.scheme = \"{scheme}\"")
-        }
         LognormalConflict::HistoricalResiduals { stage } => {
             format!("stages[].sampling_method = \"historical_residuals\" (estágio {stage})")
         }

@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Inflow model
+
+- `modeling.inflow_residual.distribution = "lognormal_3p"` accepts `external`
+  and `historical` as the inflow scheme of `simulation.scenario_source`, with
+  any `simulation.selection`. The simulation takes the inflows of the series,
+  as under `normal`. Training with those schemes is still refused.
+
 #### Policy
 
 - `policy.boundary.cut_set` in `config.json`: `all` loads every cut of the

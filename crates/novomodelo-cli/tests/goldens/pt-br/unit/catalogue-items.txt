@@ -352,7 +352,7 @@ parse_detail = erro de sintaxe na linha 1, coluna 7: expected value
 schema_reason = id 7 duplicado no array thermals
 core_validation_error = a cascata de usinas hidrelétricas contém um ciclo: [1, 2, 3]
 constraint_reason = o manifesto indica que inflow_seasonal_stats.parquet está presente, mas system.inflow_models() está vazio; não há estatísticas fornecidas pelo usuário para a estimação parcial
-validation_reason = modeling.inflow_residual.distribution = "lognormal_3p" não suporta policy_graph.nodes[].scenario_id (nó 4, estágio 2); training.scenario_source.inflow.scheme = "external"; simulation.scenario_source.inflow.scheme = "historical"; stages[].sampling_method = "historical_residuals" (estágio 3); training.selection.method = "enumerated"; simulation.selection.method = "enumerated"
+validation_reason = modeling.inflow_residual.distribution = "lognormal_3p" não suporta policy_graph.nodes[].scenario_id (nó 4, estágio 2); training.scenario_source.inflow.scheme = "external"; stages[].sampling_method = "historical_residuals" (estágio 3); training.selection.method = "enumerated"; simulation.selection.method = "enumerated"
 policy_load_warning = manifesto de entidades ausente (slots da origem: 0, slots atuais: 2); não foi possível verificar a identidade dos slots, e a verificação usa apenas state_dimension
 inflow_residual_warning = modeling.inflow_residual.distribution = "lognormal_3p" com modeling.inflow_non_negativity.method = "none": uma afluência que usa o resíduo normal pode ser negativa
 boundary_dropped_detail = 3 slots da origem precificam entidades que este estudo não modela (storage: 2, anticipated: 1); ids do estudo de origem: storage 4, 7; anticipated 2 @ [2025-01-01, 2025-02-01)

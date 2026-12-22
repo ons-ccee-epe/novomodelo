@@ -992,6 +992,72 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
 }
 
 #[test]
+fn lognormal_3p_with_a_simulated_inflow_library_validates_and_runs() {
+    let studies = [
+        ("deterministic/d26-estimated-par2", "historical"),
+        ("deterministic/d28-decomp-weekly-monthly", "external"),
+    ];
+    let selections = [
+        serde_json::json!({ "method": "sampled", "num_scenarios": 3 }),
+        serde_json::json!({ "method": "replay" }),
+    ];
+
+    for (base_case, scheme) in studies {
+        for selection in &selections {
+            let at = format!("{scheme} simulation inflows, selection {selection}");
+            let dir = TempDir::new().unwrap();
+            copy_dir_recursive(&common::case_dir(base_case), dir.path());
+            let config_path = dir.path().join("config.json");
+            let mut config: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+            config["modeling"]["inflow_residual"] =
+                serde_json::json!({ "distribution": "lognormal_3p" });
+            config["training"]["stopping_rules"] =
+                serde_json::json!([{ "type": "iteration_limit", "limit": 2 }]);
+            config["training"]["scenario_source"] = serde_json::json!({ "seed": 42 });
+            config["simulation"] = serde_json::json!({
+                "enabled": true,
+                "selection": selection,
+                "scenario_source": { "seed": 42, "inflow": { "scheme": scheme } }
+            });
+            fs::write(&config_path, config.to_string()).unwrap();
+
+            let validate = novomodelo()
+                .args(["validate", dir.path().to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(
+                validate.status.success(),
+                "{at}: validate refused the case: {}{}",
+                String::from_utf8_lossy(&validate.stdout),
+                String::from_utf8_lossy(&validate.stderr)
+            );
+
+            let output = TempDir::new().unwrap();
+            let run = novomodelo()
+                .args([
+                    "run",
+                    dir.path().to_str().unwrap(),
+                    "--output",
+                    output.path().to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "{at}: the run failed: {}{}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert!(
+                output.path().join("simulation/_SUCCESS").is_file(),
+                "{at}: the run wrote no simulation"
+            );
+        }
+    }
+}
+
+#[test]
 fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
     let dir = TempDir::new().unwrap();
     copy_dir_recursive(&common::case_dir("1dtoy"), dir.path());
